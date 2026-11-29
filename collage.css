@@ -87,6 +87,7 @@ html:not([data-theme="light"]) .ny-collage-paper-grain {
   fill: none;
   stroke: color-mix(in srgb, var(--fg) 26%, transparent);
   stroke-width: 1;
+  stroke-linecap: round;
   transition: stroke 0.24s var(--ease, cubic-bezier(0.22, 1, 0.36, 1)),
     stroke-width 0.24s var(--ease, cubic-bezier(0.22, 1, 0.36, 1)),
     opacity 0.24s var(--ease, cubic-bezier(0.22, 1, 0.36, 1));
@@ -118,6 +119,7 @@ html:not([data-theme="light"]) .ny-collage-paper-grain {
   top: 6.5%;
   width: 40.8%;
   height: 59%;
+  border-radius: 22px;
   border: 1px solid color-mix(in srgb, var(--fg) 26%, transparent);
   pointer-events: none;
   z-index: 18;
@@ -126,22 +128,23 @@ html:not([data-theme="light"]) .ny-collage-paper-grain {
 .ny-frame-handle,
 .ny-sheet-handle {
   position: absolute;
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
   background: var(--accent, var(--fg));
-  border: 1px solid var(--bg);
+  border: 1.5px solid var(--bg);
   box-sizing: border-box;
   pointer-events: none;
 }
 
-.ny-frame-handle.tl,
-.ny-sheet-handle.tl { left: -4px; top: -4px; }
-.ny-frame-handle.tr,
-.ny-sheet-handle.tr { right: -4px; top: -4px; }
-.ny-frame-handle.bl,
-.ny-sheet-handle.bl { left: -4px; bottom: -4px; }
-.ny-frame-handle.br,
-.ny-sheet-handle.br { right: -4px; bottom: -4px; }
+.ny-frame-handle.tl { left: 5px; top: 5px; }
+.ny-frame-handle.tr { right: 5px; top: 5px; }
+.ny-frame-handle.bl { left: 5px; bottom: 5px; }
+.ny-frame-handle.br { right: 5px; bottom: 5px; }
+
+.ny-sheet-handle {
+  display: none;
+}
 
 /* Art plates */
 .ny-sheets-layer {
@@ -154,8 +157,12 @@ html:not([data-theme="light"]) .ny-collage-paper-grain {
   position: absolute;
   left: 0;
   top: 0;
-  transform-origin: center center;
-  transform: translate3d(calc(var(--ny-px, 0) * var(--depth-x, 8px)), calc(var(--ny-py, 0) * var(--depth-y, 6px)), 0)
+  transform-origin: 50% 50%;
+  transform: translate3d(
+      calc(var(--sheet-tx, 0px) + var(--ny-px, 0) * var(--depth-x, 8px)),
+      calc(var(--sheet-ty, 0px) + var(--depth-y, 6px) * var(--ny-py, 0)),
+      0
+    )
     rotate(var(--sheet-rot, 0deg))
     scale(var(--sheet-scale, 1));
   will-change: transform, opacity;
@@ -164,9 +171,14 @@ html:not([data-theme="light"]) .ny-collage-paper-grain {
   -webkit-tap-highlight-color: transparent;
 }
 
-.ny-collage-sticky.is-interactive .ny-sheet {
+.ny-collage-sticky.is-interactive .ny-sheet-art {
   pointer-events: auto;
   cursor: pointer;
+}
+
+.ny-sheet-art:focus-visible {
+  outline: 2px solid var(--accent, var(--fg));
+  outline-offset: 3px;
 }
 
 .ny-sheet.is-active {
@@ -177,21 +189,25 @@ html:not([data-theme="light"]) .ny-collage-paper-grain {
 .ny-sheet-swatch {
   position: absolute;
   inset: 0;
-  border-radius: 4px;
+  border-radius: 14px;
   z-index: 0;
   pointer-events: none;
 }
 
 .ny-sheet[data-sheet="onsen"] .ny-sheet-swatch {
-  transform: translate(9px, -9px);
+  transform: translate(6px, -6px);
   background: color-mix(in srgb, var(--warm, var(--muted)) 22%, var(--bg-elev));
   border: 1px solid var(--warm-line, var(--line-2));
 }
 
 .ny-sheet[data-sheet="study"] .ny-sheet-swatch {
-  transform: translate(-9px, 9px);
+  transform: translate(-6px, 6px);
   background: var(--accent-soft);
   border: 1px solid var(--accent-line, var(--line-2));
+}
+
+html:not([data-theme="light"]) .ny-sheet-swatch {
+  opacity: 0.55;
 }
 
 /* Theme-adaptive monochrome manga G-pen line-art plates (overlap-safe via isolation) */
@@ -200,10 +216,10 @@ html:not([data-theme="light"]) .ny-collage-paper-grain {
   z-index: 1;
   background: var(--card);
   border: 1px solid var(--line-2);
-  border-radius: 4px;
+  border-radius: 14px;
   overflow: visible;
   isolation: isolate;
-  box-shadow: 0 14px 36px rgba(14, 18, 30, 0.16), 0 2px 6px rgba(14, 18, 30, 0.08);
+  box-shadow: 0 14px 36px rgba(14, 18, 30, 0.14), 0 2px 6px rgba(14, 18, 30, 0.06);
   transition: box-shadow 0.24s var(--ease, cubic-bezier(0.22, 1, 0.36, 1)),
     transform 0.24s var(--ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
@@ -213,7 +229,7 @@ html:not([data-theme="light"]) .ny-collage-paper-grain {
   height: auto;
   display: block;
   border: none;
-  border-radius: 3px;
+  border-radius: 13px;
 }
 
 html[data-theme="light"] .ny-sheet-art img {
@@ -234,54 +250,51 @@ html:not([data-theme="light"]) .ny-sheet-art img {
 }
 
 .ny-collage-sticky.is-interactive .ny-sheet:hover .ny-sheet-art {
-  box-shadow: 0 18px 44px rgba(14, 18, 30, 0.22), 0 4px 10px rgba(14, 18, 30, 0.1);
+  transform: translateY(-3px);
+  box-shadow: 0 18px 44px rgba(14, 18, 30, 0.2), 0 4px 10px rgba(14, 18, 30, 0.09);
 }
 
 html:not([data-theme="light"]) .ny-collage-sticky.is-interactive .ny-sheet:hover .ny-sheet-art {
+  transform: translateY(-3px);
   box-shadow: 0 24px 52px rgba(0, 0, 0, 0.72), 0 0 0 1px color-mix(in srgb, var(--accent, var(--fg)) 45%, rgba(255, 255, 255, 0.2));
 }
 
 .ny-sheet-outline {
   position: absolute;
   inset: -1px;
-  border: 1px solid var(--accent, var(--fg));
+  border: 1.5px solid var(--accent, var(--fg));
+  border-radius: 15px;
+  box-shadow: 0 0 0 3px var(--accent-soft);
   opacity: 0;
   pointer-events: none;
   z-index: 3;
-  transition: opacity 0.2s var(--ease, cubic-bezier(0.22, 1, 0.36, 1));
+  transition: opacity 0.2s var(--ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    box-shadow 0.2s var(--ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .ny-sheet.is-active .ny-sheet-outline {
   opacity: 1;
 }
 
-.ny-sheet-handle {
-  width: 6px;
-  height: 6px;
-  z-index: 4;
-  opacity: 0;
-  transform: scale(0.5);
-  transition: opacity 0.2s var(--ease, cubic-bezier(0.22, 1, 0.36, 1)),
-    transform 0.2s var(--ease, cubic-bezier(0.22, 1, 0.36, 1));
-}
-
-.ny-sheet.is-active .ny-sheet-handle {
-  opacity: 1;
-  transform: scale(1);
-}
-
-/* Bare printed editorial marginalia */
+/* Soft frosted rounded editorial marginalia */
 .ny-sheet-caption {
   position: absolute;
   top: calc(100% + 10px);
   left: 0;
-  min-width: 195px;
-  max-width: 245px;
+  min-width: 210px;
+  max-width: 262px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--card) 90%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 28px -12px rgba(14, 18, 30, 0.16);
   pointer-events: none;
   z-index: 20;
   opacity: 0;
   transform: translateY(5px);
-  text-shadow: 0 1px 12px var(--bg), 0 0 6px var(--bg);
+  text-shadow: none;
   transition: opacity 0.24s var(--ease, cubic-bezier(0.22, 1, 0.36, 1)),
     transform 0.28s var(--ease-smooth, cubic-bezier(0.22, 1, 0.36, 1));
 }
@@ -295,6 +308,20 @@ html:not([data-theme="light"]) .ny-collage-sticky.is-interactive .ny-sheet:hover
 .ny-collage-sticky.is-interactive .ny-sheet.is-active .ny-sheet-caption {
   opacity: 1;
   transform: translateY(0);
+  pointer-events: auto;
+}
+
+@media (min-width: 901px) {
+  .ny-sheet[data-sheet="trunk"] .ny-sheet-caption,
+  .ny-sheet[data-sheet="onsen"] .ny-sheet-caption {
+    top: auto;
+    bottom: calc(100% + 10px);
+    transform: translateY(-5px);
+  }
+  .ny-collage-sticky.is-interactive .ny-sheet[data-sheet="trunk"].is-active .ny-sheet-caption,
+  .ny-collage-sticky.is-interactive .ny-sheet[data-sheet="onsen"].is-active .ny-sheet-caption {
+    transform: translateY(0);
+  }
 }
 
 .ny-cap-en {
@@ -314,6 +341,38 @@ html:not([data-theme="light"]) .ny-collage-sticky.is-interactive .ny-sheet:hover
   font-size: 0.77rem;
   color: var(--fg-2);
   line-height: 1.46;
+}
+
+.ny-cap-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 7px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  font-size: 0.73rem;
+  font-weight: 600;
+  color: var(--accent, var(--fg));
+  text-decoration: none !important;
+  line-height: 1.3;
+  transition: opacity 0.16s var(--ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    background-color 0.16s var(--ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    transform 0.16s var(--ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.ny-cap-jump:hover {
+  opacity: 0.92;
+  background: color-mix(in srgb, var(--accent-soft) 140%, var(--card));
+}
+
+.ny-cap-jump:focus-visible {
+  outline: 2px solid var(--accent, var(--fg));
+  outline-offset: 2px;
+}
+
+.ny-sheet.is-right-edge .ny-cap-jump {
+  justify-content: flex-end;
 }
 
 /* Upper-left hero overlay inside sticky exhibition */
@@ -543,7 +602,27 @@ body.ny-lang-ja .ny-hero-overlay .hero-cta-row {
   transform: translateY(0);
 }
 
+.ny-dot-glider {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  width: 0;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  transition:
+    transform 0.28s cubic-bezier(0.2, 0.9, 0.25, 1.03),
+    width 0.24s cubic-bezier(0.2, 0.9, 0.25, 1.03),
+    opacity 0.18s var(--ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
 .ny-dot-btn {
+  position: relative;
+  z-index: 1;
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -565,6 +644,10 @@ body.ny-lang-ja .ny-hero-overlay .hero-cta-row {
 .ny-dot-btn.is-active {
   background: var(--accent-soft);
   color: var(--accent, var(--fg));
+}
+
+.ny-collage-dots.has-dot-glider .ny-dot-btn.is-active {
+  background: transparent;
 }
 
 .home-view .section-preview-lead {
@@ -619,18 +702,42 @@ body.ny-lang-ja .ny-hero-overlay .hero-cta-row {
 }
 
 .ny-hub-tabs {
+  position: relative;
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
   padding: 4px;
-  border-radius: 10px;
+  border-radius: 999px;
   background: var(--bg-elev);
   border: 1px solid var(--line);
   max-width: 100%;
 }
 
+.ny-hub-glider {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  border-radius: 999px;
+  background: var(--card);
+  border: 1px solid var(--line-2);
+  box-shadow: 0 1px 2px rgba(15, 20, 34, 0.06);
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  transition: transform 0.26s var(--ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    width 0.26s var(--ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    opacity 0.16s ease;
+}
+
+.ny-hub-tabs.has-glider .ny-hub-glider {
+  opacity: 1;
+}
+
 .ny-hub-tab {
+  position: relative;
+  z-index: 1;
   appearance: none;
   border: 1px solid transparent;
   background: transparent;
@@ -639,8 +746,8 @@ body.ny-lang-ja .ny-hero-overlay .hero-cta-row {
   font-size: 0.84rem;
   font-weight: 550;
   line-height: 1.2;
-  padding: 7px 14px;
-  border-radius: 7px;
+  padding: 7px 16px;
+  border-radius: 999px;
   cursor: pointer;
   white-space: nowrap;
   transition: background 0.16s var(--ease, cubic-bezier(0.22, 1, 0.36, 1)),
@@ -660,8 +767,33 @@ body.ny-lang-ja .ny-hero-overlay .hero-cta-row {
   box-shadow: 0 1px 2px rgba(15, 20, 34, 0.06);
 }
 
+.ny-hub-tabs.has-glider .ny-hub-tab.is-active {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.ny-hub-panels {
+  transition: height 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 .ny-hub-panel[hidden] {
   display: none !important;
+}
+
+@keyframes nyHubPanelIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ny-hub-panel.is-entering {
+  animation: nyHubPanelIn 0.18s var(--ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .ny-hub-panel > .bento-grid,
@@ -723,7 +855,7 @@ body.ny-lang-ja .ny-hero-overlay .hero-cta-row {
 /* Slim 1-row Trust + BYOK + SHA256 fact bar */
 .ny-hub-trust-bar {
   margin-top: 14px;
-  border-radius: 12px;
+  border-radius: 20px;
   border: 1px solid var(--line);
   background: var(--bg-elev);
   overflow: hidden;
@@ -738,7 +870,7 @@ body.ny-lang-ja .ny-hero-overlay .hero-cta-row {
 .ny-compact-disclosure {
   margin-top: 16px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 20px;
   background: var(--card);
   overflow: hidden;
 }
@@ -769,9 +901,17 @@ body.ny-lang-ja .ny-hero-overlay .hero-cta-row {
 
 .ny-disclosure-chevron {
   flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--seg-bg);
+  border: 1px solid var(--line);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   color: var(--muted);
-  font-size: 0.92rem;
-  transition: transform 0.2s var(--ease, cubic-bezier(0.22, 1, 0.36, 1));
+  font-size: 0.78rem;
+  transition: transform 0.2s var(--ease, cubic-bezier(0.22, 1, 0.36, 1)), background-color 0.16s ease, border-color 0.16s ease;
 }
 
 .ny-compact-disclosure[open] > .ny-disclosure-summary {
@@ -784,8 +924,8 @@ body.ny-lang-ja .ny-hero-overlay .hero-cta-row {
 }
 
 .ny-disclosure-body {
-  padding: 16px;
-  background: var(--bg);
+  padding: 18px;
+  background: color-mix(in srgb, var(--bg-elev) 55%, var(--card));
 }
 
 .ny-disclosure-body > .evo-card {
@@ -875,7 +1015,6 @@ body.ny-lang-ja .ny-hero-overlay .hero-cta-row {
   .ny-hero-scroll-cue,
   .ny-collage-svg,
   .ny-collage-frame,
-  .ny-collage-dots,
   .ny-collage-cue,
   .ny-sheet-swatch {
     display: none !important;
@@ -920,6 +1059,19 @@ body.ny-lang-ja .ny-hero-overlay .hero-cta-row {
     -webkit-overflow-scrolling: touch;
   }
 
+  .ny-collage-dots {
+    position: relative !important;
+    right: auto !important;
+    bottom: auto !important;
+    order: 3;
+    align-self: center;
+    opacity: 1 !important;
+    pointer-events: auto !important;
+    transform: none !important;
+    margin-top: -6px;
+    max-width: 100%;
+  }
+
   .ny-sheet {
     position: relative !important;
     left: auto !important;
@@ -930,6 +1082,10 @@ body.ny-lang-ja .ny-hero-overlay .hero-cta-row {
     opacity: 1 !important;
     transform: none !important;
     scroll-snap-align: center;
+    pointer-events: auto !important;
+  }
+
+  .ny-sheet-art {
     pointer-events: auto !important;
     cursor: pointer;
   }
@@ -942,11 +1098,22 @@ body.ny-lang-ja .ny-hero-overlay .hero-cta-row {
     left: auto !important;
     min-width: 0;
     margin-top: 10px;
+    padding: 4px 2px 0 !important;
     max-width: 100%;
     text-align: left !important;
     text-shadow: none !important;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
     opacity: 1 !important;
     transform: none !important;
+    pointer-events: auto !important;
+  }
+
+  .ny-sheet.is-right-edge .ny-cap-jump {
+    justify-content: flex-start;
   }
 
   .home-view .section-block:not(.section-preview-lead) {
@@ -981,13 +1148,232 @@ body.ny-lang-ja .ny-hero-overlay .hero-cta-row {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
     gap: 4px;
+    padding: 5px;
+    border-radius: 16px;
     overflow-x: visible;
+  }
+
+  .ny-hub-glider {
+    display: none !important;
   }
 
   .ny-hub-tab {
     text-align: center;
     padding: 8px 6px;
+    border-radius: 11px;
     font-size: 0.81rem;
+  }
+}
+
+/* ==========================================================================
+   Rounded & Tactile Polish Across Homepage Controls & Cards (ZH / EN / JA)
+   ========================================================================== */
+body.ny-variant-topright .header-dl-btn,
+body.ny-variant-topright .en-dl-btn,
+body.ny-variant-topright .ja-dl-btn,
+body.ny-variant-topright .search-trigger,
+body.ny-variant-topright .search-kbd,
+body.ny-variant-topright .icon-btn,
+body.ny-variant-topright .mobile-toggle,
+body.ny-variant-topright .nav-hover-pill,
+body.ny-variant-topright .nav-link,
+body.ny-variant-topright .ja-nav-link,
+body.ny-variant-topright .back-to-top {
+  border-radius: 999px !important;
+}
+
+@media (min-width: 761px) {
+  body.ny-variant-topright .search-trigger {
+    padding: 0 13px;
+  }
+}
+
+body.ny-variant-topright .hero-primary-btn,
+body.ny-variant-topright .hero-secondary-btn,
+body.ny-variant-topright .btn-accent,
+body.ny-variant-topright .btn-outline,
+body.ny-variant-topright .magpie-btn-solid,
+body.ny-variant-topright .magpie-btn-primary,
+body.ny-variant-topright .magpie-btn-ghost,
+body.ny-variant-topright .stage-zoom-btn,
+body.ny-variant-topright .ny-live-reset-btn,
+body.ny-variant-topright .sb-reset-btn,
+body.ny-variant-topright .ny-deferred-btn,
+body.ny-variant-topright .sha-copy-btn,
+body.ny-variant-topright .copy-sha-btn,
+body.ny-variant-topright .dl-copy-btn {
+  border-radius: 999px !important;
+  transition: transform 0.2s var(--ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    background-color 0.18s var(--ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    border-color 0.18s var(--ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    opacity 0.18s var(--ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+body.ny-variant-topright .hero-primary-btn:active,
+body.ny-variant-topright .hero-secondary-btn:active,
+body.ny-variant-topright .btn-accent:active,
+body.ny-variant-topright .btn-outline:active,
+body.ny-variant-topright .magpie-btn-solid:active,
+body.ny-variant-topright .magpie-btn-primary:active,
+body.ny-variant-topright .magpie-btn-ghost:active,
+body.ny-variant-topright .stage-zoom-btn:active,
+body.ny-variant-topright .ny-live-reset-btn:active,
+body.ny-variant-topright .sb-reset-btn:active,
+body.ny-variant-topright .ny-deferred-btn:active,
+body.ny-variant-topright .sha-copy-btn:active,
+body.ny-variant-topright .copy-sha-btn:active,
+body.ny-variant-topright .dl-copy-btn:active {
+  transform: scale(0.98) !important;
+}
+
+@media (min-width: 761px) {
+  body.ny-variant-topright .seg-bar {
+    border-radius: 999px;
+  }
+  body.ny-variant-topright .seg-thumb,
+  body.ny-variant-topright .seg-btn {
+    border-radius: 999px;
+  }
+}
+
+body.ny-variant-topright .ny-chat-input,
+body.ny-variant-topright .ny-chat-send {
+  border-radius: 999px !important;
+}
+
+body.ny-variant-topright .ny-chat-input {
+  padding: 0 15px;
+}
+
+body.ny-variant-topright .ny-chat-send {
+  padding: 0 18px;
+}
+
+body.ny-variant-topright .ny-ctrl-btn,
+body.ny-variant-topright .sb-action-btn,
+body.ny-variant-topright .sb-sub-btn,
+body.ny-variant-topright .ny-live-map-wrap,
+body.ny-variant-topright .ny-live-ledger,
+body.ny-variant-topright .ny-deferred-card,
+body.ny-variant-topright .sb-matter-strip,
+body.ny-variant-topright .sb-tray-banner {
+  border-radius: 14px;
+}
+
+body.ny-variant-topright .ny-msg-bubble,
+body.ny-variant-topright .sb-companion-quote {
+  border-radius: 16px;
+}
+
+body.ny-variant-topright .ny-msg-row.is-user .ny-msg-bubble {
+  border-bottom-right-radius: 5px;
+}
+
+body.ny-variant-topright .ny-msg-row.is-ai .ny-msg-bubble {
+  border-bottom-left-radius: 5px;
+}
+
+body.ny-variant-topright .home-view .app-stage,
+body.ny-variant-topright .home-view .ny-live-box,
+body.ny-variant-topright .home-view .sandbox-shell,
+body.ny-variant-topright .home-view .contrast-shell {
+  border-radius: 22px !important;
+}
+
+body.ny-variant-topright .home-view .bento-card,
+body.ny-variant-topright .home-view .dl-card,
+body.ny-variant-topright .home-view .dl-hairline-card,
+body.ny-variant-topright .home-view .evo-card,
+body.ny-variant-topright .home-view .release-cadence-bar,
+body.ny-variant-topright .home-view .guide-panel,
+body.ny-variant-topright .home-view .beginner-card,
+body.ny-variant-topright .home-view .cap-grid,
+body.ny-variant-topright .home-view .eco-strip,
+body.ny-variant-topright .home-view .gallery-worlds-grid,
+body.ny-variant-topright .home-view .gallery-personas-grid,
+body.ny-variant-topright .home-view .magpie-bento-grid,
+body.ny-variant-topright .home-view .worlds-hairline-grid {
+  border-radius: 20px !important;
+}
+
+body.ny-variant-topright .home-view .persona-copy-btn,
+body.ny-variant-topright .home-view .gallery-jump-btn {
+  border-radius: 999px !important;
+}
+
+body.ny-variant-topright .faq-col {
+  gap: 10px !important;
+}
+
+body.ny-variant-topright .faq-item,
+html[data-theme="light"] body.ny-variant-topright .faq-item {
+  border: 1px solid var(--line) !important;
+  border-radius: 18px !important;
+  background: var(--card) !important;
+  padding: 0 18px !important;
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+  transition:
+    border-color 0.2s var(--ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    background-color 0.2s var(--ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    transform 0.2s var(--ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    box-shadow 0.2s var(--ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+body.ny-variant-topright .faq-col .faq-item:last-child {
+  border-bottom: 1px solid var(--line) !important;
+}
+
+body.ny-variant-topright .faq-item:hover,
+html[data-theme="light"] body.ny-variant-topright .faq-item:hover {
+  border-color: var(--line-2) !important;
+  background: var(--card-hover, var(--card)) !important;
+}
+
+body.ny-variant-topright .faq-item[open]:not(.is-closing),
+html[data-theme="light"] body.ny-variant-topright .faq-item[open]:not(.is-closing) {
+  border-color: var(--accent-line) !important;
+  background: var(--card) !important;
+}
+
+body.ny-variant-topright .faq-item.is-closing .faq-icon::after {
+  transform: translate(-50%, -50%) scaleY(1) !important;
+  opacity: 1 !important;
+}
+
+.ny-compact-disclosure.is-closing > .ny-disclosure-summary .ny-disclosure-chevron {
+  transform: rotate(0deg) !important;
+}
+
+body.ny-variant-topright .faq-q {
+  padding: 16px 2px;
+}
+
+body.ny-variant-topright .faq-a {
+  padding: 0 2px 16px;
+}
+
+body.ny-variant-topright .home-view .dl-card.is-featured {
+  border: 1px solid var(--accent-line) !important;
+  box-shadow: var(--shadow-md) !important;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent-soft) 38%, var(--card)) 0%, var(--card) 42%);
+}
+
+body.ny-variant-topright .home-view .bento-visual,
+body.ny-variant-topright .home-view .dl-meta-bar,
+body.ny-variant-topright .home-view .dl-meta-box,
+body.ny-variant-topright .home-view .dl-cmd-box,
+body.ny-variant-topright .home-view .dl-cmd-bar,
+body.ny-variant-topright .home-view .cli-cmd-bar {
+  border-radius: 14px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  body.ny-variant-topright .home-view .bento-card:hover,
+  body.ny-variant-topright .home-view .dl-card:hover,
+  body.ny-variant-topright .home-view .dl-hairline-card:hover {
+    transform: translateY(-2px) !important;
+    box-shadow: var(--shadow-sm) !important;
   }
 }
 
@@ -1008,7 +1394,13 @@ body.ny-lang-ja .ny-hero-overlay .hero-cta-row {
   .ny-edge-line,
   .ny-edge-anchor,
   .ny-sheet-caption,
-  .ny-disclosure-chevron {
+  .ny-disclosure-chevron,
+  .ny-hub-glider,
+  .ny-dot-glider,
+  .ny-hub-panels {
     transition: none !important;
+  }
+  .ny-hub-panel.is-entering {
+    animation: none !important;
   }
 }

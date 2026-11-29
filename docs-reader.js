@@ -38,7 +38,30 @@ const I18N = {
     anchorCopied: '✓ Copied',
     toggleToLight: 'Switch to Light mode',
     toggleToDark: 'Switch to Dark mode',
-    searchEmpty: q => `No commands or docs found matching “<strong>${escapeHtml(q)}</strong>”`,
+    searchEmpty: q => `No results found for “<strong>${escapeHtml(q)}</strong>”`,
+    searchEmptySub: 'Try a shorter keyword or pick one of the popular topics below.',
+    searchEmptyReset: 'Clear search',
+    searchClearAria: 'Clear input',
+    searchClearTitle: 'Clear',
+    searchQuickLabel: 'Popular:',
+    searchQuickAria: 'Popular topics',
+    searchCountDefault: n => `${n} shortcuts`,
+    searchCountMatches: n => `${n} results`,
+    searchPreviewFallback: 'Documentation preview',
+    searchOutlineLabel: 'Sections in this chapter',
+    searchOpenDocCta: 'Open this chapter →',
+    searchOpenSectionCta: 'Jump to section →',
+    searchRunActionCta: 'Run action →',
+    searchChaptersStatus: n => `${n} Chapters Indexed`,
+    searchHotTopics: [
+      { label: 'Windows Setup', q: 'Windows' },
+      { label: 'DeepSeek Key', q: 'DeepSeek' },
+      { label: 'Local Ollama', q: 'Ollama' },
+      { label: 'Procedural Towns', q: 'procedural' },
+      { label: 'WeChat', q: 'WeChat' },
+      { label: 'SOUL.md', q: 'SOUL.md' },
+      { label: 'Uninstall', q: 'uninstall' }
+    ],
     badgeHeading: 'Section',
     badgeDoc: 'Chapter',
     badgeGo: 'Go',
@@ -66,13 +89,17 @@ const I18N = {
     quickCommands: [
       {
         group: 'Quick Actions',
-        title: 'Download Windows Desktop Installer (v0.8.0 · 6.0 MB)',
-        summary: 'Direct download for nyairo-0.8.0-setup.exe (no admin rights required)',
+        icon: 'download',
+        title: 'Download Windows Desktop Installer (v0.9.0 · 6.2 MB)',
+        summary: 'Direct download for nyairo-0.9.0-setup.exe (no admin rights required)',
+        detail: 'Native Windows desktop companion app with guided onboarding, SmartScreen walkthrough notes, daily chat and live town state panels.',
+        metaPills: ['v0.9.0', '~6.2 MB', 'No Admin Required', 'Windows 10 / 11'],
+        ctaLabel: 'Download Installer →',
         badge: 'Download',
         run: () => {
           const a = document.createElement('a');
-          a.href = '../../downloads/nyairo-0.8.0-setup.exe';
-          a.download = 'nyairo-0.8.0-setup.exe';
+          a.href = '../../downloads/nyairo-0.9.0-setup.exe';
+          a.download = 'nyairo-0.9.0-setup.exe';
           document.body.appendChild(a);
           a.click();
           a.remove();
@@ -80,8 +107,13 @@ const I18N = {
       },
       {
         group: 'Quick Actions',
+        icon: 'terminal',
         title: 'Copy Linux / WSL One-Line Installer Command',
         summary: 'curl -fsSL https://nyairo.com/install.sh | bash',
+        detail: 'Install and launch nyairo from Linux, macOS Terminal, or Windows WSL2 with automatic environment checks.',
+        codePreview: 'curl -fsSL https://nyairo.com/install.sh | bash',
+        metaPills: ['One-line script', 'Linux / macOS / WSL2'],
+        ctaLabel: 'Copy Command →',
         badge: 'Copy',
         run: async () => {
           const ok = await writeClipboardText('curl -fsSL https://nyairo.com/install.sh | bash');
@@ -90,8 +122,12 @@ const I18N = {
       },
       {
         group: 'Quick Actions',
+        icon: 'theme',
         title: 'Toggle Light / Dark Theme',
         summary: 'Switch instantly between warm paper Light mode and Deep Charcoal Dark mode',
+        detail: 'Switch between soft warm paper Light mode and deep charcoal Dark mode while keeping your chosen palette synced.',
+        metaPills: ['Warm Paper Light', 'Deep Charcoal Dark', '6 Palettes Synced'],
+        ctaLabel: 'Toggle Theme →',
         badge: 'Theme',
         run: () => {
           const cur = document.documentElement.getAttribute('data-theme') || 'light';
@@ -100,64 +136,94 @@ const I18N = {
       },
       {
         group: 'Quick Actions',
+        icon: 'globe',
         title: 'Back to English Homepage (/en/)',
         summary: 'Return to the overview, 30s interactive tryout, and town showcase',
+        detail: 'Jump back to the English landing page for visual previews, the 30-second live interactive sandbox, and quick downloads.',
+        metaPills: ['English Home', '30s Tryout', 'Collage Preview'],
+        ctaLabel: 'Open Homepage →',
         badge: 'Home',
         run: () => { location.href = '../'; }
       },
       {
         group: 'Quick Actions',
+        icon: 'globe',
         title: 'Read This Page in 中文 (Chinese)',
         summary: 'Open the matching Chinese documentation chapter',
+        detail: 'Open this exact documentation chapter in Simplified Chinese while keeping your active section anchor.',
+        metaPills: ['简体中文', 'Syncs Chapter Anchor'],
+        ctaLabel: 'Switch to 中文 →',
         badge: '中文',
         run: () => { location.href = `../../#${encodeURIComponent(getCurrentDocId())}`; }
       },
       {
         group: 'Quick Actions',
+        icon: 'globe',
         title: 'Read This Page in 日本語 (Japanese)',
         summary: 'Open the matching Japanese documentation chapter',
+        detail: 'Open this exact documentation chapter in Japanese while keeping your active section anchor.',
+        metaPills: ['日本語', 'Syncs Chapter Anchor'],
+        ctaLabel: 'Switch to 日本語 →',
         badge: 'JA',
         run: () => { location.href = `../../ja/docs/#${encodeURIComponent(getCurrentDocId())}`; }
       },
       {
         group: 'Popular Docs',
+        icon: 'doc',
+        docKey: 'windows',
         title: 'Install on Windows (SmartScreen & API Key Guide)',
         summary: 'Graphical installer steps, SmartScreen bypass, and DeepSeek / Ollama setup',
+        ctaLabel: 'Open this chapter →',
         badge: 'Docs',
         href: '#windows'
       },
       {
         group: 'Popular Docs',
+        icon: 'doc',
+        docKey: 'desktop-guide',
         title: 'Desktop Client User Guide',
         summary: 'Five main tabs, custom pronouns, SOUL.md guardrails, and diagnostic bundles',
+        ctaLabel: 'Open this chapter →',
         badge: 'Desktop',
         href: '#desktop-guide'
       },
       {
         group: 'Popular Docs',
+        icon: 'doc',
+        docKey: 'world-editor',
         title: 'Map Editor, 7 Built-In Towns & Procedural Worlds',
         summary: 'Template-free procedural world generation, offline editing, and pack export',
+        ctaLabel: 'Open this chapter →',
         badge: 'Worlds',
         href: '#world-editor'
       },
       {
         group: 'Popular Docs',
-        title: 'v0.8.0 Changelog & Release Notes',
+        icon: 'section',
+        docKey: 'changelog',
+        title: 'v0.9.0 Changelog & Release Notes',
         summary: 'Craftsmanship Notebook, model diff lab, autonomy rails, and test scope',
+        ctaLabel: 'Jump to release notes →',
         badge: 'NEW',
-        href: '#changelog-v0-8-0'
+        href: '#changelog-v0-9-0'
       },
       {
         group: 'Popular Docs',
+        icon: 'doc',
+        docKey: 'weixin',
         title: 'Connect WeChat',
         summary: 'Link your digital companion to WeChat via QR code for daily chats and trips',
+        ctaLabel: 'Open this chapter →',
         badge: 'Channel',
         href: '#weixin'
       },
       {
         group: 'Popular Docs',
+        icon: 'doc',
+        docKey: 'roadmap',
         title: 'Roadmap: Seasonal Evolution & Multi-Desktop',
         summary: 'Explore seasonal world shifts, macOS desktop plans, and runtime decoupling',
+        ctaLabel: 'Open this chapter →',
         badge: 'Planned',
         href: '#roadmap'
       }
@@ -195,7 +261,30 @@ const I18N = {
     anchorCopied: '✓ コピー済',
     toggleToLight: 'ライトモードに切り替え',
     toggleToDark: 'ダークモードに切り替え',
-    searchEmpty: q => `「<strong>${escapeHtml(q)}</strong>」に一致するコマンドやドキュメントは見つかりませんでした`,
+    searchEmpty: q => `「<strong>${escapeHtml(q)}</strong>」に一致する項目が見つかりませんでした`,
+    searchEmptySub: '別の短いキーワードにするか、下の定番項目をお試しください。',
+    searchEmptyReset: '検索語をクリア',
+    searchClearAria: '入力をクリア',
+    searchClearTitle: 'クリア',
+    searchQuickLabel: '定番:',
+    searchQuickAria: '定番キーワード',
+    searchCountDefault: n => `${n} 件のおすすめ`,
+    searchCountMatches: n => `${n} 件の一致`,
+    searchPreviewFallback: 'ドキュメントプレビュー',
+    searchOutlineLabel: 'この章のセクション',
+    searchOpenDocCta: 'この章を開く →',
+    searchOpenSectionCta: 'セクションへ移動 →',
+    searchRunActionCta: '今すぐ実行 →',
+    searchChaptersStatus: n => `全 ${n} 章インデックス済み`,
+    searchHotTopics: [
+      { label: 'Windows', q: 'Windows' },
+      { label: 'DeepSeek', q: 'DeepSeek' },
+      { label: 'Ollama', q: 'Ollama' },
+      { label: '街づくり', q: 'ワールド' },
+      { label: 'WeChat', q: 'WeChat' },
+      { label: 'SOUL.md', q: 'SOUL.md' },
+      { label: '削除・データ', q: 'アンインストール' }
+    ],
     badgeHeading: 'セクション',
     badgeDoc: 'チャプター',
     badgeGo: '移動',
@@ -223,13 +312,17 @@ const I18N = {
     quickCommands: [
       {
         group: 'クイック操作',
-        title: 'Windows デスクトップ版インストーラを取得 (v0.8.0 · 6.0 MB)',
-        summary: 'nyairo-0.8.0-setup.exe を直接ダウンロード（管理者権限不要）',
+        icon: 'download',
+        title: 'Windows デスクトップ版インストーラを取得 (v0.9.0 · 6.2 MB)',
+        summary: 'nyairo-0.9.0-setup.exe を直接ダウンロード（管理者権限不要）',
+        detail: '初期設定ウィザードや SmartScreen 案内、日常の会話・外出ステータスパネルを備えた Windows ネイティブクライアントです。',
+        metaPills: ['v0.9.0', '約 6.2 MB', '管理者権限不要', 'Windows 10 / 11'],
+        ctaLabel: 'インストーラを取得 →',
         badge: '取得',
         run: () => {
           const a = document.createElement('a');
-          a.href = '../../downloads/nyairo-0.8.0-setup.exe';
-          a.download = 'nyairo-0.8.0-setup.exe';
+          a.href = '../../downloads/nyairo-0.9.0-setup.exe';
+          a.download = 'nyairo-0.9.0-setup.exe';
           document.body.appendChild(a);
           a.click();
           a.remove();
@@ -237,8 +330,13 @@ const I18N = {
       },
       {
         group: 'クイック操作',
+        icon: 'terminal',
         title: 'Linux / WSL ワンライン導入コマンドをコピー',
         summary: 'curl -fsSL https://nyairo.com/install.sh | bash',
+        detail: 'Linux・macOS・Windows WSL2 のターミナルから依存チェック付きで簡単に導入・起動できる公式コマンドです。',
+        codePreview: 'curl -fsSL https://nyairo.com/install.sh | bash',
+        metaPills: ['ワンライン導入', 'Linux / macOS / WSL2'],
+        ctaLabel: 'コマンドをコピー →',
         badge: 'コピー',
         run: async () => {
           const ok = await writeClipboardText('curl -fsSL https://nyairo.com/install.sh | bash');
@@ -247,8 +345,12 @@ const I18N = {
       },
       {
         group: 'クイック操作',
+        icon: 'theme',
         title: 'ライト / ダーク表示を切り替え',
         summary: '全体の配色テーマを即座に切り替えます',
+        detail: '柔らかなミルクホワイト基調のライト表示と落ち着いたダーク表示を切り替え、選択中の 6 色パレットも自動で調和します。',
+        metaPills: ['ライト表示', 'ダーク表示', '6 色パレット連動'],
+        ctaLabel: '表示を切り替える →',
         badge: 'テーマ',
         run: () => {
           const cur = document.documentElement.getAttribute('data-theme') || 'light';
@@ -257,64 +359,94 @@ const I18N = {
       },
       {
         group: 'クイック操作',
+        icon: 'globe',
         title: '日本語トップページへ戻る (/ja/)',
         summary: '実機プレビュー・30秒体験・ダウンロード案内ページを開きます',
+        detail: '実機スクリーンショット、インストール不要の 30 秒対話体験、街並み紹介が見られる日本語公式サイトトップへ戻ります。',
+        metaPills: ['日本語トップ', '30秒体験', '街並み紹介'],
+        ctaLabel: 'トップページを開く →',
         badge: 'ホーム',
         run: () => { location.href = '../'; }
       },
       {
         group: 'クイック操作',
+        icon: 'globe',
         title: 'このページを中国語版 (中文) で読む',
         summary: '対応する中国語版ドキュメントの同じ章を開きます',
+        detail: '現在読んでいる章のアンカーを保ったまま、簡体字中国語ドキュメントへ切り替えます。',
+        metaPills: ['簡体字中国語', '章アンカー引き継ぎ'],
+        ctaLabel: '中国語版を開く →',
         badge: '中文',
         run: () => { location.href = `../../#${encodeURIComponent(getCurrentDocId())}`; }
       },
       {
         group: 'クイック操作',
+        icon: 'globe',
         title: 'このページを英語版 (English) で読む',
         summary: '対応する英語版ドキュメントの同じ章を開きます',
+        detail: '現在読んでいる章のアンカーを保ったまま、英語ドキュメントへ切り替えます。',
+        metaPills: ['English', '章アンカー引き継ぎ'],
+        ctaLabel: '英語版を開く →',
         badge: 'EN',
         run: () => { location.href = `../../en/docs/#${encodeURIComponent(getCurrentDocId())}`; }
       },
       {
         group: 'よく読まれるガイド',
+        icon: 'doc',
+        docKey: 'windows',
         title: 'Windows へのインストール（SmartScreen と API キー設定）',
         summary: 'インストーラ手順、SmartScreen 許可、DeepSeek / Ollama 設定ガイド',
+        ctaLabel: 'この章を開く →',
         badge: '入門',
         href: '#windows'
       },
       {
         group: 'よく読まれるガイド',
+        icon: 'doc',
+        docKey: 'desktop-guide',
         title: 'デスクトップクライアント利用ガイド',
         summary: '5 つの主要画面、自由代名詞と SOUL.md 保護、診断パッケージ出力',
+        ctaLabel: 'この章を開く →',
         badge: 'デスクトップ',
         href: '#desktop-guide'
       },
       {
         group: 'よく読まれるガイド',
+        icon: 'doc',
+        docKey: 'world-editor',
         title: 'マップエディタ・7 つの街・完全ランダム生成ワールド',
         summary: 'テンプレートなしの専用タウン自動生成、間取り編集とエクスポート',
+        ctaLabel: 'この章を開く →',
         badge: 'ワールド',
         href: '#world-editor'
       },
       {
         group: 'よく読まれるガイド',
-        title: 'v0.8.0 リリースノートと更新内容',
+        icon: 'section',
+        docKey: 'changelog',
+        title: 'v0.9.0 リリースノートと更新内容',
         summary: '個人手帳、モデル対照ラボ、自律判断ロック、テスト公開範囲の案内',
+        ctaLabel: '更新内容へ移動 →',
         badge: 'NEW',
-        href: '#changelog-v0-8-0'
+        href: '#changelog-v0-9-0'
       },
       {
         group: 'よく読まれるガイド',
+        icon: 'doc',
+        docKey: 'weixin',
         title: 'WeChat 連携ガイド',
         summary: 'QR コードでスマホの WeChat と接続し、日常の会話や外出通知を受信',
+        ctaLabel: 'この章を開く →',
         badge: '推奨',
         href: '#weixin'
       },
       {
         group: 'よく読まれるガイド',
+        icon: 'doc',
+        docKey: 'roadmap',
         title: '今後のロードマップ（季節の移ろいと macOS 対応）',
         summary: '四季イベント、初対面の出会い演出、macOS デスクトップ版の計画',
+        ctaLabel: 'この章を開く →',
         badge: '計画中',
         href: '#roadmap'
       }
@@ -339,11 +471,15 @@ let themeVtSeq = 0;
 let activeThemeVt = null;
 let paletteFeedbackTimers = { shuffle: null, star: null, sheen: null };
 let syncHeaderLampFn = null;
+let openSearchModalFn = null;
+let closeSearchModalFn = null;
+let pendingSearchOpen = false;
 const layoutSyncFns = [];
 let ANCHOR_TO_DOC_MAP = null;
 let activeTocCleanup = null;
 let lastLoadedDocId = null;
 let SEARCH_INDEX = null;
+let DOC_OUTLINES = {};
 
 document.addEventListener('DOMContentLoaded', bootstrap);
 
@@ -951,10 +1087,23 @@ function routeHash(autoCloseSidebar = true) {
   const urlParams = new URLSearchParams(location.search);
   const queryDoc = (urlParams.get('doc') || urlParams.get('p') || '').trim();
   const rawHash = location.hash.replace('#', '').trim();
-  const target = rawHash || queryDoc;
+  const wantsSearch = rawHash === 'search' && !queryDoc;
+  const target = wantsSearch ? '' : (rawHash || queryDoc);
 
-  if (rawHash && queryDoc) {
-    history.replaceState(null, '', `${location.pathname}${location.hash}`);
+  if (wantsSearch || (rawHash && queryDoc)) {
+    const cleanHash = wantsSearch ? '' : location.hash;
+    history.replaceState(null, '', `${location.pathname}${cleanHash}`);
+  }
+
+  if (wantsSearch) {
+    if (typeof openSearchModalFn === 'function') {
+      requestAnimationFrame(() => openSearchModalFn());
+    } else {
+      pendingSearchOpen = true;
+    }
+    if (lastLoadedDocId) return;
+  } else if (document.getElementById('search-modal')?.classList.contains('show') && typeof closeSearchModalFn === 'function') {
+    closeSearchModalFn();
   }
 
   const { docId, anchor } = resolveDocAndAnchor(target);
@@ -1312,12 +1461,15 @@ function stripHtmlToPlain(html) {
 }
 
 function buildSearchIndex() {
-  if (SEARCH_INDEX) return SEARCH_INDEX;
+  if (SEARCH_INDEX && SEARCH_INDEX.length) return SEARCH_INDEX;
+  if (typeof DOCS_CONTENT === 'undefined') return [];
+
   SEARCH_INDEX = [];
-  if (typeof DOCS_CONTENT === 'undefined') return SEARCH_INDEX;
+  DOC_OUTLINES = {};
 
   Object.entries(DOCS_CONTENT).forEach(([docKey, doc]) => {
     const docTitle = doc.title || docKey;
+    const docCategory = doc.category || T.defaultCategory;
     const summary = doc.summary || '';
     const rawHtml = doc.content || '';
     const headingRegex = /<h([23])[^>]*\bid=(?:\\*["'])([^"'\\]+)(?:\\*["'])[^>]*>([\s\S]*?)<\/h\1>/gi;
@@ -1332,25 +1484,40 @@ function buildSearchIndex() {
       });
     }
 
+    const leadPlain = splits.length
+      ? stripHtmlToPlain(rawHtml.slice(0, splits[0].index))
+      : stripHtmlToPlain(rawHtml);
+
+    DOC_OUTLINES[docKey] = {
+      title: docTitle,
+      category: docCategory,
+      summary,
+      leadBody: leadPlain || summary,
+      sections: splits.map(s => ({ anchor: s.anchor, heading: s.heading }))
+    };
+
     if (!splits.length) {
       SEARCH_INDEX.push({
         docKey,
         anchor: docKey,
         title: docTitle,
+        parentTitle: '',
         subTitle: '',
+        category: docCategory,
         summary,
-        body: `${summary} ${stripHtmlToPlain(rawHtml)}`.trim(),
-        text: `${docTitle} ${summary} ${stripHtmlToPlain(rawHtml)}`
+        body: `${summary} ${leadPlain}`.trim(),
+        text: `${docTitle} ${summary} ${leadPlain}`
       });
       return;
     }
 
-    const leadPlain = stripHtmlToPlain(rawHtml.slice(0, splits[0].index));
     SEARCH_INDEX.push({
       docKey,
       anchor: docKey,
       title: docTitle,
+      parentTitle: '',
       subTitle: '',
+      category: docCategory,
       summary,
       body: `${summary} ${leadPlain}`.trim(),
       text: `${docTitle} ${summary} ${leadPlain}`
@@ -1363,7 +1530,9 @@ function buildSearchIndex() {
         docKey,
         anchor: sp.anchor,
         title: docTitle,
+        parentTitle: docTitle,
         subTitle: sp.heading,
+        category: docCategory,
         summary: bodyPlain.slice(0, 96) || summary,
         body: bodyPlain || summary,
         text: `${sp.heading} ${bodyPlain}`
@@ -1390,18 +1559,445 @@ function formatHighlightSnippet(text, query) {
   return `${prefix}${before}<mark class="search-hl">${hit}</mark>${after}${suffix}`;
 }
 
+function formatPreviewExcerpt(text, query, maxLen = 220) {
+  if (!text) return '';
+  const clean = String(text).trim();
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) {
+    return escapeHtml(clean.length > maxLen ? `${clean.slice(0, maxLen).trimEnd()}…` : clean);
+  }
+  const lower = clean.toLowerCase();
+  const firstIdx = lower.indexOf(q);
+  if (firstIdx === -1) {
+    return escapeHtml(clean.length > maxLen ? `${clean.slice(0, maxLen).trimEnd()}…` : clean);
+  }
+  const start = Math.max(0, Math.min(firstIdx - 60, clean.length - maxLen));
+  const end = Math.min(clean.length, start + maxLen);
+  const slice = clean.slice(start, end);
+  const sliceLower = slice.toLowerCase();
+  let html = start > 0 ? '…' : '';
+  let cursor = 0;
+  while (cursor < slice.length) {
+    const hitIdx = sliceLower.indexOf(q, cursor);
+    if (hitIdx === -1) {
+      html += escapeHtml(slice.slice(cursor));
+      break;
+    }
+    if (hitIdx > cursor) {
+      html += escapeHtml(slice.slice(cursor, hitIdx));
+    }
+    html += `<mark class="search-hl">${escapeHtml(slice.slice(hitIdx, hitIdx + q.length))}</mark>`;
+    cursor = hitIdx + q.length;
+  }
+  if (end < clean.length) html += '…';
+  return html;
+}
+
+function getSearchItemIcon(kind) {
+  const paths = {
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line>',
+    terminal: '<polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line>',
+    theme: '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path>',
+    play: '<circle cx="12" cy="12" r="10"></circle><polygon points="10 8 16 12 10 16 10 8"></polygon>',
+    globe: '<circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>',
+    section: '<line x1="4" y1="9" x2="20" y2="9"></line><line x1="4" y1="15" x2="20" y2="15"></line><line x1="10" y1="3" x2="8" y2="21"></line><line x1="16" y1="3" x2="14" y2="21"></line>',
+    doc: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="8" y1="13" x2="16" y2="13"></line><line x1="8" y1="17" x2="13" y2="17"></line>'
+  };
+  const inner = paths[kind] || paths.doc;
+  return `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+}
+
 function initCommandPalette() {
   const trigger = document.getElementById('search-trigger');
   const backdrop = document.getElementById('search-modal');
+  const box = backdrop?.querySelector('.search-modal-box');
+  const inputRow = backdrop?.querySelector('.search-modal-input-row');
   const input = document.getElementById('search-input');
   const resultsEl = document.getElementById('search-results');
   const closeBtn = document.getElementById('search-close');
-  if (!trigger || !backdrop || !input || !resultsEl) return;
+  if (!trigger || !backdrop || !box || !input || !resultsEl) return;
+
+  if (inputRow && !inputRow.querySelector('.search-input-icon')) {
+    const leadSvg = inputRow.querySelector('svg');
+    if (leadSvg) {
+      const iconWrap = document.createElement('span');
+      iconWrap.className = 'search-input-icon';
+      iconWrap.setAttribute('aria-hidden', 'true');
+      leadSvg.setAttribute('width', '17');
+      leadSvg.setAttribute('height', '17');
+      leadSvg.removeAttribute('style');
+      inputRow.insertBefore(iconWrap, leadSvg);
+      iconWrap.appendChild(leadSvg);
+    }
+  }
+
+  let clearBtn = document.getElementById('search-clear');
+  if (!clearBtn && inputRow) {
+    clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.id = 'search-clear';
+    clearBtn.className = 'search-clear-btn';
+    clearBtn.setAttribute('aria-label', T.searchClearAria);
+    clearBtn.title = T.searchClearTitle;
+    clearBtn.tabIndex = -1;
+    clearBtn.setAttribute('aria-hidden', 'true');
+    clearBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>';
+    inputRow.insertBefore(clearBtn, closeBtn || null);
+  }
+
+  let bodyEl = document.getElementById('search-body');
+  if (!bodyEl) {
+    bodyEl = document.createElement('div');
+    bodyEl.id = 'search-body';
+    bodyEl.className = 'search-modal-body';
+    resultsEl.parentNode.insertBefore(bodyEl, resultsEl);
+    bodyEl.appendChild(resultsEl);
+  }
+
+  let previewEl = document.getElementById('search-preview');
+  if (!previewEl) {
+    previewEl = document.createElement('div');
+    previewEl.id = 'search-preview';
+    previewEl.className = 'search-modal-preview';
+    previewEl.setAttribute('aria-live', 'polite');
+    bodyEl.appendChild(previewEl);
+  }
+
+  let previewTopEl = document.getElementById('search-preview-top');
+  let previewGoBtn = document.getElementById('search-preview-go');
+  if (previewEl && (!previewTopEl || !previewGoBtn)) {
+    previewEl.innerHTML = '<div class="sp-top" id="search-preview-top"></div><div class="sp-action-wrap"><button type="button" class="sp-action-btn" id="search-preview-go"></button></div>';
+    previewTopEl = document.getElementById('search-preview-top');
+    previewGoBtn = document.getElementById('search-preview-go');
+  }
+
+  let quickBar = document.getElementById('search-quick-bar');
+  if (!quickBar) {
+    quickBar = document.createElement('div');
+    quickBar.id = 'search-quick-bar';
+    quickBar.className = 'search-quick-bar';
+    box.insertBefore(quickBar, bodyEl);
+  }
+
+  quickBar.innerHTML = `
+    <div class="search-quick-chips has-glider" role="group" aria-label="${escapeHtml(T.searchQuickAria)}">
+      <span class="sqc-hover-pill" aria-hidden="true"></span>
+      <span class="sqc-glider" aria-hidden="true"></span>
+      <span class="search-quick-label">${escapeHtml(T.searchQuickLabel)}</span>
+      ${T.searchHotTopics.map(t => `<button type="button" class="search-topic-chip" data-search-q="${escapeHtml(t.q)}">${escapeHtml(t.label)}</button>`).join('')}
+    </div>
+    <span id="search-count-pill" class="search-count-pill"></span>
+  `;
+  const quickChipsEl = quickBar.querySelector('.search-quick-chips');
+  const sqcHoverPill = quickBar.querySelector('.sqc-hover-pill');
+  const sqcGlider = quickBar.querySelector('.sqc-glider');
+  const countPillEl = document.getElementById('search-count-pill');
+  const footerStatusEl = document.getElementById('search-footer-status');
+  if (footerStatusEl && typeof DOCS_CONTENT !== 'undefined') {
+    footerStatusEl.textContent = T.searchChaptersStatus(Object.keys(DOCS_CONTENT).length);
+  }
+
+  resultsEl.classList.add('has-sri-glider');
+  const sriGlider = document.createElement('div');
+  sriGlider.className = 'sri-glider';
+  sriGlider.setAttribute('aria-hidden', 'true');
 
   let focusIdx = 0;
+  let focusMoveDir = 0;
   let currentActions = [];
   let closeTimer = null;
   let lastSearchTrigger = null;
+  let lastPtrX = -1;
+  let lastPtrY = -1;
+  let lastPreviewSig = '';
+  let previewAnim = null;
+  let cascadeAnims = [];
+  let countAnim = null;
+
+  function lockBodyScroll() {
+    const sbw = Math.max(0, window.innerWidth - document.documentElement.clientWidth);
+    document.documentElement.style.overflowY = 'hidden';
+    document.body.style.overflow = 'hidden';
+    if (sbw > 0) document.body.style.paddingRight = `${sbw}px`;
+  }
+
+  function unlockBodyScroll() {
+    document.documentElement.style.overflowY = '';
+    document.body.style.overflow = '';
+    document.body.style.paddingRight = '';
+  }
+
+  function jumpToHref(href) {
+    closeModal(false, true);
+    if (location.hash === href) {
+      routeHash();
+    } else {
+      location.hash = href;
+    }
+  }
+
+  function applyQuery(nextQuery) {
+    focusMoveDir = 0;
+    input.value = nextQuery;
+    renderList(nextQuery, false);
+    input.focus();
+  }
+
+  function updateCountPill(text) {
+    if (!countPillEl) return;
+    if (countPillEl.textContent === text) return;
+    countPillEl.textContent = text;
+    if (!isReducedMotion() && typeof countPillEl.animate === 'function') {
+      if (countAnim) {
+        try { countAnim.cancel(); } catch {}
+      }
+      countAnim = countPillEl.animate(
+        [{ opacity: 0.45 }, { opacity: 1 }],
+        { duration: 160, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+      );
+    }
+  }
+
+  function syncQuickChipGlider(instant = false) {
+    if (!quickChipsEl || !sqcGlider) return;
+    const active = quickChipsEl.querySelector('.search-topic-chip.is-active');
+    if (!active || !active.offsetWidth) {
+      sqcGlider.style.opacity = '0';
+      return;
+    }
+    const useInstant = instant || isReducedMotion();
+    if (useInstant) sqcGlider.classList.add('is-instant');
+    sqcGlider.style.width = `${active.offsetWidth}px`;
+    sqcGlider.style.height = `${active.offsetHeight}px`;
+    sqcGlider.style.transform = `translate3d(${active.offsetLeft}px, ${active.offsetTop}px, 0)`;
+    sqcGlider.style.opacity = '1';
+    if (useInstant) {
+      void sqcGlider.offsetWidth;
+      requestAnimationFrame(() => sqcGlider.classList.remove('is-instant'));
+    }
+  }
+
+  function bindQuickChips() {
+    quickBar.querySelectorAll('.search-topic-chip').forEach(btn => {
+      btn.addEventListener('pointerenter', () => {
+        if (!sqcHoverPill || !btn.offsetWidth) return;
+        sqcHoverPill.style.width = `${btn.offsetWidth}px`;
+        sqcHoverPill.style.height = `${btn.offsetHeight}px`;
+        sqcHoverPill.style.transform = `translate3d(${btn.offsetLeft}px, ${btn.offsetTop}px, 0)`;
+        sqcHoverPill.style.opacity = '1';
+      });
+      btn.addEventListener('click', () => {
+        const nextQ = btn.getAttribute('data-search-q') || '';
+        const curQ = input.value.trim();
+        applyQuery(curQ.toLowerCase() === nextQ.toLowerCase() ? '' : nextQ);
+      });
+    });
+    if (quickChipsEl) {
+      quickChipsEl.addEventListener('pointerleave', () => {
+        if (sqcHoverPill) sqcHoverPill.style.opacity = '0';
+      });
+    }
+  }
+
+  function syncQuickChipState(rawQuery) {
+    const qLow = rawQuery.trim().toLowerCase();
+    quickBar.querySelectorAll('.search-topic-chip').forEach(btn => {
+      const chipQ = (btn.getAttribute('data-search-q') || '').toLowerCase();
+      btn.classList.toggle('is-active', Boolean(qLow && chipQ === qLow));
+    });
+    if (clearBtn) {
+      const hasText = rawQuery.length > 0;
+      clearBtn.hidden = false;
+      clearBtn.classList.toggle('is-visible', hasText);
+      clearBtn.tabIndex = hasText ? 0 : -1;
+      clearBtn.setAttribute('aria-hidden', String(!hasText));
+    }
+    syncQuickChipGlider(false);
+  }
+
+  function syncResultGlider(instant = false) {
+    const active = resultsEl.querySelector('.search-result-item.is-focused');
+    if (!active || !active.offsetHeight || !active.offsetWidth) {
+      sriGlider.style.opacity = '0';
+      return;
+    }
+    const useInstant = instant || isReducedMotion();
+    if (useInstant) sriGlider.classList.add('is-instant');
+    sriGlider.style.width = `${active.offsetWidth}px`;
+    sriGlider.style.height = `${active.offsetHeight}px`;
+    sriGlider.style.transform = `translate3d(${active.offsetLeft}px, ${active.offsetTop}px, 0)`;
+    sriGlider.style.opacity = '1';
+    if (useInstant) {
+      void sriGlider.offsetWidth;
+      requestAnimationFrame(() => sriGlider.classList.remove('is-instant'));
+    }
+  }
+
+  function animateResultsCascade() {
+    cascadeAnims.forEach(a => {
+      try { a.cancel(); } catch {}
+    });
+    cascadeAnims = [];
+    if (isReducedMotion()) return;
+    const nodes = Array.from(resultsEl.querySelectorAll('.search-result-item')).slice(0, 8);
+    nodes.forEach((el, i) => {
+      if (typeof el.animate !== 'function') return;
+      cascadeAnims.push(
+        el.animate(
+          [
+            { opacity: 0.01, transform: 'translate3d(0, 5px, 0)' },
+            { opacity: 1, transform: 'none' }
+          ],
+          {
+            duration: 200,
+            delay: i * 14,
+            fill: 'backwards',
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)'
+          }
+        )
+      );
+    });
+  }
+
+  function morphSearchBodyHeight(nextEmpty, mutateFn) {
+    const wasEmpty = bodyEl.classList.contains('is-empty');
+    if (wasEmpty === nextEmpty || isReducedMotion()) {
+      mutateFn();
+      return;
+    }
+    if (typeof bodyEl._morphCleanup === 'function') {
+      bodyEl._morphCleanup();
+    }
+    const startH = bodyEl.offsetHeight;
+    mutateFn();
+    bodyEl.style.transition = 'none';
+    bodyEl.style.height = '';
+    const endH = bodyEl.offsetHeight;
+    if (!startH || !endH || Math.abs(endH - startH) < 2) {
+      bodyEl.style.transition = '';
+      bodyEl.style.height = '';
+      return;
+    }
+    bodyEl.style.height = `${startH}px`;
+    void bodyEl.offsetHeight;
+    bodyEl.style.transition = '';
+    bodyEl.style.height = `${endH}px`;
+
+    const done = e => {
+      if (e && (e.target !== bodyEl || e.propertyName !== 'height')) return;
+      bodyEl.style.height = '';
+      bodyEl.removeEventListener('transitionend', done);
+      bodyEl._morphCleanup = null;
+    };
+    bodyEl._morphCleanup = () => {
+      bodyEl.removeEventListener('transitionend', done);
+      bodyEl.style.transition = '';
+      bodyEl.style.height = '';
+      bodyEl._morphCleanup = null;
+    };
+    bodyEl.addEventListener('transitionend', done);
+  }
+
+  function renderPreview(rawQuery, animate = true) {
+    if (!previewEl || !previewTopEl || !previewGoBtn) return;
+    const item = currentActions[focusIdx];
+    if (!item) {
+      lastPreviewSig = '';
+      return;
+    }
+
+    if (typeof DOCS_CONTENT !== 'undefined' && !Object.keys(DOC_OUTLINES).length) {
+      buildSearchIndex();
+    }
+
+    const outline = item.docKey ? DOC_OUTLINES[item.docKey] : null;
+    const qTrimLow = String(rawQuery || '').trim().toLowerCase();
+    const sig = `${item.href || item.title}::${qTrimLow}::${outline ? 1 : 0}`;
+    if (sig === lastPreviewSig) return;
+    lastPreviewSig = sig;
+
+    const curAnchor = item.href && item.href.startsWith('#') ? item.href.slice(1) : '';
+    const kickerText = item.category || outline?.category || item.group || item.badge || T.searchPreviewFallback;
+    const parentText = item.parentTitle ? item.parentTitle : '';
+    const titleText = item.sectionTitle || item.title;
+    const anchorBadge = item.href ? item.href : '';
+
+    let excerptSource = item.body || item.detail || '';
+    if (!excerptSource && outline) {
+      const lead = outline.leadBody || outline.summary || '';
+      if (qTrimLow && !lead.toLowerCase().includes(qTrimLow)) {
+        const hitEntry = buildSearchIndex().find(
+          e => e.docKey === item.docKey && e.body && e.body.toLowerCase().includes(qTrimLow)
+        );
+        excerptSource = hitEntry ? hitEntry.body : (item.summary || lead);
+      } else {
+        excerptSource = lead;
+      }
+    }
+    if (!excerptSource) {
+      excerptSource = item.summary || '';
+    }
+    const excerptHtml = formatPreviewExcerpt(excerptSource, rawQuery, 220);
+
+    const codeHtml = item.codePreview
+      ? `<div class="sp-code-box">${escapeHtml(item.codePreview)}</div>`
+      : '';
+    const pillsHtml = Array.isArray(item.metaPills) && item.metaPills.length
+      ? `<div class="sp-meta-pills">${item.metaPills.map(p => `<span class="sp-meta-pill">${escapeHtml(p)}</span>`).join('')}</div>`
+      : '';
+
+    const subSections = outline && Array.isArray(outline.sections)
+      ? outline.sections.filter(s => s.anchor && s.anchor !== curAnchor).slice(0, 3)
+      : [];
+    const outlineHtml = subSections.length ? `
+      <div class="sp-outline-block">
+        <div class="sp-outline-label">${escapeHtml(T.searchOutlineLabel)}</div>
+        <div class="sp-outline-chips">
+          ${subSections.map(s => `<button type="button" class="sp-outline-chip" data-jump-href="#${escapeHtml(s.anchor)}" title="${escapeHtml(s.heading)}">${escapeHtml(s.heading)}</button>`).join('')}
+        </div>
+      </div>
+    ` : '';
+
+    const ctaText = item.ctaLabel || (item.sectionTitle ? T.searchOpenSectionCta : (item.href ? T.searchOpenDocCta : T.searchRunActionCta));
+
+    previewTopEl.innerHTML = `
+      <div class="sp-head-meta">
+        <span class="sp-kicker">${escapeHtml(kickerText)}</span>
+        ${anchorBadge ? `<span class="sp-anchor-tag">${escapeHtml(anchorBadge)}</span>` : ''}
+      </div>
+      ${parentText ? `<div class="sp-parent-doc">${escapeHtml(parentText)}</div>` : ''}
+      <h3 class="sp-title">${escapeHtml(titleText)}</h3>
+      <div class="sp-excerpt-card">
+        <p class="sp-excerpt-text">${excerptHtml}</p>
+        ${codeHtml}
+        ${pillsHtml}
+      </div>
+      ${outlineHtml}
+    `;
+    previewTopEl.scrollTop = 0;
+    previewGoBtn.textContent = ctaText;
+
+    previewTopEl.querySelectorAll('.sp-outline-chip').forEach(chip => {
+      chip.addEventListener('click', () => {
+        const href = chip.getAttribute('data-jump-href');
+        if (href) jumpToHref(href);
+      });
+    });
+
+    if (animate && !isReducedMotion() && typeof previewTopEl.animate === 'function') {
+      if (previewAnim) {
+        try { previewAnim.cancel(); } catch {}
+      }
+      const dy = focusMoveDir > 0 ? 7 : (focusMoveDir < 0 ? -7 : 4);
+      previewAnim = previewTopEl.animate(
+        [
+          { opacity: 0.28, transform: `translate3d(0, ${dy}px, 0)` },
+          { opacity: 1, transform: 'none' }
+        ],
+        { duration: 205, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+      );
+    }
+  }
 
   function openModal() {
     if (closeTimer) {
@@ -1409,18 +2005,30 @@ function initCommandPalette() {
       closeTimer = null;
     }
     lastSearchTrigger = document.activeElement;
-    document.body.style.overflow = 'hidden';
+    lastPtrX = -1;
+    lastPtrY = -1;
+    focusMoveDir = 0;
+    lastPreviewSig = '';
+    if (typeof bodyEl._morphCleanup === 'function') bodyEl._morphCleanup();
+    bodyEl.classList.remove('is-empty');
+    bodyEl.style.height = '';
+    lockBodyScroll();
     backdrop.classList.remove('is-closing');
     backdrop.classList.add('show');
     input.value = '';
-    renderList('');
+    renderList('', false);
+    requestAnimationFrame(() => {
+      syncResultGlider(true);
+      syncQuickChipGlider(true);
+    });
     setTimeout(() => input.focus(), 30);
   }
 
-  function closeModal(restoreFocus = true) {
+  function closeModal(restoreFocus = true, immediateUnlock = false) {
     if (!backdrop.classList.contains('show')) return;
+    if (immediateUnlock) unlockBodyScroll();
     const finish = () => {
-      document.body.style.overflow = '';
+      unlockBodyScroll();
       if (restoreFocus && lastSearchTrigger && typeof lastSearchTrigger.focus === 'function') {
         lastSearchTrigger.focus();
       }
@@ -1435,59 +2043,100 @@ function initCommandPalette() {
       backdrop.classList.remove('show', 'is-closing');
       closeTimer = null;
       finish();
-    }, 150);
+    }, 195);
   }
 
-  function updateFocus() {
+  function updateFocus(shouldScroll = true, animatePreview = true) {
     const nodes = Array.from(resultsEl.querySelectorAll('.search-result-item'));
     nodes.forEach((n, i) => {
       const active = i === focusIdx;
       n.classList.toggle('is-focused', active);
-      if (active) n.scrollIntoView({ block: 'nearest' });
+      if (active && shouldScroll) n.scrollIntoView({ block: 'nearest' });
     });
+    syncResultGlider(false);
+    renderPreview(input.value, animatePreview);
   }
 
   function executeItem(idx) {
     const item = currentActions[idx];
     if (!item) return;
-    closeModal(!item.href);
     if (item.href) {
-      if (location.hash === item.href) {
-        routeHash();
-      } else {
-        location.hash = item.href;
-      }
+      jumpToHref(item.href);
     } else if (typeof item.run === 'function') {
+      closeModal(true);
       item.run();
     }
   }
 
-  function renderList(rawQuery) {
+  function bindResultEvents() {
+    resultsEl.querySelectorAll('.search-result-item').forEach(el => {
+      el.addEventListener('pointermove', e => {
+        if (e.clientX === lastPtrX && e.clientY === lastPtrY) return;
+        const moved = lastPtrX < 0 ? true : (Math.abs(e.clientX - lastPtrX) + Math.abs(e.clientY - lastPtrY) >= 2);
+        lastPtrX = e.clientX;
+        lastPtrY = e.clientY;
+        if (!moved) return;
+        const idx = parseInt(el.getAttribute('data-cidx') || '0', 10);
+        if (!Number.isNaN(idx) && idx !== focusIdx) {
+          focusMoveDir = idx > focusIdx ? 1 : -1;
+          focusIdx = idx;
+          updateFocus(false, true);
+        }
+      });
+      el.addEventListener('click', () => {
+        const idx = parseInt(el.getAttribute('data-cidx') || '0', 10);
+        executeItem(idx);
+      });
+    });
+  }
+
+  function renderResultItemHtml(item, idx, isQuery) {
+    const titleHtml = escapeHtml(item.title);
+    const summaryHtml = item.snippetHtml || escapeHtml(item.summary || '');
+    const badgeClass = isQuery ? 'seg-chip seg-chip-muted' : 'seg-chip';
+    return `
+      <button type="button" class="search-result-item${idx === focusIdx ? ' is-focused' : ''}" data-cidx="${idx}">
+        <span class="sri-icon" aria-hidden="true">${getSearchItemIcon(item.icon)}</span>
+        <span class="sri-main">
+          <span class="search-result-title">
+            <span class="sri-title-text">${titleHtml}</span>
+            <span class="${badgeClass}">${escapeHtml(item.badge || T.badgeGo)}</span>
+          </span>
+          <span class="search-result-summary">${summaryHtml}</span>
+        </span>
+      </button>
+    `;
+  }
+
+  function renderList(rawQuery, preserveFocus = false) {
     const q = rawQuery.trim().toLowerCase();
+    syncQuickChipState(rawQuery);
     currentActions = [];
 
     if (!q) {
+      currentActions = T.quickCommands.slice();
+      focusIdx = preserveFocus ? Math.min(Math.max(focusIdx, 0), Math.max(currentActions.length - 1, 0)) : 0;
+
       let lastGroup = '';
       let html = '';
-      T.quickCommands.forEach((cmd, idx) => {
-        currentActions.push(cmd);
+      currentActions.forEach((cmd, idx) => {
         if (cmd.group !== lastGroup) {
           lastGroup = cmd.group;
           html += `<div class="cmd-group-title">${escapeHtml(lastGroup)}</div>`;
         }
-        html += `
-          <button type="button" class="search-result-item${idx === 0 ? ' is-focused' : ''}" data-cidx="${idx}">
-            <div class="search-result-title">
-              <span>${escapeHtml(cmd.title)}</span>
-              <span class="seg-chip">${escapeHtml(cmd.badge)}</span>
-            </div>
-            <div class="search-result-summary">${escapeHtml(cmd.summary)}</div>
-          </button>
-        `;
+        html += renderResultItemHtml(cmd, idx, false);
       });
-      resultsEl.innerHTML = html;
-      focusIdx = 0;
-      bindResultClicks();
+      morphSearchBodyHeight(false, () => {
+        bodyEl.classList.remove('is-empty');
+        resultsEl.innerHTML = html;
+        resultsEl.prepend(sriGlider);
+      });
+      if (!preserveFocus) resultsEl.scrollTop = 0;
+      updateCountPill(T.searchCountDefault(currentActions.length));
+      bindResultEvents();
+      syncResultGlider(true);
+      if (!preserveFocus) animateResultsCascade();
+      renderPreview('', !preserveFocus);
       return;
     }
 
@@ -1515,6 +2164,13 @@ function initCommandPalette() {
       const snippetSource = (entry.body && entry.body.toLowerCase().includes(q)) ? entry.body : entry.text;
       scored.push({
         score,
+        icon: entry.subTitle ? 'section' : 'doc',
+        docKey: entry.docKey,
+        category: entry.category,
+        parentTitle: entry.parentTitle,
+        sectionTitle: entry.subTitle,
+        body: entry.body,
+        summary: entry.summary,
         title: displayTitle,
         badge: entry.subTitle ? T.badgeHeading : T.badgeDoc,
         href: `#${entry.anchor}`,
@@ -1524,7 +2180,7 @@ function initCommandPalette() {
 
     scored.sort((a, b) => b.score - a.score);
     const seenHrefs = new Set(currentActions.map(a => a.href).filter(Boolean));
-    scored.slice(0, 18).forEach(item => {
+    scored.slice(0, 20).forEach(item => {
       if (!seenHrefs.has(item.href)) {
         seenHrefs.add(item.href);
         currentActions.push(item);
@@ -1532,38 +2188,69 @@ function initCommandPalette() {
     });
 
     if (!currentActions.length) {
-      resultsEl.innerHTML = `<div style="padding: 28px 16px; text-align: center; color: var(--muted); font-size: 0.86rem;">${T.searchEmpty(rawQuery)}</div>`;
+      lastPreviewSig = '';
+      sriGlider.style.opacity = '0';
+      morphSearchBodyHeight(true, () => {
+        bodyEl.classList.add('is-empty');
+        resultsEl.innerHTML = `
+          <div class="search-empty-state">
+            <span class="ses-icon" aria-hidden="true">${getSearchItemIcon('doc')}</span>
+            <div class="ses-title">${T.searchEmpty(rawQuery)}</div>
+            <div class="ses-sub">${escapeHtml(T.searchEmptySub)}</div>
+            <div class="ses-chips">
+              ${T.searchHotTopics.slice(0, 5).map(t => `<button type="button" class="search-topic-chip" data-empty-q="${escapeHtml(t.q)}">${escapeHtml(t.label)}</button>`).join('')}
+            </div>
+            <button type="button" class="ses-reset-btn" id="search-empty-reset">${escapeHtml(T.searchEmptyReset)}</button>
+          </div>
+        `;
+      });
+      updateCountPill(T.searchCountMatches(0));
+      resultsEl.querySelectorAll('[data-empty-q]').forEach(btn => {
+        btn.addEventListener('click', () => applyQuery(btn.getAttribute('data-empty-q') || ''));
+      });
+      const resetBtn = document.getElementById('search-empty-reset');
+      if (resetBtn) resetBtn.addEventListener('click', () => applyQuery(''));
       return;
     }
 
-    resultsEl.innerHTML = currentActions.map((item, idx) => `
-      <button type="button" class="search-result-item${idx === 0 ? ' is-focused' : ''}" data-cidx="${idx}">
-        <div class="search-result-title">
-          <span>${escapeHtml(item.title)}</span>
-          <span class="seg-chip seg-chip-muted">${escapeHtml(item.badge || T.badgeGo)}</span>
-        </div>
-        <div class="search-result-summary">${item.snippetHtml || escapeHtml(item.summary)}</div>
-      </button>
-    `).join('');
-    focusIdx = 0;
-    bindResultClicks();
-  }
-
-  function bindResultClicks() {
-    resultsEl.querySelectorAll('.search-result-item').forEach(el => {
-      el.addEventListener('click', () => {
-        const idx = parseInt(el.getAttribute('data-cidx') || '0', 10);
-        executeItem(idx);
-      });
+    focusIdx = preserveFocus ? Math.min(Math.max(focusIdx, 0), currentActions.length - 1) : 0;
+    const listHtml = currentActions.map((item, idx) => renderResultItemHtml(item, idx, true)).join('');
+    morphSearchBodyHeight(false, () => {
+      bodyEl.classList.remove('is-empty');
+      resultsEl.innerHTML = listHtml;
+      resultsEl.prepend(sriGlider);
     });
+    if (!preserveFocus) resultsEl.scrollTop = 0;
+    updateCountPill(T.searchCountMatches(currentActions.length));
+    bindResultEvents();
+    syncResultGlider(true);
+    if (!preserveFocus) animateResultsCascade();
+    renderPreview(rawQuery, !preserveFocus);
   }
 
+  bindQuickChips();
+  if (previewGoBtn) previewGoBtn.addEventListener('click', () => executeItem(focusIdx));
+  window.addEventListener('resize', () => {
+    if (!backdrop.classList.contains('show')) return;
+    syncResultGlider(true);
+    syncQuickChipGlider(true);
+  }, { passive: true });
+  openSearchModalFn = openModal;
+  closeSearchModalFn = () => closeModal(false, true);
+  if (pendingSearchOpen) {
+    pendingSearchOpen = false;
+    requestAnimationFrame(openModal);
+  }
   trigger.addEventListener('click', openModal);
   if (closeBtn) closeBtn.addEventListener('click', () => closeModal(true));
+  if (clearBtn) clearBtn.addEventListener('click', () => applyQuery(''));
   backdrop.addEventListener('click', e => {
     if (e.target === backdrop) closeModal(true);
   });
-  input.addEventListener('input', e => renderList(e.target.value));
+  input.addEventListener('input', e => {
+    focusMoveDir = 0;
+    renderList(e.target.value, false);
+  });
 
   window.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -1587,17 +2274,18 @@ function initCommandPalette() {
       e.preventDefault();
       closeModal(true);
     } else if (e.key === 'Tab') {
-      const box = backdrop.querySelector('.search-modal-box');
-      if (box) trapFocusInDialog(e, box);
+      trapFocusInDialog(e, box);
     } else if (e.key === 'ArrowDown' && currentActions.length) {
       e.preventDefault();
+      focusMoveDir = 1;
       focusIdx = (focusIdx + 1) % currentActions.length;
-      updateFocus();
+      updateFocus(true, true);
     } else if (e.key === 'ArrowUp' && currentActions.length) {
       e.preventDefault();
+      focusMoveDir = -1;
       focusIdx = (focusIdx - 1 + currentActions.length) % currentActions.length;
-      updateFocus();
-    } else if (e.key === 'Enter' && currentActions.length) {
+      updateFocus(true, true);
+    } else if (e.key === 'Enter' && !e.isComposing && e.target === input && currentActions.length) {
       e.preventDefault();
       executeItem(focusIdx);
     }

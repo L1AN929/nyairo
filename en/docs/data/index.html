@@ -34,7 +34,7 @@
       "description": "Understand what lives in each folder, how to take a clean offline backup, how to move your data to a new computer, and how to uninstall cleanly.",
       "url": "https://nyairo.com/en/docs/data/",
       "inLanguage": "en",
-      "dateModified": "2026-11-22",
+      "dateModified": "2026-11-29",
       "isPartOf": {
         "@type": "WebSite",
         "name": "nyairo",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../../style.css?v=20261122-v080-59">
+  <link rel="stylesheet" href="../../../style.css?v=20261129-v090-71">
   <link rel="icon" href="../../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../../assets/favicon-16.png">
@@ -120,7 +120,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v0.8.0</span>
+            <span class="brand-tag font-mono">v0.9.0</span>
           </span>
         </a>
 
@@ -134,6 +134,15 @@
       </div>
 
       <div class="header-right">
+        <a href="../#search" id="search-trigger" class="search-trigger" title="Search all 25 chapters (Ctrl+K or /)" aria-label="Search docs">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <span>Search</span>
+          <kbd class="search-kbd">Ctrl K</kbd>
+        </a>
+
         <div class="lang-dropdown" id="lang-dropdown">
           <button type="button" class="icon-btn lang-btn" id="lang-btn" aria-expanded="false" aria-haspopup="true" title="Switch language · 中文 / English / 日本語" aria-label="Switch language">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -497,11 +506,11 @@ chmod 600 "$bkp"
 tar -tzf "$bkp" &gt;/dev/null &amp;&amp; echo "Backup archive integrity check passed: $bkp"</code></pre></div>
 
 <h2 id="data-section-2">Migrating Data to a New Computer</h2>
-<p>Starting in <code>v0.8.0</code>, nyairo supports exporting a lossless migration suitcase (<code>.nyairo-suitcase.zip</code>) that automatically strips API keys and local machine paths: open <strong>Settings → Environment &amp; Diagnostics</strong> in the desktop app (or the "Migration Suitcase" card on Overview) and click <strong>Export Portable Suitcase (.nyairo-suitcase.zip)</strong>. nyairo packages your dual-layer memory lantern ledger, drafts, and daily-life progress <strong>alongside your current custom or procedural world slice and a transparent migration loss manifest</strong>. After installing nyairo on your new machine, go to the same screen, click <strong>Select Suitcase File to Import &amp; Restore</strong> (which runs an automatic two-step safety preflight check), and re-enter your model API key.</p>
+<p>Starting in <code>v0.9.0</code>, nyairo supports exporting a lossless migration suitcase (<code>.nyairo-suitcase.zip</code>) that automatically strips API keys and local machine paths: open <strong>Settings → Environment &amp; Diagnostics</strong> in the desktop app (or the "Migration Suitcase" card on Overview) and click <strong>Export Portable Suitcase (.nyairo-suitcase.zip)</strong>. nyairo packages your dual-layer memory lantern ledger, drafts, and daily-life progress <strong>alongside your current custom or procedural world slice and a transparent migration loss manifest</strong>. After installing nyairo on your new machine, go to the same screen, click <strong>Select Suitcase File to Import &amp; Restore</strong> (which runs an automatic two-step safety preflight check), and re-enter your model API key.</p>
 <p>If you prefer a raw full-directory transfer that also preserves your local key files and gateway allowlist, follow these four manual steps:</p>
 <ol>
 <li>On the <strong>old computer</strong>, completely exit nyairo and any gateway processes, then archive <code>~/.nyairo</code> into a <code>.tar.gz</code> using the commands above;</li>
-<li>On the <strong>new computer</strong>, install the exact same version (<code>v0.8.0</code>) of nyairo, but do not start the gateway yet;</li>
+<li>On the <strong>new computer</strong>, install the exact same version (<code>v0.9.0</code>) of nyairo, but do not start the gateway yet;</li>
 <li>Copy the backup archive to the new computer (inside WSL if on Windows) via USB drive or local network, and extract it over the new machine's <code>~/.nyairo</code>;</li>
 <li><strong>Check for path differences</strong>: If the Linux username differs between the old and new machines (for example, <code>alice</code> on the old machine vs. <code>bob</code> on the new one), inspect <code>~/.nyairo/chiyo/config.json</code> and <code>~/.nyairo/config.yaml</code>, update any hardcoded absolute paths referencing the old username (such as <code>/home/alice/...</code>) to the new username path, and then start nyairo (never run two machines online simultaneously with the same Telegram bot token).</li>
 </ol>
@@ -547,7 +556,7 @@ tar -tzf "$bkp" &gt;/dev/null &amp;&amp; echo "Backup archive integrity check pa
     <aside class="docs-aside" aria-label="On this page">
       <div class="aside-title">On this page</div>
       <ul id="toc-list" class="toc-list"><li class="toc-active-rail" id="toc-active-rail" aria-hidden="true"></li>
-    <li class="toc-item">
+        <li class="toc-item">
       <a href="#data-section-0" class="toc-link active" data-anchor="data-section-0">What Each Folder Stores</a>
     </li>
     <li class="toc-item">
@@ -802,6 +811,14 @@ tar -tzf "$bkp" &gt;/dev/null &amp;&amp; echo "Backup archive integrity check pa
       }
     }, { passive: true });
     if (topBtn) topBtn.addEventListener('click', function () { window.scrollTo({ top: 0, behavior: rm() ? 'auto' : 'smooth' }); });
+    window.addEventListener('keydown', function (e) {
+      var ae = document.activeElement;
+      var inEd = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable);
+      if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') || (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !inEd)) {
+        e.preventDefault();
+        window.location.href = '../#search';
+      }
+    });
   })();
   </script>
 </body>

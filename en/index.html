@@ -42,8 +42,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../style.css?v=20261122-v080-59">
-  <link rel="preload" as="image" href="../assets/screenshots/desktop-overview-light.webp?v=20261118-v070-35" fetchpriority="high">
+  <link rel="stylesheet" href="../style.css?v=20261129-v090-71">
   <link rel="icon" href="../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../assets/favicon-16.png">
@@ -67,7 +66,7 @@
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="nyairo · Give AI a world, and let them have a daily life of their own.">
-  <meta name="twitter:description" content="Open-source AI individual framework with local SQLite memory, walkable neighborhoods, BYOK/Ollama support, and a 6.0 MB Windows desktop app.">
+  <meta name="twitter:description" content="Open-source AI individual framework with local SQLite memory, walkable neighborhoods, BYOK/Ollama support, and a 6.2 MB Windows desktop app.">
   <meta name="twitter:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <meta name="twitter:image:alt" content="nyairo · Give AI a world, and let them have a daily life of their own.">
 
@@ -88,13 +87,13 @@
         "@type": "SoftwareApplication",
         "@id": "https://nyairo.com/en/#software",
         "name": "nyairo",
-        "softwareVersion": "0.8.0",
+        "softwareVersion": "0.9.0",
         "url": "https://nyairo.com/en/",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Windows 10/11 (WSL2), Linux",
         "description": "An open-source AI individual framework built around a persistent virtual world, local SQLite memory, deterministic spatial continuity, and multi-channel daily life.",
         "license": "https://www.apache.org/licenses/LICENSE-2.0",
-        "downloadUrl": "https://nyairo.com/downloads/nyairo-0.8.0-setup.exe",
+        "downloadUrl": "https://nyairo.com/downloads/nyairo-0.9.0-setup.exe",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -115,7 +114,7 @@
             "name": "Do I need a dedicated GPU to run nyairo smoothly?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "No. When connected to cloud APIs such as DeepSeek, OpenAI, Claude, or Qwen, model inference runs remotely while your computer only runs the ~6.0 MB desktop client and local SQLite memory ledger. Any everyday laptop with integrated graphics runs it quietly in the system tray."
+              "text": "No. When connected to cloud APIs such as DeepSeek, OpenAI, Claude, or Qwen, model inference runs remotely while your computer only runs the ~6.2 MB desktop client and local SQLite memory ledger. Any everyday laptop with integrated graphics runs it quietly in the system tray."
             }
           },
           {
@@ -750,6 +749,7 @@
       z-index: 200;
       background: var(--card);
       border-bottom: 1px solid var(--line-2);
+      border-radius: 0 0 20px 20px;
       box-shadow: var(--shadow-stage);
       padding: 12px 18px 18px;
       flex-direction: column;
@@ -764,7 +764,7 @@
       align-items: center;
       justify-content: space-between;
       padding: 10px 12px;
-      border-radius: 8px;
+      border-radius: 12px;
       color: var(--fg-2);
       font-size: 0.9rem;
       font-weight: 540;
@@ -1255,8 +1255,8 @@
     }
     .world-gallery-card.is-procedural {
       grid-column: span 2;
-      background: var(--card);
-      box-shadow: inset 0 2px 0 0 var(--warm) !important;
+      background: linear-gradient(180deg, color-mix(in srgb, var(--accent-soft) 42%, var(--card)) 0%, var(--card) 62%) !important;
+      box-shadow: none !important;
     }
     .world-card-kicker,
     .world-gallery-card.is-procedural .world-card-kicker {
@@ -1324,8 +1324,9 @@
     }
     .dl-card.is-featured,
     .dl-card.is-featured:hover {
-      border-color: var(--line-2);
-      box-shadow: inset 0 2px 0 0 var(--warm);
+      border-color: var(--accent-line);
+      box-shadow: var(--shadow-md);
+      background: linear-gradient(180deg, color-mix(in srgb, var(--accent-soft) 38%, var(--card)) 0%, var(--card) 42%);
     }
     .dl-card-icon {
       background: var(--bg-elev);
@@ -1333,9 +1334,9 @@
       color: var(--fg);
     }
     .contrast-card.is-nyairo {
-      background: var(--card);
-      border-color: var(--line);
-      border-top: 2px solid var(--warm);
+      background: linear-gradient(180deg, color-mix(in srgb, var(--accent-soft) 44%, var(--card)) 0%, var(--card) 52%);
+      border: 1px solid var(--accent-line);
+      border-radius: 16px;
     }
     .gallery-personas-shell {
       padding: 24px 26px;
@@ -1670,8 +1671,8 @@
       }
     }
   </style>
-  <link rel="stylesheet" href="../collage.css?v=20261123-v080-61">
-  <link rel="preload" as="image" href="../assets/collage/centerpiece.webp?v=20261123-v080-61" fetchpriority="high">
+  <link rel="stylesheet" href="../collage.css?v=20261129-v090-71">
+  <link rel="preload" as="image" href="../assets/collage/centerpiece.webp?v=20261125-v080-64" fetchpriority="high">
 </head>
 <body class="ny-variant-topright ny-style-ink ny-lang-en">
   <a href="#main-focus" id="skip-to-main" class="skip-link">Skip to main content</a>
@@ -1698,7 +1699,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v0.8.0</span>
+            <span class="brand-tag font-mono">v0.9.0</span>
           </span>
         </a>
 
@@ -1718,6 +1719,15 @@
       </div>
 
       <div class="header-right">
+        <a href="docs/#search" id="search-trigger" class="search-trigger" title="Search docs, settings, and quick actions (Ctrl+K or /)" aria-label="Search docs">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <span>Search</span>
+          <kbd class="search-kbd">Ctrl K</kbd>
+        </a>
+
         <div class="lang-dropdown" id="lang-dropdown">
           <button id="lang-toggle" class="lang-globe-btn" type="button" aria-label="Switch language" aria-haspopup="true" aria-expanded="false" aria-controls="lang-menu" title="Language · 中文 / English / 日本語">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1901,7 +1911,7 @@
           <div class="hero-emblem-row hero-stagger" style="--stagger: 0">
             <a href="#weekly-release-bar" class="release-pill" id="hero-release-pill" title="Jump to weekly Sunday release countdown">
               <span class="status-dot" aria-hidden="true"></span>
-              <span class="release-ver font-mono">v0.8.0</span>
+              <span class="release-ver font-mono">v0.9.0</span>
               <span class="release-sep" aria-hidden="true">·</span>
               <span id="hero-release-label">Weekly Sunday release</span>
               <span class="hero-kicker-countdown font-mono" id="hero-release-timer" aria-live="off">Sun 14:00</span>
@@ -1922,12 +1932,12 @@
 
           <div class="hero-cta-wrap hero-stagger" style="--stagger: 2">
             <div class="hero-cta-row">
-              <a href="../downloads/nyairo-0.8.0-setup.exe" download="nyairo-0.8.0-setup.exe" class="hero-primary-btn" id="win-download-btn">
+              <a href="../downloads/nyairo-0.9.0-setup.exe" download="nyairo-0.9.0-setup.exe" class="hero-primary-btn" id="win-download-btn">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                   <path d="M3 5.5L10.5 4.4V11.3H3V5.5ZM11.5 4.25L21 2.8V11.3H11.5V4.25ZM3 12.4H10.5V19.3L3 18.2V12.4ZM11.5 12.4H21V20.9L11.5 19.5V12.4Z"/>
                 </svg>
-                <span>Download for Windows v0.8.0</span>
-                <span class="hero-btn-meta font-mono">6.0 MB</span>
+                <span>Download for Windows v0.9.0</span>
+                <span class="hero-btn-meta font-mono">6.2 MB</span>
               </a>
               <a href="#en-tryout" class="hero-secondary-btn">
                 <span>30s Interactive Tryout</span>
@@ -1938,7 +1948,7 @@
               </a>
             </div>
 
-            <p class="hero-meta-line">Version 0.8.0 · 6.0 MB No-Admin · Apache-2.0 Open Source · Windows 10/11 &amp; Linux/WSL2</p>
+            <p class="hero-meta-line">Version 0.9.0 · 6.2 MB No-Admin · Apache-2.0 Open Source · Windows 10/11 (WSL2, guided setup) &amp; Linux</p>
 
             <div class="hero-spec-rail" aria-label="Core architecture pillars">
               <div class="hero-spec-item">
@@ -2004,7 +2014,7 @@
               <!-- Scene 0: Silent 60fps Walkthrough Video -->
               <div class="stage-scene is-active" data-scene-panel="0">
                 <video id="stage-video-dark" class="stage-video on-dark" muted loop playsinline preload="none" src="../assets/screenshots/desktop-demo-dark.mp4?v=20261118-v070-36" poster="../assets/screenshots/desktop-overview-dark.webp?v=20261118-v070-35" width="2560" height="1600" aria-label="nyairo 60fps desktop walkthrough: posture transitions, Nagiura town map, streaming talk, and draft version diffs"></video>
-                <video id="stage-video-light" class="stage-video on-light" autoplay muted loop playsinline preload="metadata" src="../assets/screenshots/desktop-demo-light.mp4?v=20261118-v070-36" poster="../assets/screenshots/desktop-overview-light.webp?v=20261118-v070-35" width="2560" height="1600" aria-label="nyairo 60fps desktop walkthrough: posture transitions, Nagiura town map, streaming talk, and draft version diffs"></video>
+                <video id="stage-video-light" class="stage-video on-light" muted loop playsinline preload="none" src="../assets/screenshots/desktop-demo-light.mp4?v=20261118-v070-36" poster="../assets/screenshots/desktop-overview-light.webp?v=20261118-v070-35" width="2560" height="1600" aria-label="nyairo 60fps desktop walkthrough: posture transitions, Nagiura town map, streaming talk, and draft version diffs"></video>
                 <img class="stage-reduced-still on-dark" src="../assets/screenshots/desktop-overview-dark.webp?v=20261118-v070-35" alt="nyairo desktop overview: room presence, posture, and live status" width="2560" height="1600" loading="lazy">
                 <img class="stage-reduced-still on-light" src="../assets/screenshots/desktop-overview-light.webp?v=20261118-v070-35" alt="nyairo desktop overview: room presence, posture, and live status" width="2560" height="1600" loading="lazy">
               </div>
@@ -2298,7 +2308,7 @@
       <section class="section-block" id="en-capabilities" aria-labelledby="cap-heading">
         <div class="section-head" data-reveal>
           <div>
-            <div class="section-eyebrow">Deterministic Backbone · v0.8.0</div>
+            <div class="section-eyebrow">Deterministic Backbone · v0.9.0</div>
             <h2 class="section-title" id="cap-heading">How nyairo sustains a real daily life without burning tokens</h2>
             <p class="section-desc">Spatial coordinates, shop hours, container visibility, and thermal/moisture states run on a deterministic local engine — leaving your chosen LLM free to speak naturally as an individual.</p>
           </div>
@@ -2324,7 +2334,7 @@
           <div class="eco-card spotlight-surface" data-reveal style="--reveal-delay: 80ms">
             <div class="eco-head">
               <span class="eco-kicker">Featherweight · No GPU Needed</span>
-              <h3 class="eco-title">~6.0 MB desktop client, quiet in the system tray</h3>
+              <h3 class="eco-title">~6.2 MB desktop client, quiet in the system tray</h3>
             </div>
             <p class="eco-desc">With online APIs, inference happens remotely while your PC runs a crisp native UI and local SQLite ledger. Integrated-graphics laptops run it effortlessly without admin privileges.</p>
             <div class="eco-chips" aria-label="Supported platforms">
@@ -2620,14 +2630,14 @@
       <section class="section-block" id="en-downloads" aria-labelledby="downloads-heading">
         <div class="section-head" data-reveal>
           <div>
-            <div class="section-eyebrow">Get nyairo v0.8.0</div>
+            <div class="section-eyebrow">Get nyairo v0.9.0</div>
             <h2 class="section-title" id="downloads-heading">Choose your installation path</h2>
-            <p class="section-desc">Windows 10/11 users can start directly with the ~6.0 MB no-admin desktop installer; Linux / WSL 2 users and developers can install via one-line CLI or delegate to an AI coding agent.</p>
+            <p class="section-desc">Windows 10/11 users can start directly with the ~6.2 MB no-admin desktop installer; Linux / WSL 2 users and developers can install via one-line CLI or delegate to an AI coding agent.</p>
           </div>
-          <a href="https://github.com/L1AN929/nyairo/releases/tag/v0.8.0" target="_blank" rel="noopener noreferrer" class="btn-outline">GitHub Release v0.8.0 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline-block;vertical-align:-1px;margin-left:2px;"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg></a>
+          <a href="https://github.com/L1AN929/nyairo/releases/tag/v0.9.0" target="_blank" rel="noopener noreferrer" class="btn-outline">GitHub Release v0.9.0 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline-block;vertical-align:-1px;margin-left:2px;"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg></a>
         </div>
 
-        <div class="release-cadence-bar spotlight-surface" id="weekly-release-bar" data-latest-version="0.8.0" data-released-date="2026-11-22" data-reveal>
+        <div class="release-cadence-bar spotlight-surface" id="weekly-release-bar" data-latest-version="0.9.0" data-released-date="2026-11-29" data-reveal>
           <div class="rcb-top">
             <div class="rcb-lead">
               <div class="rcb-title-row">
@@ -2646,7 +2656,7 @@
               <span class="rcb-colon" aria-hidden="true">:</span>
               <span class="rcb-unit"><span class="rcb-num" id="rcb-secs">--</span><span class="rcb-lbl">s</span></span>
             </div>
-            <div class="rcb-live-badge" id="rcb-live-badge" role="status">v0.8.0 Released Today</div>
+            <div class="rcb-live-badge" id="rcb-live-badge" role="status">v0.9.0 Released Today</div>
           </div>
           <div class="rcb-progress-wrap" aria-hidden="true">
             <div class="rcb-track"><div class="rcb-fill" id="rcb-fill"></div></div>
@@ -2673,20 +2683,20 @@
             <p class="dl-card-desc">Installs into user space and guides WSL 2 Ubuntu setup graphically. Set your companion's name, pronouns, and API key to live quietly in your system tray.</p>
             <div class="dl-meta-bar">
               <span class="dl-meta-lbl">Installer</span>
-              <code class="dl-meta-code">nyairo-0.8.0-setup.exe</code>
+              <code class="dl-meta-code">nyairo-0.9.0-setup.exe</code>
             </div>
             <div class="dl-card-actions">
-              <a href="../downloads/nyairo-0.8.0-setup.exe" download="nyairo-0.8.0-setup.exe" class="btn-accent dl-card-btn" id="dl-win-card-btn">Download Installer (.exe)</a>
-              <a href="../downloads/nyairo-0.8.0-setup.exe.sha256" target="_blank" rel="noopener noreferrer" class="btn-outline">SHA256 File <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline-block;vertical-align:-1px;margin-left:2px;"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg></a>
+              <a href="../downloads/nyairo-0.9.0-setup.exe" download="nyairo-0.9.0-setup.exe" class="btn-accent dl-card-btn" id="dl-win-card-btn">Download Installer (.exe)</a>
+              <a href="../downloads/nyairo-0.9.0-setup.exe.sha256" target="_blank" rel="noopener noreferrer" class="btn-outline">SHA256 File <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline-block;vertical-align:-1px;margin-left:2px;"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg></a>
             </div>
             <div class="win-dl-feedback" id="dl-win-card-feedback" hidden>
               <span class="win-dl-dot" aria-hidden="true"></span>
               <span>Download started · If SmartScreen appears, click "More info -&gt; Run anyway" (diagram below).</span>
             </div>
             <div class="dl-card-foot">
-              <span>Windows 10 / 11 (64-bit) · ~6.0 MB</span>
-              <button type="button" class="sha-copy-btn" id="copy-setup-sha" data-sha="36ed8ef7d4aabeb86e1a55fff298eaa2df4a995cd603b845bb885cf81ef76eb8" title="Copy full SHA256 checksum for nyairo-0.8.0-setup.exe">
-                <span>SHA256 · 36ed8ef7...76eb8</span>
+              <span>Windows 10 / 11 (64-bit) · ~6.2 MB</span>
+              <button type="button" class="sha-copy-btn" id="copy-setup-sha" data-sha="37ab51fe295b5c96ab466bca443d58c8df5f4251bb91c8f65bbd1b0bacbb3e80" title="Copy full SHA256 checksum for nyairo-0.9.0-setup.exe">
+                <span>SHA256 · 37ab51fe...bb3e80</span>
                 <span id="sha-copy-label">Copy</span>
               </button>
             </div>
@@ -2757,11 +2767,11 @@
           </div>
         </div>
 
-        <pre class="agent-drawer-pre downloads-drawer-pre" id="agent-code-drawer" hidden><code id="agent-prompt-code">Please help me install nyairo v0.8.0 (an open-source world-first AI individual framework) on this machine. Follow every step strictly, explain each step clearly before running commands, and never skip verification.
+        <pre class="agent-drawer-pre downloads-drawer-pre" id="agent-code-drawer" hidden><code id="agent-prompt-code">Please help me install nyairo v0.9.0 (an open-source world-first AI individual framework) on this machine. Follow every step strictly, explain each step clearly before running commands, and never skip verification.
 
 [Reference]
 - Official repository: https://github.com/L1AN929/nyairo
-- Target release: v0.8.0 ONLY (open test prerelease; do not pull unverified branches or older tags)
+- Target release: v0.9.0 ONLY (open test prerelease; do not pull unverified branches or older tags)
 
 [Step 1: Pre-flight Environment Check — Do NOT install yet]
 Check and report:
@@ -2771,23 +2781,23 @@ Check and report:
 4. Network reachability to github.com and astral.sh;
 5. Existing instances in $HOME: check ~/.nyairo, ~/.local/share/nyairo, ~/.chiyo-v1, ~/apps/nyairo-*, ~/.local/bin/nyairo;
 6. Running processes: pgrep -af m0_writer_worker, pgrep -af "gateway run", pgrep -af nyairo.
-If native Windows without WSL is detected, recommend the native desktop installer (https://nyairo.com/downloads/nyairo-0.8.0-setup.exe) and stop for my decision. If ANY existing instance is found in step 5, STOP immediately to preserve isolation — never kill existing processes or use sudo without explicit approval.
+If native Windows without WSL is detected, recommend the native desktop installer (https://nyairo.com/downloads/nyairo-0.9.0-setup.exe) and stop for my decision. If ANY existing instance is found in step 5, STOP immediately to preserve isolation — never kill existing processes or use sudo without explicit approval.
 
 [Step 2: Confirm Planned Paths]
-Explain that binaries go to ~/.local/share/nyairo/releases/v0.8.0, personal data to ~/.nyairo, and launcher to ~/.local/bin/nyairo, then wait for my confirmation.
+Explain that binaries go to ~/.local/share/nyairo/releases/v0.9.0, personal data to ~/.nyairo, and launcher to ~/.local/bin/nyairo, then wait for my confirmation.
 
 [Step 3: Verified Installation]
 1) Download and verify SHA256 checksum:
-   curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.8.0/nyairo-v0.8.0.zip
-   curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.8.0/nyairo-v0.8.0.zip.sha256
-   sha256sum -c nyairo-v0.8.0.zip.sha256
+   curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.0/nyairo-v0.9.0.zip
+   curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.0/nyairo-v0.9.0.zip.sha256
+   sha256sum -c nyairo-v0.9.0.zip.sha256
    Abort immediately if checksum fails.
 2) Extract and run official bootstrap:
-   python3 -m zipfile -e nyairo-v0.8.0.zip "$HOME/apps/nyairo-v0.8.0"
-   cd "$HOME/apps/nyairo-v0.8.0" &amp;&amp; bash scripts/bootstrap.sh --no-setup --no-launch
+   python3 -m zipfile -e nyairo-v0.9.0.zip "$HOME/apps/nyairo-v0.9.0"
+   cd "$HOME/apps/nyairo-v0.9.0" &amp;&amp; bash scripts/bootstrap.sh --no-setup --no-launch
 
 [Step 4: Post-Install Self-Check &amp; Handoff]
-Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manifest.py ("valid": true), and run ~/.local/bin/nyairo -z "install self-check". Summarize how I can run `nyairo` and `nyairo setup model` myself. NEVER ask me to paste any API key, token, or password into chat.</code></pre>
+Verify ~/.local/state/nyairo/install.json shows v0.9.0, run scripts/verify_manifest.py ("valid": true), and run ~/.local/bin/nyairo -z "install self-check". Summarize how I can run `nyairo` and `nyairo setup model` myself. NEVER ask me to paste any API key, token, or password into chat.</code></pre>
 
         <!-- 2-Column Visual Onboarding: SmartScreen Flat Vector Diagram + Beginner BYOK / Ollama -->
         <div class="setup-guides-grid" data-reveal>
@@ -2822,9 +2832,9 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
                 <!-- Dialog 2: Run anyway -->
                 <rect x="296" y="8" width="238" height="166" rx="10" fill="var(--card)" stroke="var(--line-2)" stroke-width="1.2"/>
                 <text x="310" y="29" font-family="var(--font-mono)" font-size="9.5" font-weight="600" fill="var(--accent)">STEP 02</text>
-                <text x="310" y="50" font-family="var(--font-sans)" font-size="12" font-weight="650" fill="var(--fg)">App: nyairo-0.8.0-setup.exe</text>
+                <text x="310" y="50" font-family="var(--font-sans)" font-size="12" font-weight="650" fill="var(--fg)">App: nyairo-0.9.0-setup.exe</text>
                 <text x="310" y="69" font-family="var(--font-sans)" font-size="10.5" fill="var(--muted)">Publisher: Open-source unsigned</text>
-                <text x="310" y="86" font-family="var(--font-mono)" font-size="9.5" fill="var(--muted)">SHA256: 36ed8ef7...76eb8</text>
+                <text x="310" y="86" font-family="var(--font-mono)" font-size="9.5" fill="var(--muted)">SHA256: 37ab51fe...bb3e80</text>
 
                 <!-- Highlighted "Run anyway" button -->
                 <rect x="348" y="136" width="88" height="26" rx="6" fill="var(--accent-btn)" stroke="var(--accent)" stroke-width="1.25"/>
@@ -2836,7 +2846,7 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
             </div>
 
             <p class="guide-desc" style="font-size:0.77rem;color:var(--muted);">
-              Verify integrity anytime in PowerShell: <code>Get-FileHash .\nyairo-0.8.0-setup.exe -Algorithm SHA256</code>. macOS note: no native <code>.dmg</code> is bundled in v0.8.0 yet; Windows 10/11 or Ubuntu / WSL 2 is recommended.
+              Verify integrity anytime in PowerShell: <code>Get-FileHash .\nyairo-0.9.0-setup.exe -Algorithm SHA256</code>. macOS note: no native <code>.dmg</code> is bundled in v0.9.0 yet; Windows 10/11 or Ubuntu / WSL 2 is recommended.
             </p>
           </div>
 
@@ -2895,7 +2905,7 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
                 <span class="faq-icon" aria-hidden="true"></span>
               </summary>
               <div class="faq-a">
-                No. When connected to cloud APIs such as DeepSeek, OpenAI, Claude, or Qwen, model inference runs remotely while your computer only runs the ~6.0 MB desktop client and local SQLite memory ledger. Any everyday laptop with integrated graphics runs it quietly in the system tray. (A local GPU is only helpful if you choose to run local Ollama models or optional local image generation.)
+                No. When connected to cloud APIs such as DeepSeek, OpenAI, Claude, or Qwen, model inference runs remotely while your computer only runs the ~6.2 MB desktop client and local SQLite memory ledger. Any everyday laptop with integrated graphics runs it quietly in the system tray. (A local GPU is only helpful if you choose to run local Ollama models or optional local image generation.)
               </div>
             </details>
 
@@ -2965,7 +2975,7 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
           <p>Choose a name, pronouns, and starting neighborhood on first launch — every walk, bookmark, and memory stays quietly on your own machine.</p>
         </div>
         <div class="cta-actions">
-          <a href="../downloads/nyairo-0.8.0-setup.exe" download="nyairo-0.8.0-setup.exe" class="hero-primary-btn">
+          <a href="../downloads/nyairo-0.9.0-setup.exe" download="nyairo-0.9.0-setup.exe" class="hero-primary-btn">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M3 5.5L10.5 4.4V11.3H3V5.5ZM11.5 4.25L21 2.8V11.3H11.5V4.25ZM3 12.4H10.5V19.3L3 18.2V12.4ZM11.5 12.4H21V20.9L11.5 19.5V12.4Z"/>
             </svg>
@@ -3007,8 +3017,8 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
           <div class="footer-col">
             <h3 class="footer-col-title">Download &amp; Setup</h3>
             <ul class="footer-col-list">
-              <li><a href="../downloads/nyairo-0.8.0-setup.exe" download="nyairo-0.8.0-setup.exe">Windows Desktop (.exe)</a></li>
-              <li><a href="../downloads/nyairo-0.8.0-setup.exe.sha256" target="_blank" rel="noopener noreferrer">Installer SHA256 Checksum</a></li>
+              <li><a href="../downloads/nyairo-0.9.0-setup.exe" download="nyairo-0.9.0-setup.exe">Windows Desktop (.exe)</a></li>
+              <li><a href="../downloads/nyairo-0.9.0-setup.exe.sha256" target="_blank" rel="noopener noreferrer">Installer SHA256 Checksum</a></li>
               <li><a href="#en-downloads">Linux / WSL 2 CLI Install</a></li>
               <li><a href="#en-downloads">SmartScreen &amp; Ollama Guide</a></li>
             </ul>
@@ -3027,7 +3037,7 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
           <div class="footer-col">
             <h3 class="footer-col-title">Transparency &amp; Source</h3>
             <ul class="footer-col-list">
-              <li><a href="docs/?doc=changelog">v0.8.0 Release Notes</a></li>
+              <li><a href="docs/?doc=changelog">v0.9.0 Release Notes</a></li>
               <li><a href="docs/?doc=status-matrix">Shipped vs. Planned</a></li>
               <li><a href="docs/?doc=privacy">Privacy &amp; Local Storage</a></li>
               <li><a href="https://github.com/L1AN929/nyairo/releases" target="_blank" rel="noopener noreferrer">All Releases <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline-block;vertical-align:-1px;margin-left:2px;"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg></a></li>
@@ -3054,7 +3064,7 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
         </div>
 
         <div class="footer-bottom">
-          <span class="footer-copy">Apache-2.0 Open Source · Public Test Release v0.8.0 (companion host retains MIT license)</span>
+          <span class="footer-copy">Apache-2.0 Open Source · Public Test Release v0.9.0 (companion host retains MIT license)</span>
           <div class="footer-bottom-links">
             <a href="../" lang="zh-CN">中文</a>
             <a href="./" lang="en" aria-current="page">English</a>
@@ -3113,7 +3123,7 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
   <noscript>
     <div style="max-width: 880px; margin: 32px auto; padding: 20px 24px; border: 1px solid rgba(128,128,140,0.28); border-radius: 12px; line-height: 1.7;">
       <h2>nyairo Downloads &amp; Links (JavaScript Disabled)</h2>
-      <p>Download the <a href="../downloads/nyairo-0.8.0-setup.exe">Windows Desktop Installer (v0.8.0)</a>, inspect the <a href="https://github.com/L1AN929/nyairo">GitHub Repository</a>, or switch to the <a href="../" lang="zh-CN">Chinese Homepage</a> / <a href="../ja/" lang="ja">Japanese Homepage</a>.</p>
+      <p>Download the <a href="../downloads/nyairo-0.9.0-setup.exe">Windows Desktop Installer (v0.9.0)</a>, inspect the <a href="https://github.com/L1AN929/nyairo">GitHub Repository</a>, or switch to the <a href="../" lang="zh-CN">Chinese Homepage</a> / <a href="../ja/" lang="ja">Japanese Homepage</a>.</p>
       <p>Linux / WSL 2 CLI install: <code>curl -fsSL https://nyairo.com/install.sh | bash</code></p>
     </div>
   </noscript>
@@ -3779,11 +3789,12 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
               activeId = sectionIds[i];
             }
           }
+          var hasScrolled = sy > 120;
           links.forEach(function (l) {
             l.classList.toggle('active', l.getAttribute('data-section') === activeId);
           });
           mobileLinks.forEach(function (ml) {
-            ml.classList.toggle('active', ml.getAttribute('href') === '#' + activeId);
+            ml.classList.toggle('active', hasScrolled && ml.getAttribute('href') === '#' + activeId);
           });
           syncActiveLamp();
 
@@ -3827,10 +3838,11 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
 
           var lbEl = document.getElementById('stage-lightbox');
           var lbOpen = !!(lbEl && lbEl.classList.contains('show'));
-          var shouldPlay = currentIdx === 0 && !stageEl.classList.contains('is-out-of-view') && !lbOpen && !document.hidden;
+          var collagePending = document.body.classList.contains('ny-variant-topright') && !document.getElementById('ny-collage-track');
+          var shouldPlay = !collagePending && currentIdx === 0 && !stageEl.classList.contains('is-out-of-view') && !lbOpen && !document.hidden;
 
           if (activeV) {
-            if (activeV.preload !== 'auto') activeV.preload = 'auto';
+            if (shouldPlay && activeV.preload !== 'auto') activeV.preload = 'auto';
             if (restartFromZero || activeV.ended) {
               try { activeV.currentTime = 0; } catch (e) {}
             } else if (prevTime > 0 && activeV.currentTime < 0.05 && Number.isFinite(activeV.duration) && activeV.duration > prevTime) {
@@ -3940,16 +3952,22 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
           requestAnimationFrame(restartAutoProgress);
         }
 
-        if (typeof IntersectionObserver !== 'undefined') {
-          var stageIo = new IntersectionObserver(function (entries) {
-            entries.forEach(function (entry) {
-              stageEl.classList.toggle('is-out-of-view', !entry.isIntersecting);
-            });
-            syncStageVideos(false);
-          }, { threshold: 0.01, rootMargin: '160px 0px' });
-          stageIo.observe(stageEl);
-        }
-        syncStageVideos(false);
+        stageEl.classList.add('is-out-of-view');
+        requestAnimationFrame(function () {
+          var r = stageEl.getBoundingClientRect();
+          var inView = r.top <= window.innerHeight + 380 && r.bottom >= -380;
+          stageEl.classList.toggle('is-out-of-view', !inView);
+          if (typeof IntersectionObserver !== 'undefined') {
+            var stageIo = new IntersectionObserver(function (entries) {
+              entries.forEach(function (entry) {
+                stageEl.classList.toggle('is-out-of-view', !entry.isIntersecting);
+              });
+              syncStageVideos(false);
+            }, { threshold: 0.01, rootMargin: '380px 0px' });
+            stageIo.observe(stageEl);
+          }
+          syncStageVideos(false);
+        });
 
         var triggerZoom = function () {
           manualLocked = true;
@@ -4063,6 +4081,24 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
           var activeLbIdx = 0;
           var onSceneSync = null;
           var lastTrigger = null;
+          var lbCloseTimer = null;
+
+          var setLbScrollLock = function (locked) {
+            if (locked) {
+              if (document.documentElement.dataset.nyLbLocked !== '1') {
+                var sbw = Math.max(0, window.innerWidth - document.documentElement.clientWidth);
+                document.documentElement.dataset.nyLbLocked = '1';
+                document.documentElement.style.overflowY = 'hidden';
+                document.body.style.overflow = 'hidden';
+                document.body.style.paddingRight = sbw > 0 ? sbw + 'px' : '';
+              }
+            } else if (document.documentElement.dataset.nyLbLocked === '1') {
+              delete document.documentElement.dataset.nyLbLocked;
+              document.documentElement.style.overflowY = '';
+              document.body.style.overflow = '';
+              document.body.style.paddingRight = '';
+            }
+          };
 
           var syncLbThumb = function () {
             if (!tabsWrap || !lbThumb) return;
@@ -4117,28 +4153,48 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
 
           var closeLightbox = function () {
             if (!backdrop.classList.contains('show')) return;
-            backdrop.classList.remove('show', 'is-closing');
             backdrop.setAttribute('aria-hidden', 'true');
             if (vidDark && !vidDark.paused) vidDark.pause();
             if (vidLight && !vidLight.paused) vidLight.pause();
-            document.body.style.overflow = '';
-            syncStageVideos(false);
-            if (lastTrigger && typeof lastTrigger.focus === 'function') lastTrigger.focus();
+            var finishClose = function () {
+              backdrop.classList.remove('show', 'is-closing');
+              setLbScrollLock(false);
+              syncStageVideos(false);
+              if (lastTrigger && typeof lastTrigger.focus === 'function') lastTrigger.focus();
+            };
+            if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+              finishClose();
+              return;
+            }
+            backdrop.classList.add('is-closing');
+            lbCloseTimer = setTimeout(function () {
+              lbCloseTimer = null;
+              finishClose();
+            }, 150);
           };
 
           backdrop.addEventListener('nyairo-theme-sync', function () {
             if (backdrop.classList.contains('show')) syncLbMedia(STAGE_SCENES_META[activeLbIdx]);
           });
 
+          backdrop.setAttribute('tabindex', '-1');
+
           openStageLightboxFn = function (idx, cb) {
+            if (lbCloseTimer) {
+              clearTimeout(lbCloseTimer);
+              lbCloseTimer = null;
+            }
             lastTrigger = document.activeElement;
             onSceneSync = cb || null;
-            document.body.style.overflow = 'hidden';
+            setLbScrollLock(true);
+            backdrop.classList.remove('is-closing');
             backdrop.classList.add('show');
             backdrop.setAttribute('aria-hidden', 'false');
             renderLbScene(idx || 0);
             syncStageVideos(false);
-            if (closeBtn) setTimeout(function () { closeBtn.focus(); }, 20);
+            setTimeout(function () {
+              try { backdrop.focus({ preventScroll: true }); } catch (err) {}
+            }, 20);
           };
 
           if (closeBtn) closeBtn.addEventListener('click', closeLightbox);
@@ -4153,10 +4209,29 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
             if (e.target === backdrop || e.target.id === 'lightbox-canvas') closeLightbox();
           });
           window.addEventListener('keydown', function (e) {
-            if (!backdrop.classList.contains('show')) return;
+            if (!backdrop.classList.contains('show') || backdrop.classList.contains('is-closing')) return;
             if (e.key === 'Escape') { e.preventDefault(); closeLightbox(); }
             if (e.key === 'ArrowRight') { e.preventDefault(); renderLbScene(activeLbIdx + 1); }
             if (e.key === 'ArrowLeft') { e.preventDefault(); renderLbScene(activeLbIdx - 1); }
+            if (e.key === 'Tab') {
+              var box = backdrop.querySelector('.lightbox-box');
+              if (box) {
+                var focusables = Array.from(box.querySelectorAll('button:not([disabled]):not([tabindex="-1"]), [href], [tabindex]:not([tabindex="-1"])')).filter(function (el) {
+                  return el.offsetParent !== null;
+                });
+                if (focusables.length) {
+                  var first = focusables[0];
+                  var last = focusables[focusables.length - 1];
+                  if (e.shiftKey && (document.activeElement === first || document.activeElement === backdrop)) {
+                    e.preventDefault();
+                    last.focus();
+                  } else if (!e.shiftKey && document.activeElement === last) {
+                    e.preventDefault();
+                    first.focus();
+                  }
+                }
+              }
+            }
           });
         }
       }
@@ -4232,20 +4307,20 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
         function appendUserMsg(text) {
           if (!chatLog) return;
           var row = document.createElement('div');
-          row.className = 'ny-msg-row is-user';
+          row.className = 'ny-msg-row is-user is-entering';
           var bubble = document.createElement('div');
           bubble.className = 'ny-msg-bubble';
           bubble.textContent = text;
           row.appendChild(bubble);
           chatLog.appendChild(row);
-          chatLog.scrollTop = chatLog.scrollHeight;
+          chatLog.scrollTo({ top: chatLog.scrollHeight, behavior: isReducedMotion() ? 'auto' : 'smooth' });
         }
 
         function appendAiMsg(receipt, text, isRefusal, immediate) {
           if (!chatLog) return;
           finishStreaming();
           var row = document.createElement('div');
-          row.className = 'ny-msg-row is-ai' + (isRefusal ? ' is-refusal' : '');
+          row.className = 'ny-msg-row is-ai' + (isRefusal ? ' is-refusal' : '') + (immediate ? '' : ' is-entering');
 
           var meta = document.createElement('div');
           meta.className = 'ny-msg-receipt';
@@ -4263,6 +4338,7 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
             return;
           }
 
+          chatLog.scrollTo({ top: chatLog.scrollHeight, behavior: 'smooth' });
           bubble.setAttribute('data-full-text', text);
           var idx = 0;
           state.streamTimer = setInterval(function () {
@@ -4283,7 +4359,7 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
           if (!chatLog) return;
           finishStreaming();
           var card = document.createElement('div');
-          card.className = 'ny-deferred-card';
+          card.className = 'ny-deferred-card is-entering';
 
           var top = document.createElement('div');
           top.className = 'ny-deferred-top';
@@ -4327,7 +4403,7 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
           card.appendChild(desc);
           card.appendChild(actions);
           chatLog.appendChild(card);
-          chatLog.scrollTop = chatLog.scrollHeight;
+          chatLog.scrollTo({ top: chatLog.scrollHeight, behavior: isReducedMotion() ? 'auto' : 'smooth' });
         }
 
         function renderChips() {
@@ -4607,14 +4683,16 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
           if (!text) return;
           appendUserMsg(text);
 
-          if (/report|write my|homework|do it this once|last time|chore|ghostwrit/i.test(text)) {
-            triggerRefusal();
-            return;
-          }
           if (state.walkState === 'walking') {
             state.deferredQueue.push(text);
             syncView();
             appendDeferredCard(text);
+            return;
+          }
+          var explicitChore = /\b(?:write|draft|do|finish)\s+(?:my|this|the)\s+(?:\S+\s+){0,3}(?:report|homework|assignment|essay)\b|ghostwrit|do\s+my\s+chore/i.test(text);
+          var followUpPlead = state.refuseCount > 0 && /do it this once|last time i'll ask|just write it|come on.*once|please.*write/i.test(text);
+          if (explicitChore || followUpPlead) {
+            triggerRefusal();
             return;
           }
           if (/open.*window|crack.*window|hear.*drizzle/i.test(text)) { toggleWindow(true); return; }
@@ -4627,6 +4705,15 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
             return;
           }
           if (/oden|mart|store|walk/i.test(text)) { triggerWalk(); return; }
+          if (/\b(?:note|ink|damp|stain|paper)\b/i.test(text) && !/window/i.test(text)) {
+            appendAiMsg(
+              'Desk matter · Paper note',
+              state.noteDamp
+                ? 'The corner of the paper note near the north sill absorbed coastal drizzle moisture earlier, softening the fountain ink slightly.'
+                : 'With the north window shut, the fountain-pen note on the oak desk is completely dry and crisp.'
+            );
+            return;
+          }
 
           var where = state.walkState === 'mart' ? 'at Aoba Mart counter' : 'at the oak desk in Seafront Study';
           var teaPart = state.teaTemp === null ? 'no drink poured yet' : state.teaTemp > 28 ? 'warm tea (' + state.teaTemp + '°C) beside me' : 'cooled barley tea (' + state.teaTemp + '°C) beside me';
@@ -4911,7 +4998,7 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
         cascadeGrids.forEach(function (grid) {
           Array.from(grid.children).forEach(function (child, idx) {
             child.classList.add('reveal-cascade-item');
-            child.style.setProperty('--cascade-delay', (idx * 45) + 'ms');
+            child.style.setProperty('--cascade-delay', Math.min(idx * 32, 160) + 'ms');
           });
         });
 
@@ -4926,9 +5013,23 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
                 io.unobserve(entry.target);
               }
             });
-          }, { rootMargin: '0px 0px -5% 0px', threshold: 0.05 });
+          }, { rootMargin: '120px 0px 140px 0px', threshold: 0.01 });
           revealTargets.forEach(function (el) { io.observe(el); });
         }
+
+        window.addEventListener('keydown', function (e) {
+          var lb = document.getElementById('stage-lightbox');
+          if (lb && lb.classList.contains('show')) return;
+          var ae = document.activeElement;
+          var inEditable = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable);
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+            e.preventDefault();
+            window.location.href = 'docs/#search';
+          } else if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !inEditable) {
+            e.preventDefault();
+            window.location.href = 'docs/#search';
+          }
+        });
 
         /* Back to Top */
         var btt = document.getElementById('back-to-top');
@@ -5021,8 +5122,8 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
         var progLabel = document.getElementById('rcb-progress-label');
         if (!pill && !bar) return;
 
-        var latestVersion = (bar && bar.getAttribute('data-latest-version')) || '0.8.0';
-        var releasedDate = (bar && bar.getAttribute('data-released-date')) || '2026-11-22';
+        var latestVersion = (bar && bar.getAttribute('data-latest-version')) || '0.9.0';
+        var releasedDate = (bar && bar.getAttribute('data-released-date')) || '2026-11-29';
 
         var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
         var pad2 = function (n) { return String(n).padStart(2, '0'); };
@@ -5030,7 +5131,7 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
 
         function render() {
           var s = computeWeeklyReleaseState(Date.now(), releasedDate);
-          var verTag = 'v' + String(latestVersion || '0.8.0').replace(/^v+/i, '');
+          var verTag = 'v' + String(latestVersion || '0.9.0').replace(/^v+/i, '');
           var hh = pad2(s.hours);
           var mm = pad2(s.mins);
           var ss = pad2(s.secs);
@@ -5136,6 +5237,6 @@ Verify ~/.local/state/nyairo/install.json shows v0.8.0, run scripts/verify_manif
       }
     })();
   </script>
-  <script src="../collage.js?v=20261123-v080-61" defer></script>
+  <script src="../collage.js?v=20261129-v090-71" defer></script>
 </body>
 </html>
