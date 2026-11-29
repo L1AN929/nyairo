@@ -53,6 +53,8 @@ from typing import Any, Mapping, Optional
 from . import sensory_character_view as char_view
 from components.life.scripts import attention_view_projector as attn_proj
 from components.life.scripts import life_attention_stance_containment as owner_substrate
+from components.life.scripts import v03_copresence_unifier as copresence_unifier
+from components.world.scripts import v03_containment_world_bridge as world_containment_bridge
 
 try:  # package import (tests / phone service import ``components.phone``)
     from ..life.scripts import state_tx_guard as _tx  # type: ignore[import-not-found]
@@ -466,6 +468,37 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "discard_remaining",
         "expected_revision",
     }),
+    # 4. Ch.114: Sofa crevice blindspot + cushion pat
+    "slip_into_sofa_crevice": frozenset({
+        "action",
+        "object_id",
+        "item_label_cn",
+        "item_kind",
+        "expected_revision",
+        "operation_key",
+    }),
+    "pat_sofa_cushion": frozenset({
+        "action",
+        "expected_revision",
+        "operation_key",
+    }),
+    # 5. Ch.114: Colloquial nicknames (2-day auto-bind)
+    "observe_colloquial_nickname": frozenset({
+        "action",
+        "canonical_name",
+        "nickname_cn",
+        "observed_date",
+        "expected_revision",
+        "operation_key",
+    }),
+    # 6. Ch.115: Focused-DND folded pen-holder slip + silent tea refill
+    "tuck_dnd_folded_slip_and_silent_tea": frozenset({
+        "action",
+        "note_cn",
+        "tea_label_cn",
+        "expected_revision",
+        "operation_key",
+    }),
 }
 
 STANCE_CONTAINMENT_ACTIONS: frozenset[str] = frozenset(ACTION_ALLOWED_FIELDS.keys())
@@ -488,11 +521,37 @@ STANCE_CONTAINMENT_SUBJECT_ACTIONS: frozenset[str] = frozenset({
     "respond_item_use_suggestion",
     "set_primary_activity",
     "prepare_table_dish",
+    "slip_into_sofa_crevice",
 })
 
 STANCE_CONTAINMENT_FIELDS: frozenset[str] = frozenset().union(*ACTION_ALLOWED_FIELDS.values())
 
 OWNER_SYNCED_ACTIONS: frozenset[str] = frozenset(owner_substrate.OWNER_ACTIONS)
+
+#: Actions whose committed containment graph must be projected into the World substrate.
+CONTAINMENT_WORLD_SYNC_ACTIONS: frozenset[str] = frozenset(
+    {
+        "register_container",
+        "nest_container",
+        "set_container_open_state",
+        "put_in_container",
+        "take_from_container",
+        "pick_and_put_in_container",
+        "subject_move_container",
+        "partner_move_container",
+        "remove_container",
+    }
+)
+
+#: Actions that carry a co-presence transition worth propagating to the peer surfaces.
+COPRESENCE_SYNC_ACTIONS: frozenset[str] = frozenset(
+    {
+        "propose_copresence",
+        "respond_copresence",
+        "switch_copresence_mode",
+        "exit_copresence",
+    }
+)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -775,6 +834,26 @@ def stance_containment_state_path(root: Path | str) -> Path:
     return Path(root) / STATE_DIRNAME / STANCE_CONTAINMENT_FILENAME
 
 
+def _default_desk_staging_tray() -> dict[str, Any]:
+    return {
+        "container_id": "desk_staging_tray",
+        "label": "桌角四格暂放盘",
+        "place_id": "study_desk",
+        "room_id": "study_room",
+        "parent_container_id": None,
+        "capacity": 4,
+        "accepted_classes": ["writing_tool", "stationery", "eyewear", "keys", "small_item"],
+        "open_state": "open_top",
+        "contents_visibility": "open_top",
+        "portable": False,
+        "drinkware": False,
+        "subject_last_seen_place": "study_desk",
+        "subject_last_seen_at": None,
+        "not_at_last_seen_place": False,
+        "private_impression_note": None,
+    }
+
+
 def _default_containers() -> list[dict[str, Any]]:
     return [
         {
@@ -862,6 +941,7 @@ def _default_containers() -> list[dict[str, Any]]:
             "not_at_last_seen_place": False,
             "private_impression_note": None,
         },
+        _default_desk_staging_tray(),
     ]
 
 
@@ -1017,6 +1097,10 @@ def default_stance_containment_state() -> dict[str, Any]:
         "next_op_seq": 0,
         "committed_op_ring": [],
         "evicted_up_to_revision": 0,
+        "crevice_slot": {"items": [], "substitute_active": False, "substitute_item": None, "substitute_label_cn": None},
+        "colloquial_nicknames": {},
+        "pen_holder_folded_slip": None,
+        "silent_tea_refill": None,
     }
 
 
@@ -1056,6 +1140,83 @@ def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> dict[str, Any]
             pass
         raise
     return doc
+
+
+def _validate_crevice_slot(raw: Any) -> dict[str, Any]:
+    """Validate crevice_slot sub-domain (tolerant: absent/corrupt -> empty default)."""
+    default = {"items": [], "substitute_active": False, "substitute_item": None, "substitute_label_cn": None}
+    if not isinstance(raw, Mapping):
+        return default
+    items_raw = raw.get("items")
+    if not isinstance(items_raw, list):
+        items_raw = []
+    validated_items: list[dict[str, Any]] = []
+    for it in items_raw[:2]:
+        if not isinstance(it, Mapping):
+            continue
+        validated_items.append({
+            "object_id": str(it.get("object_id") or "")[:120],
+            "item_label_cn": str(it.get("item_label_cn") or "")[:60],
+            "item_kind": str(it.get("item_kind") or "") [:40] if it.get("item_kind") else None,
+            "slipped_at": _iso_or_none(it.get("slipped_at")),
+        })
+    return {
+        "items": validated_items,
+        "substitute_active": bool(raw.get("substitute_active")),
+        "substitute_item": str(raw.get("substitute_item") or "")[:40] if raw.get("substitute_item") else None,
+        "substitute_label_cn": str(raw.get("substitute_label_cn") or "")[:40] if raw.get("substitute_label_cn") else None,
+    }
+
+
+def _validate_colloquial_nicknames(raw: Any) -> dict[str, dict[str, Any]]:
+    """Validate colloquial_nicknames map (tolerant: absent/corrupt -> empty)."""
+    if not isinstance(raw, Mapping):
+        return {}
+    result: dict[str, dict[str, Any]] = {}
+    for key, entry in raw.items():
+        if not isinstance(key, str) or not isinstance(entry, Mapping):
+            continue
+        observed = entry.get("observed_dates")
+        if not isinstance(observed, list):
+            observed = []
+        result[key[:120]] = {
+            "canonical_name": str(entry.get("canonical_name") or "")[:40],
+            "nickname_cn": str(entry.get("nickname_cn") or "")[:16],
+            "observed_dates": sorted(set(str(d)[:10] for d in observed if isinstance(d, str)))[:60],
+            "bound": bool(entry.get("bound")),
+            "bound_at": _iso_or_none(entry.get("bound_at")),
+            "last_mentioned_at": _iso_or_none(entry.get("last_mentioned_at")),
+            "can_mention_casually": bool(entry.get("can_mention_casually")),
+        }
+    return result
+
+
+def _validate_pen_holder_folded_slip(raw: Any) -> Optional[dict[str, Any]]:
+    """Validate pen_holder_folded_slip (tolerant: absent/corrupt -> None)."""
+    if not isinstance(raw, Mapping):
+        return None
+    if not raw.get("active"):
+        return None
+    return {
+        "slip_id": str(raw.get("slip_id") or "")[:120],
+        "note_cn": str(raw.get("note_cn") or "")[:80],
+        "placed_at": str(raw.get("placed_at") or "pen_holder")[:40],
+        "created_at": _iso_or_none(raw.get("created_at")),
+        "expires_at": _iso_or_none(raw.get("expires_at")),
+        "active": True,
+    }
+
+
+def _validate_silent_tea_refill(raw: Any) -> Optional[dict[str, Any]]:
+    """Validate silent_tea_refill (tolerant: absent/corrupt -> None)."""
+    if not isinstance(raw, Mapping):
+        return None
+    return {
+        "tea_label_cn": str(raw.get("tea_label_cn") or "")[:30] if raw.get("tea_label_cn") else None,
+        "chat_announcement_allowed": bool(raw.get("chat_announcement_allowed")),
+        "interrupts_focus": bool(raw.get("interrupts_focus")),
+        "set_at": _iso_or_none(raw.get("set_at")),
+    }
 
 
 def _validate_stored_state(raw: Any) -> dict[str, Any]:
@@ -1722,6 +1883,10 @@ def _validate_stored_state(raw: Any) -> dict[str, Any]:
         "next_op_seq": next_op_seq,
         "committed_op_ring": validated_ring,
         "evicted_up_to_revision": evicted_up_to_revision,
+        "crevice_slot": _validate_crevice_slot(raw.get("crevice_slot")),
+        "colloquial_nicknames": _validate_colloquial_nicknames(raw.get("colloquial_nicknames")),
+        "pen_holder_folded_slip": _validate_pen_holder_folded_slip(raw.get("pen_holder_folded_slip")),
+        "silent_tea_refill": _validate_silent_tea_refill(raw.get("silent_tea_refill")),
     }
 
 
@@ -2010,10 +2175,25 @@ def project_stance_containment(
         if hand_slots.get(slot) is None:
             hand_slots[slot] = lock_val
 
-    containers_by_id = {c["container_id"]: c for c in cont_dom["containers"]}
+    # Ch.132: Non-destructive in-memory backfill of desk_staging_tray on legacy saves (100% zero-write).
+    raw_containers: list[dict[str, Any]] = list(cont_dom["containers"])
+    if not any(c.get("container_id") == "desk_staging_tray" for c in raw_containers):
+        raw_containers.append(_default_desk_staging_tray())
+
+    _rlf_mod: Optional[Any] = None
+    _forget_barrier: Optional[Mapping[str, Any]] = None
+    if root is not None:
+        try:
+            from components.life.scripts import v02_representation_lease_forget as _rlf_mod  # type: ignore[assignment]
+            _forget_barrier = _rlf_mod.load_unified_forget_barrier_readonly(root)
+        except Exception:
+            _rlf_mod = None
+            _forget_barrier = None
+
+    containers_by_id = {c["container_id"]: c for c in raw_containers}
     children_by_cid: dict[str, list[str]] = {cid: [] for cid in containers_by_id}
     child_containers_by_cid: dict[str, list[str]] = {cid: [] for cid in containers_by_id}
-    for c in cont_dom["containers"]:
+    for c in raw_containers:
         pcid = c.get("parent_container_id")
         if pcid in child_containers_by_cid:
             child_containers_by_cid[pcid].append(c["container_id"])
@@ -2023,7 +2203,7 @@ def project_stance_containment(
 
     projected_containers: list[dict[str, Any]] = []
     max_observed_depth = 1
-    for c in cont_dom["containers"]:
+    for c in raw_containers:
         cid = c["container_id"]
         chain = owner_substrate.container_ancestor_chain(cid, containers_by_id)
         if len(chain) > max_observed_depth:
@@ -2059,6 +2239,34 @@ def project_stance_containment(
             derived_use = "empty_container" if occupied == 0 else "holding_items"
             can_pour_drink = False
 
+        # Ch.132: desk_staging_tray never enters todo / never incurs clutter penalty
+        is_staging_tray = cid == "desk_staging_tray"
+
+        # Ch.132: drinkware containing writing_tool/stationery => occupied_for_drink (respects Forget Barrier)
+        _has_stationery_child = False
+        _barrier_fail_closed = isinstance(_forget_barrier, Mapping) and bool(_forget_barrier.get("fail_closed"))
+        _container_forgotten = (
+            _rlf_mod is not None
+            and isinstance(_forget_barrier, Mapping)
+            and _rlf_mod.is_entity_forget_blocked(cid, _forget_barrier)
+        )
+        if c.get("drinkware") and occupied > 0 and not _barrier_fail_closed and not _container_forgotten:
+            _stationery_classes = {"writing_tool", "stationery"}
+            for child_item in cont_dom["items"]:
+                if (
+                    child_item.get("placement_kind") == "container"
+                    and child_item.get("parent_container_id") == cid
+                    and child_item.get("item_class") in _stationery_classes
+                ):
+                    if _rlf_mod is not None and isinstance(_forget_barrier, Mapping):
+                        if (
+                            _rlf_mod.is_entity_forget_blocked(child_item, _forget_barrier)
+                            or _rlf_mod.is_entity_forget_blocked(str(child_item.get("item_id") or ""), _forget_barrier)
+                        ):
+                            continue
+                    _has_stationery_child = True
+                    break
+
         c_row: dict[str, Any] = {
             "container_id": cid,
             "label": c["label"],
@@ -2067,6 +2275,9 @@ def project_stance_containment(
             "room_id": _room_for_place(shown_place),
             "parent_container_id": c.get("parent_container_id"),
             "open_state": open_st,
+            "contents_visibility": str(c.get("contents_visibility") or open_st),
+            "portable": bool(c.get("portable", True)),
+            "drinkware": bool(c.get("drinkware", False)),
             "capacity": cap,
             "occupied_slots": occupied,
             "remaining_capacity": cap - occupied,
@@ -2082,6 +2293,16 @@ def project_stance_containment(
             "subject_last_seen_at": c.get("subject_last_seen_at"),
             "not_at_last_seen_place": bool(c.get("not_at_last_seen_place", False)),
         }
+        # Ch.132: staging tray meta
+        if is_staging_tray:
+            c_row["enters_todo"] = False
+            c_row["clutter_penalty"] = 0
+            c_row["calm_staging_note_cn"] = "顺手暂放，不进待办也不算乱"
+        # Ch.132: drinkware occupied by stationery
+        if _has_stationery_child:
+            c_row["occupied_for_drink"] = True
+            c_row["drink_blocker_code"] = "CUP_OCCUPIED_BY_STATIONERY"
+            c_row["drink_hint_cn"] = "正插着笔，倒水需先取出或换只空杯"
         if subject_view:
             # ``impression_stale`` is a God-view fact (physical place != believed
             # place); it is withheld from the subject and kept only for the
@@ -2323,6 +2544,80 @@ def project_stance_containment(
         "private_text_included": bool(subject_view),
         "local_only": True,
     }
+
+    # -- 4. Ch.114/Ch.115 Wave 39 extensions: crevice_slot, nicknames, slip, tea --------
+    # Zero-write projection with symlink + Forget Barrier filtering
+    _w39_barrier_blocked = False
+    if root is not None and _rlf_mod is not None and isinstance(_forget_barrier, Mapping):
+        if _forget_barrier.get("fail_closed"):
+            _w39_barrier_blocked = True
+
+    if not _w39_barrier_blocked:
+        raw_crevice = state.get("crevice_slot") or {"items": [], "substitute_active": False, "substitute_item": None, "substitute_label_cn": None}
+        out_doc["crevice_slot"] = copy.deepcopy(raw_crevice)
+
+        raw_nicknames = state.get("colloquial_nicknames") or {}
+        projected_nicknames: dict[str, dict[str, Any]] = {}
+        for nk, nv in raw_nicknames.items():
+            if _rlf_mod is not None and isinstance(_forget_barrier, Mapping):
+                if _rlf_mod.is_entity_forget_blocked(nk, _forget_barrier):
+                    continue
+            # enforce 72h cooldown projection
+            proj_entry = copy.deepcopy(nv)
+            last_m = _parse_stored_iso(proj_entry.get("last_mentioned_at"))
+            if proj_entry.get("bound"):
+                if last_m is None:
+                    proj_entry["can_mention_casually"] = True
+                else:
+                    elapsed_h = (now_dt - last_m).total_seconds() / 3600.0
+                    proj_entry["can_mention_casually"] = elapsed_h >= 72.0
+            else:
+                proj_entry["can_mention_casually"] = False
+            projected_nicknames[nk] = proj_entry
+        out_doc["colloquial_nicknames"] = projected_nicknames
+
+        raw_slip = state.get("pen_holder_folded_slip")
+        if raw_slip is not None and raw_slip.get("active"):
+            expires_dt = _parse_stored_iso(raw_slip.get("expires_at"))
+            if expires_dt is not None and now_dt >= expires_dt:
+                out_doc["pen_holder_folded_slip"] = None
+            else:
+                out_doc["pen_holder_folded_slip"] = copy.deepcopy(raw_slip)
+        else:
+            out_doc["pen_holder_folded_slip"] = None
+
+        raw_tea = state.get("silent_tea_refill")
+        out_doc["silent_tea_refill"] = copy.deepcopy(raw_tea) if raw_tea else None
+    else:
+        out_doc["crevice_slot"] = {"items": [], "substitute_active": False, "substitute_item": None, "substitute_label_cn": None}
+        out_doc["colloquial_nicknames"] = {}
+        out_doc["pen_holder_folded_slip"] = None
+        out_doc["silent_tea_refill"] = None
+
+    if root is not None:
+        try:
+            out_doc["unified_copresence"] = (
+                copresence_unifier.read_unified_copresence_readonly(
+                    root, now_iso=now_iso
+                )
+            )
+        except Exception as exc:  # read-only synthesis must never break projection
+            out_doc["unified_copresence"] = {
+                "schema": copresence_unifier.UNIFIED_SCHEMA,
+                "read_only": True,
+                "zero_write": True,
+                "active": bool(effective_cp_mode != "off"),
+                "mode": effective_cp_mode,
+                "session_id": cp.get("session_id") if effective_cp_mode != "off" else None,
+                "source_surfaces": (
+                    [copresence_unifier.SURFACE_STANCE]
+                    if effective_cp_mode != "off"
+                    else []
+                ),
+                "degraded": True,
+                "reason_code": "UNIFIED_COPRESENCE_SYNTHESIS_FAILED",
+                "detail": "%s: %s" % (type(exc).__name__, exc),
+            }
     if subject_view:
         merged_materials: dict[str, dict[str, Any]] = {}
         if root is not None:
@@ -2721,6 +3016,52 @@ def _apply_stance_containment_action_locked(
             items=written["containment_domain"]["items"],
             now_iso=now_iso,
         )
+        containment_world_sync: Optional[dict[str, Any]] = None
+        if action in CONTAINMENT_WORLD_SYNC_ACTIONS:
+            try:
+                containment_world_sync = (
+                    world_containment_bridge.sync_containment_to_world_substrate(
+                        root, written, now_iso=now_iso
+                    )
+                )
+            except Exception as exc:  # a substrate projection must never break the owner
+                containment_world_sync = {
+                    "ok": False,
+                    "written": False,
+                    "reason_code": "WORLD_SUBSTRATE_SYNC_FAILED",
+                    "detail": "%s: %s" % (type(exc).__name__, exc),
+                }
+        unified_copresence_sync: Optional[dict[str, Any]] = None
+        if action in COPRESENCE_SYNC_ACTIONS:
+            cp_written = written["desk_table_domain"]["copresence"]
+            cp_active = cp_written["mode"] != "off"
+            if cp_active:
+                cp_presence = "beside_at_desk"
+            elif action == "propose_copresence" or (
+                action == "respond_copresence" and cp_written["mode"] == "off"
+            ):
+                # A pending/declined proposal is not a departure: nobody has left.
+                cp_presence = "present"
+            else:
+                cp_presence = "absent"
+            try:
+                unified_copresence_sync = (
+                    copresence_unifier.sync_copresence_across_surfaces(
+                        root,
+                        source_surface=copresence_unifier.SURFACE_STANCE,
+                        active=cp_active,
+                        presence=cp_presence,
+                        mode=cp_written["mode"],
+                        session_id=cp_written.get("session_id"),
+                        now_iso=now_iso,
+                    )
+                )
+            except Exception as exc:
+                unified_copresence_sync = {
+                    "ok": False,
+                    "reason_code": "UNIFIED_COPRESENCE_SYNC_FAILED",
+                    "detail": "%s: %s" % (type(exc).__name__, exc),
+                }
         projected = project_stance_containment(
             written,
             character_info=char_info,
@@ -2742,6 +3083,10 @@ def _apply_stance_containment_action_locked(
             "target_id": receipt_target,
             "at": now_iso,
         }
+        if containment_world_sync is not None:
+            result["world_substrate_sync"] = containment_world_sync
+        if unified_copresence_sync is not None:
+            result["unified_copresence_sync"] = unified_copresence_sync
         result.update(dict(extra))
         return result
 
@@ -3269,6 +3614,17 @@ def _apply_stance_containment_action_locked(
     # =========================================================================================
 
     containers_by_id = {c["container_id"]: c for c in containers}
+    if (
+        action not in ("register_container", "remove_container")
+        and "desk_staging_tray" not in containers_by_id
+        and (
+            payload.get("container_id") == "desk_staging_tray"
+            or payload.get("target_container_id") == "desk_staging_tray"
+        )
+    ):
+        tray_doc = _default_desk_staging_tray()
+        containers.append(tray_doc)
+        containers_by_id["desk_staging_tray"] = tray_doc
     ext_hand_locks = owner_substrate.read_cross_module_hand_locks(
         root, now_iso=now_iso, local_hand_slots=hand_slots
     )
@@ -3618,6 +3974,19 @@ def _apply_stance_containment_action_locked(
         item_doc = next((i for i in items if i["item_id"] == item_id), None)
         if item_doc is None:
             raise StanceContainmentNotFoundError("ITEM_NOT_FOUND")
+        reachability = world_containment_bridge.check_nested_item_reachability(
+            state, item_id
+        )
+        if (
+            not reachability["reachable"]
+            and reachability["reason_code"]
+            in (
+                world_containment_bridge.REASON_CONTAINER_CLOSED,
+                world_containment_bridge.REASON_CONTAINER_LOCKED,
+                world_containment_bridge.REASON_CONTAINER_CYCLE,
+            )
+        ):
+            raise StanceContainmentConflictError(str(reachability["reason_code"]))
         if not cont_dom["subject_present"]:
             raise StanceContainmentConflictError("SUBJECT_NOT_IN_ROOM")
         eff_c_place = owner_substrate.effective_container_place(container_id, containers_by_id)
@@ -4608,6 +4977,204 @@ def _apply_stance_containment_action_locked(
             "discarded_portions": discarded_now,
             "counted_as_intake": False,
         })
+
+    # =========================================================================================
+    # SUBDOMAIN 4: Ch.114 Sofa Crevice Blindspot + Cushion Pat
+    # =========================================================================================
+
+    _CREVICE_MAX = 2
+    _CRITICAL_KINDS = frozenset({"keys", "wallet", "id_card"})
+    _PEN_LIKE_KINDS = frozenset({"writing_tool", "pen"})
+
+    if action == "slip_into_sofa_crevice":
+        # Subject-only: 403 enforced by STANCE_CONTAINMENT_SUBJECT_ACTIONS above
+        object_id = _require_id(payload.get("object_id"), reason_code="OBJECT_ID_INVALID")
+        item_label_cn = _clean_single_line(
+            payload.get("item_label_cn"), min_len=1, max_len=60, reason_code="ITEM_LABEL_CN_INVALID"
+        )
+        item_kind = None
+        if "item_kind" in payload:
+            item_kind = _clean_single_line(
+                payload.get("item_kind"), min_len=1, max_len=40, reason_code="ITEM_KIND_INVALID"
+            )
+
+        # Exempt critical or borrowed items
+        if item_kind in _CRITICAL_KINDS:
+            raise StanceContainmentConflictError("EXEMPT_CRITICAL_OR_BORROWED_ITEM")
+
+        # Check items list for borrowed status
+        for it_row in cont_dom["items"]:
+            if it_row.get("item_id") == object_id:
+                if it_row.get("item_class") in _CRITICAL_KINDS:
+                    raise StanceContainmentConflictError("EXEMPT_CRITICAL_OR_BORROWED_ITEM")
+                loan_meta = it_row.get("loan_meta")
+                if isinstance(loan_meta, Mapping) and loan_meta.get("is_borrowed"):
+                    raise StanceContainmentConflictError("EXEMPT_CRITICAL_OR_BORROWED_ITEM")
+                break
+
+        crevice = state.setdefault("crevice_slot", {"items": [], "substitute_active": False, "substitute_item": None, "substitute_label_cn": None})
+        if not isinstance(crevice.get("items"), list):
+            crevice["items"] = []
+
+        # Check capacity
+        if len(crevice["items"]) >= _CREVICE_MAX:
+            raise StanceContainmentConflictError("CREVICE_SLOT_FULL")
+
+        # Already slipped (idempotent)
+        for existing in crevice["items"]:
+            if existing.get("object_id") == object_id:
+                return _commit({"slipped_object_id": object_id, "already_slipped": True}, receipt_target=object_id)
+
+        slipped_entry = {
+            "object_id": object_id,
+            "item_label_cn": item_label_cn,
+            "item_kind": item_kind,
+            "slipped_at": now_iso,
+        }
+        crevice["items"].append(slipped_entry)
+
+        # Pen-like substitute activation
+        if item_kind in _PEN_LIKE_KINDS:
+            crevice["substitute_active"] = True
+            crevice["substitute_item"] = "wooden_pencil"
+            crevice["substitute_label_cn"] = "削一半的旧铅笔"
+
+        return _commit({
+            "slipped_object_id": object_id,
+            "item_label_cn": item_label_cn,
+            "substitute_active": crevice["substitute_active"],
+            "substitute_item": crevice.get("substitute_item"),
+        }, receipt_target=object_id)
+
+    if action == "pat_sofa_cushion":
+        # Both partner and subject allowed (no subject_view restriction)
+        crevice = state.get("crevice_slot") or {"items": [], "substitute_active": False, "substitute_item": None, "substitute_label_cn": None}
+        found_items = list(crevice.get("items") or [])
+        for found in found_items:
+            found["recovered_to"] = "desk" if found.get("item_kind") in _PEN_LIKE_KINDS else "sofa"
+            found["recovered_at"] = now_iso
+
+        state["crevice_slot"] = {
+            "items": [],
+            "substitute_active": False,
+            "substitute_item": None,
+            "substitute_label_cn": None,
+        }
+
+        return _commit({
+            "found_items": found_items,
+            "substitute_active": False,
+            "crevice_cleared": True,
+        })
+
+    # =========================================================================================
+    # SUBDOMAIN 5: Ch.114 Colloquial Nicknames (2-day auto-bind, 72h cooldown)
+    # =========================================================================================
+
+    if action == "observe_colloquial_nickname":
+        canonical_name = _clean_single_line(
+            payload.get("canonical_name"), min_len=1, max_len=40, reason_code="CANONICAL_NAME_INVALID"
+        )
+        nickname_cn = _clean_single_line(
+            payload.get("nickname_cn"), min_len=1, max_len=16, reason_code="NICKNAME_CN_INVALID"
+        )
+        observed_date_raw = payload.get("observed_date")
+        if not isinstance(observed_date_raw, str) or len(observed_date_raw.strip()) != 10:
+            raise StanceContainmentValidationError("OBSERVED_DATE_INVALID")
+        observed_date = observed_date_raw.strip()
+        # Validate date format YYYY-MM-DD
+        try:
+            datetime.strptime(observed_date, "%Y-%m-%d")
+        except ValueError:
+            raise StanceContainmentValidationError("OBSERVED_DATE_INVALID")
+
+        nicknames = state.setdefault("colloquial_nicknames", {})
+        nick_key = f"{canonical_name}::{nickname_cn}"
+        entry = nicknames.get(nick_key) or {
+            "canonical_name": canonical_name,
+            "nickname_cn": nickname_cn,
+            "observed_dates": [],
+            "bound": False,
+            "bound_at": None,
+            "last_mentioned_at": None,
+            "can_mention_casually": False,
+        }
+
+        observed_dates_set = set(entry.get("observed_dates") or [])
+        observed_dates_set.add(observed_date)
+        entry["observed_dates"] = sorted(observed_dates_set)
+
+        # Auto-bind once 2+ distinct dates observed
+        if len(entry["observed_dates"]) >= 2 and not entry.get("bound"):
+            entry["bound"] = True
+            entry["bound_at"] = now_iso
+
+        # 72h cooldown on can_mention_casually
+        last_mentioned = _parse_stored_iso(entry.get("last_mentioned_at"))
+        if entry.get("bound"):
+            if last_mentioned is None:
+                entry["can_mention_casually"] = True
+            else:
+                elapsed_hours = (now_dt - last_mentioned).total_seconds() / 3600.0
+                entry["can_mention_casually"] = elapsed_hours >= 72.0
+        else:
+            entry["can_mention_casually"] = False
+
+        nicknames[nick_key] = entry
+        state["colloquial_nicknames"] = nicknames
+
+        return _commit({
+            "canonical_name": canonical_name,
+            "nickname_cn": nickname_cn,
+            "observed_dates": entry["observed_dates"],
+            "bound": entry["bound"],
+            "can_mention_casually": entry["can_mention_casually"],
+        }, receipt_target=nick_key)
+
+    # =========================================================================================
+    # SUBDOMAIN 6: Ch.115 DND Folded Pen-Holder Slip + Silent Tea Refill
+    # =========================================================================================
+
+    if action == "tuck_dnd_folded_slip_and_silent_tea":
+        note_cn = _clean_single_line(
+            payload.get("note_cn"), min_len=1, max_len=80, reason_code="NOTE_CN_INVALID"
+        )
+        tea_label_cn = None
+        if "tea_label_cn" in payload:
+            tea_label_cn = _clean_single_line(
+                payload.get("tea_label_cn"), min_len=1, max_len=30, reason_code="TEA_LABEL_CN_INVALID"
+            )
+
+        slip_id = _stable_id("slip", note_cn, now_iso)
+        # 48h expiry
+        from datetime import timedelta as _td_slip
+        expires_at = (now_dt + _td_slip(hours=48)).isoformat(timespec="seconds")
+
+        state["pen_holder_folded_slip"] = {
+            "slip_id": slip_id,
+            "note_cn": note_cn,
+            "placed_at": "pen_holder",
+            "created_at": now_iso,
+            "expires_at": expires_at,
+            "active": True,
+        }
+
+        state["silent_tea_refill"] = {
+            "tea_label_cn": tea_label_cn,
+            "chat_announcement_allowed": False,
+            "interrupts_focus": False,
+            "set_at": now_iso,
+        }
+
+        return _commit({
+            "slip_id": slip_id,
+            "note_cn": note_cn,
+            "placed_at": "pen_holder",
+            "expires_at": expires_at,
+            "tea_label_cn": tea_label_cn,
+            "chat_announcement_allowed": False,
+            "interrupts_focus": False,
+        }, receipt_target=slip_id)
 
     raise StanceContainmentValidationError(f"ACTION_INVALID:{action}")
 

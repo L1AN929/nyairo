@@ -606,19 +606,19 @@ class TestV03EconomyIllnessRealityBridge(unittest.TestCase):
             self.assertEqual(r_dec["data"]["economy"]["available_balance_cents"], 6_000)
             self.assertEqual(r_dec["data"]["economy"]["escrow_pending_cents"], 0)
 
-            # Offer #2 -> Subject accepts -> wallet increases by 1200
+            # Offer #2 (>24h post-decline cooldown) -> Subject accepts -> wallet increases by 1200
             _, r_off2 = mutate_v03_ecology_view(
                 day_root,
                 {"action": "offer_stipend", "amount_cents": 1_200, "note": "周末书展车费补贴"},
                 actor_side="partner",
-                now_iso="2026-11-12T11:00:00+08:00",
+                now_iso="2026-11-13T11:00:00+08:00",
             )
             esc2_id = r_off2["receipt"]["escrow_id"]
             c_acc, r_acc = mutate_v03_ecology_view(
                 day_root,
                 {"action": "decide_stipend", "escrow_id": esc2_id, "decision": "accept"},
                 actor_side="subject",
-                now_iso="2026-11-12T11:15:00+08:00",
+                now_iso="2026-11-13T11:15:00+08:00",
             )
             self.assertEqual(c_acc, 200)
             self.assertEqual(r_acc["data"]["economy"]["partner_stipend_accepted_cents"], 1_200)

@@ -45,10 +45,15 @@ Activity（开始时间 / 做了什么 / 结果）和当天产生的作品版本
 """
 from __future__ import annotations
 
+import argparse
+import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import re
+import secrets
+import threading
 import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -88,9 +93,22 @@ ROUTE_V09_LIVING_AGENCY = "/api/phone/v09/living-agency"
 #: v0.9 Pillars B + C (dynamic catalog, persistent NPCs, durable commitments & venue notices).
 ROUTE_V09_WORLD_COMMITMENTS = "/api/phone/v09/world-commitments"
 
+#: v0.9 visible daily living routine (24h student rhythm, timetable, treats & quiet notes).
+ROUTE_V09_DAILY_LIVING = "/api/phone/v09/daily-living"
+
 #: Stage 3 unified pollable outbound outbox (proactive outreach + ready deferred replies).
 ROUTE_OUTBOUND_PENDING = "/api/phone/outbound/pending"
 ROUTE_OUTBOUND_ACK = "/api/phone/outbound/ack"
+
+#: Ch.70 companionship stroll (WALKING_TOGETHER / WAITING_OUTSIDE / LOOP_STROLL / tick).
+ROUTE_WORLD_STROLL = "/api/phone/world/stroll"
+
+#: Ch.93 opt-in LAN bedside pairing token exchange (POST only; disabled under loopback default).
+ROUTE_LAN_PAIR = "/api/phone/lan/pair"
+LAN_PAIR_FIELDS = frozenset({"code", "device_label"})
+LAN_SESSION_COOKIE = "nyairo_lan_session"
+LAN_PAIRING_TTL_SECONDS = 300
+LAN_PAIRING_MAX_ATTEMPTS = 5
 
 MAX_BODY_BYTES = 64 * 1024
 #: One album import may carry ~5 MiB of picture bytes (~7 MiB of base64 JSON).  This wider body
@@ -333,12 +351,13 @@ OUTING_GALLERY_BLUEPRINT_FIELDS = frozenset({
 #: 共同礼物轨迹与回忆空间双层灯光、一键续接与归档/恢复只读总览。所有动作均按精确键集校验。
 LONGTERM_FIRST_ROOM_HABITS_ACTIONS = frozenset({
     "capture_first_room", "link_plant_sketch", "remove_plant_sketch",
-    "upsert_habit", "retire_habit",
+    "upsert_habit", "retire_habit", "archive_seasonal_volume",
 })
 LONGTERM_FIRST_ROOM_HABITS_FIELDS = frozenset({
     "action", "album_artifact_id", "note",
     "plant_id", "target_kind", "target_artifact_id", "observation_note", "shared", "link_id",
     "habit_id", "title", "habit_text", "revised_reason", "retired_reason", "author_side",
+    "season_label", "title_cn", "item_refs",
 })
 LONGTERM_GIFTS_LANTERN_ACTIONS = frozenset({
     "upsert_gift", "send_gift", "record_later_reflection",
@@ -396,6 +415,7 @@ AUTONOMY_RHYTHM_ACTIONS = frozenset({
     "claim_ready_messages",
     "clear_delivered_messages",
     "update_preferences",
+    "offer_peace_step_without_yielding",
 })
 AUTONOMY_RHYTHM_SUBJECT_ACTIONS = frozenset({
     "declare_refusal",
@@ -404,6 +424,7 @@ AUTONOMY_RHYTHM_SUBJECT_ACTIONS = frozenset({
     "return_to_thread",
     "trigger_spontaneous_pivot",
     "set_phone_aside",
+    "offer_peace_step_without_yielding",
 })
 AUTONOMY_RHYTHM_FIELDS = frozenset({
     "action",
@@ -416,6 +437,7 @@ AUTONOMY_RHYTHM_FIELDS = frozenset({
     "pace_mode", "away_delay_minutes", "anti_errand_firmness",
     "thread_hold_min", "spontaneous_pivot_enabled",
     "pivot_cooldown_min", "spontaneous_pivot_cooldown_min",
+    "gesture", "refusal_id", "note_cn", "operation_key",
 })
 
 #: ``/api/phone/body/*`` -- 具身冷暖/坐姿投影、窗扇与外衣、桌边温饮/靠垫。三个 GET 都是
@@ -430,8 +452,12 @@ SOMATIC_GARMENT_WINDOW_ACTIONS = frozenset({
 SOMATIC_GARMENT_WINDOW_FIELDS = frozenset({
     "action", "state", "zone", "garment_id", "label", "dryness", "hang_position",
 })
-SOMATIC_CARE_ACTIONS = frozenset({"offer", "take", "drink", "use", "stow", "withdraw"})
-SOMATIC_CARE_FIELDS = frozenset({"action", "slot", "kind", "actor_side", "position"})
+SOMATIC_CARE_ACTIONS = frozenset({
+    "offer", "take", "drink", "use", "stow", "withdraw", "declare_sanctioned_messy_day",
+})
+SOMATIC_CARE_FIELDS = frozenset({
+    "action", "slot", "kind", "actor_side", "position", "local_date", "note_cn",
+})
 SOMATIC_CARE_SLOTS = frozenset({"drink", "cushion"})
 SOMATIC_CARE_KINDS = {"drink": frozenset({"warm_water", "hot_tea"}),
                       "cushion": frozenset({"floor_cushion"})}
@@ -777,8 +803,227 @@ def _failure(reason_code: str) -> dict[str, Any]:
             "reason_code": str(reason_code), "data": {}}
 
 
+_LAN_IPV4_NETS = (
+    ipaddress.IPv4Network("127.0.0.0/8"),
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+    ipaddress.IPv4Network("169.254.0.0/16"),
+)
+_LAN_IPV6_NETS = (
+    ipaddress.IPv6Network("::1/128"),
+    ipaddress.IPv6Network("fc00::/7"),
+    ipaddress.IPv6Network("fe80::/10"),
+)
+
+
+def _is_private_lan_ipv4(host: str) -> bool:
+    """True only for RFC1918 / loopback / link-local IPv4 addresses (never public, TEST-NET, or 0.0.0.0)."""
+    if not isinstance(host, str) or not host or ":" in host:
+        return False
+    try:
+        addr = ipaddress.IPv4Address(host)
+    except ValueError:
+        return False
+    if addr.is_unspecified or addr.is_multicast:
+        return False
+    return any(addr in net for net in _LAN_IPV4_NETS)
+
+
+def _is_allowed_lan_peer_ip(raw_ip: str) -> bool:
+    """True only for loopback, RFC1918/ULA private, or link-local client peer IPs (IPv4 or IPv6)."""
+    if not isinstance(raw_ip, str) or not raw_ip.strip():
+        return False
+    cleaned = raw_ip.strip()
+    if "%" in cleaned:
+        cleaned = cleaned.split("%", 1)[0]
+    try:
+        addr = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    if addr.is_unspecified or addr.is_multicast:
+        return False
+    if isinstance(addr, ipaddress.IPv4Address):
+        return any(addr in net for net in _LAN_IPV4_NETS)
+    return any(addr in net for net in _LAN_IPV6_NETS)
+
+
+class LanPairingManager:
+    """Thread-safe 6-digit 5-minute one-time pairing code & paired session store for opt-in LAN mode."""
+
+    def __init__(
+        self,
+        *,
+        ttl_seconds: int = LAN_PAIRING_TTL_SECONDS,
+        max_attempts: int = LAN_PAIRING_MAX_ATTEMPTS,
+        clock: Optional[Callable[[], float]] = None,
+    ) -> None:
+        ttl = int(ttl_seconds)
+        if ttl < 1 or ttl > 3600:
+            raise ValueError("lan_pair_ttl_seconds must be in 1..3600")
+        self._ttl_seconds = ttl
+        self._max_attempts = max(1, int(max_attempts))
+        self._clock: Callable[[], float] = clock or time.monotonic
+        self._lock = threading.Lock()
+        self._code: str = ""
+        self._issued_mono: float = 0.0
+        self._expires_mono: float = 0.0
+        self._used: bool = False
+        self._failed_attempts: int = 0
+        self._paired_digests: dict[str, dict[str, Any]] = {}
+        self.issue_pairing_code()
+
+    @property
+    def ttl_seconds(self) -> int:
+        return self._ttl_seconds
+
+    def issue_pairing_code(self) -> dict[str, Any]:
+        """Generate a fresh 6-digit one-time pairing code valid for ``ttl_seconds``."""
+        with self._lock:
+            now_mono = float(self._clock())
+            code = f"{secrets.randbelow(1_000_000):06d}"
+            self._code = code
+            self._issued_mono = now_mono
+            self._expires_mono = now_mono + float(self._ttl_seconds)
+            self._used = False
+            self._failed_attempts = 0
+            return {
+                "code": code,
+                "ttl_seconds": self._ttl_seconds,
+                "expires_in_seconds": self._ttl_seconds,
+                "one_time": True,
+            }
+
+    def active_code(self) -> Optional[str]:
+        """Return the active unused unexpired 6-digit code for local operator display only."""
+        with self._lock:
+            now_mono = float(self._clock())
+            if self._used or now_mono >= self._expires_mono or self._failed_attempts >= self._max_attempts:
+                return None
+            return self._code
+
+    def pairing_status(self) -> dict[str, Any]:
+        with self._lock:
+            now_mono = float(self._clock())
+            expired = now_mono >= self._expires_mono
+            locked = self._failed_attempts >= self._max_attempts
+            remaining = max(0.0, self._expires_mono - now_mono)
+            return {
+                "active": (not self._used) and (not expired) and (not locked),
+                "used": self._used,
+                "expired": expired,
+                "locked": locked,
+                "remaining_seconds": int(remaining),
+                "ttl_seconds": self._ttl_seconds,
+                "paired_devices_count": len(self._paired_digests),
+            }
+
+    def exchange_code(
+        self,
+        presented_code: Any,
+        *,
+        device_label: Optional[str] = None,
+    ) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+        """Validate the one-time 6-digit pairing code and mint a paired bearer/cookie token."""
+        with self._lock:
+            if self._used:
+                return None, "LAN_PAIR_CODE_ALREADY_USED"
+            now_mono = float(self._clock())
+            if now_mono >= self._expires_mono:
+                return None, "LAN_PAIR_CODE_EXPIRED"
+            if self._failed_attempts >= self._max_attempts:
+                return None, "LAN_PAIR_LOCKED"
+            if not isinstance(presented_code, str):
+                self._failed_attempts += 1
+                return None, "LAN_PAIR_CODE_INVALID"
+            cleaned = presented_code.strip()
+            if not re.fullmatch(r"[0-9]{6}", cleaned):
+                self._failed_attempts += 1
+                return None, "LAN_PAIR_CODE_INVALID"
+            if not hmac.compare_digest(cleaned, self._code):
+                self._failed_attempts += 1
+                return None, "LAN_PAIR_CODE_INVALID"
+
+            self._used = True
+            token = secrets.token_urlsafe(32)
+            digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+            label = str(device_label or "").strip()[:64] or "lan_bedside"
+            self._paired_digests[digest] = {
+                "device_label": label,
+                "paired_at_mono": now_mono,
+            }
+            return {
+                "paired": True,
+                "token": token,
+                "token_type": "Bearer",
+                "cookie_name": LAN_SESSION_COOKIE,
+                "device_label": label,
+            }, None
+
+    def verify_token(self, presented: Optional[str]) -> bool:
+        if not isinstance(presented, str) or not presented.strip():
+            return False
+        candidate = hashlib.sha256(presented.strip().encode("utf-8")).hexdigest()
+        with self._lock:
+            digests = list(self._paired_digests.keys())
+        matched = False
+        for known in digests:
+            if hmac.compare_digest(candidate, known):
+                matched = True
+        return matched
+
+    def revoke_all(self) -> int:
+        with self._lock:
+            count = len(self._paired_digests)
+            self._paired_digests.clear()
+            return count
+
+
+def build_lan_arg_parser() -> argparse.ArgumentParser:
+    """CLI argument parser exposing strict loopback default and opt-in ``--allow-lan`` flag."""
+    parser = argparse.ArgumentParser(prog="phone-server", add_help=True)
+    parser.add_argument("--port", type=int, default=0, help="TCP port to bind (0 for ephemeral)")
+    parser.add_argument(
+        "--allow-lan",
+        action="store_true",
+        default=False,
+        help="Opt-in LAN bedside mode: bind LAN interface and enforce 6-digit pairing + bearer/cookie auth",
+    )
+    parser.add_argument(
+        "--lan-bind-host",
+        type=str,
+        default="0.0.0.0",
+        help="Bind host when --allow-lan is set (default 0.0.0.0; ignored under loopback default)",
+    )
+    parser.add_argument(
+        "--lan-pair-ttl",
+        type=int,
+        default=LAN_PAIRING_TTL_SECONDS,
+        help="One-time 6-digit LAN pairing code TTL in seconds (default 300)",
+    )
+    return parser
+
+
+def parse_server_cli_args(argv: Optional[list[str]] = None) -> dict[str, Any]:
+    """Parse server CLI flags; loopback remains strictly default unless ``--allow-lan`` is passed."""
+    ns = build_lan_arg_parser().parse_args(argv)
+    ttl = int(ns.lan_pair_ttl)
+    if ttl < 30 or ttl > 600:
+        raise ValueError("lan_pair_ttl must be in 30..600")
+    allow_lan = bool(ns.allow_lan)
+    bind_host = str(ns.lan_bind_host).strip() if allow_lan else "127.0.0.1"
+    return {
+        "port": int(ns.port),
+        "allow_lan": allow_lan,
+        "bind_host": bind_host,
+        "lan_pair_ttl_seconds": ttl,
+    }
+
+
 class PhoneHTTPServer(ThreadingHTTPServer):
-    """One bound loopback server; the service and the CSRF secret live here, not globally."""
+    """One bound loopback server (or opt-in paired LAN bedside server); secrets live here, not globally."""
 
     daemon_threads = True
     allow_reuse_address = False
@@ -788,7 +1033,10 @@ class PhoneHTTPServer(ThreadingHTTPServer):
                  csrf_token: str, log_path: Optional[Path] = None,
                  supervisor: Optional[Any] = None, reuse_address: bool = False,
                  capability: Optional[phone_capability.Capability] = None,
-                 operator_stop: Optional[Any] = None) -> None:
+                 operator_stop: Optional[Any] = None,
+                 allow_lan: bool = False,
+                 lan_pairing: Optional[LanPairingManager] = None,
+                 lan_pair_ttl_seconds: int = LAN_PAIRING_TTL_SECONDS) -> None:
         if not isinstance(service, phone_service.PhoneService):
             raise TypeError("PhoneHTTPServer needs a PhoneService")
         if not isinstance(csrf_token, str) or not csrf_token:
@@ -809,6 +1057,13 @@ class PhoneHTTPServer(ThreadingHTTPServer):
         #: still readable, but the run controls answer ``SUPERVISOR_UNAVAILABLE`` instead of
         #: starting a model window from a surface that never offered one.
         self.supervisor = supervisor
+        #: Ch.93 opt-in LAN bedside mode. Strictly False under default 127.0.0.1 loopback serve.
+        self.allow_lan: bool = bool(allow_lan)
+        self.lan_pairing: Optional[LanPairingManager] = (
+            (lan_pairing if lan_pairing is not None else LanPairingManager(ttl_seconds=lan_pair_ttl_seconds))
+            if self.allow_lan
+            else None
+        )
         super().__init__(address, PhoneRequestHandler)
 
     def set_capability(self, capability: Optional[phone_capability.Capability]) -> None:
@@ -863,7 +1118,13 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _send(self, code: int, payload: Mapping[str, Any]) -> None:
+    def _send(
+        self,
+        code: int,
+        payload: Mapping[str, Any],
+        *,
+        extra_headers: Optional[list[tuple[str, str]]] = None,
+    ) -> None:
         body = json.dumps(dict(payload), ensure_ascii=False, sort_keys=True).encode("utf-8")
 
         def emit() -> None:
@@ -873,6 +1134,8 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
+            for hdr_name, hdr_val in (extra_headers or ()):
+                self.send_header(hdr_name, hdr_val)
             if self.close_connection:
                 self.send_header("Connection", "close")
             self.end_headers()
@@ -928,18 +1191,39 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
 
     # -- guards --------------------------------------------------------------------------
 
-    def _host_allowed(self) -> bool:
+    def _request_host_name(self) -> Optional[str]:
         raw = str(self.headers.get("Host") or "").strip().lower()
         if not raw:
-            return False
+            return None
         host = raw
         if host.startswith("["):  # IPv6 literal - never allowed here
-            return False
+            return None
         if ":" in host:
             host, _, port = host.partition(":")
             if not port.isdigit():
-                return False
-        return host in ALLOWED_HOSTS
+                return None
+        return host
+
+    def _is_loopback_request(self) -> bool:
+        client_ip = str(self.client_address[0]) if self.client_address else ""
+        host = self._request_host_name()
+        return client_ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1") and host in ALLOWED_HOSTS
+
+    def _client_ip_allowed(self) -> bool:
+        if not getattr(self.server, "allow_lan", False):
+            return True
+        client_ip = str(self.client_address[0]) if self.client_address else ""
+        return _is_allowed_lan_peer_ip(client_ip)
+
+    def _host_allowed(self) -> bool:
+        host = self._request_host_name()
+        if not host:
+            return False
+        if host in ALLOWED_HOSTS:
+            return True
+        if getattr(self.server, "allow_lan", False) and _is_private_lan_ipv4(host):
+            return True
+        return False
 
     def _origin_allowed(self) -> bool:
         origin = self.headers.get("Origin")
@@ -950,10 +1234,16 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
         if parts.scheme != "http" or parts.path not in ("", "/") or parts.query:
             return False
         host = (parts.hostname or "").lower()
+        allow_lan = bool(getattr(self.server, "allow_lan", False))
         if host not in ALLOWED_HOSTS:
-            return False
-        expected_port = self.server.server_address[1]
-        if parts.port is not None and int(parts.port) != int(expected_port):
+            if not (allow_lan and _is_private_lan_ipv4(host)):
+                return False
+            req_host = self._request_host_name()
+            if req_host != host:
+                return False
+        expected_port = int(self.server.server_address[1])
+        origin_port = int(parts.port) if parts.port is not None else (443 if parts.scheme == "https" else 80)
+        if origin_port != expected_port:
             return False
         return True
 
@@ -963,13 +1253,64 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
             return True
         return str(value).strip().lower() in ALLOWED_FETCH_SITES
 
+    def _extract_lan_cookie_token(self) -> Optional[str]:
+        raw_cookie = str(self.headers.get("Cookie") or "").strip()
+        if not raw_cookie:
+            return None
+        for part in raw_cookie.split(";"):
+            name, sep, val = part.strip().partition("=")
+            if sep and name.strip() == LAN_SESSION_COOKIE and val.strip():
+                return val.strip()
+        return None
+
+    def _presented_lan_token(self) -> tuple[Optional[str], Optional[str]]:
+        values: list[str] = []
+        authorization = str(self.headers.get("Authorization") or "").strip()
+        if authorization:
+            scheme, _, value = authorization.partition(" ")
+            if scheme.strip().lower() != "bearer" or not value.strip():
+                return None, "LAN_TOKEN_INVALID"
+            values.append(value.strip())
+        lan_hdr = str(self.headers.get("X-LAN-Token") or "").strip()
+        if lan_hdr:
+            values.append(lan_hdr)
+        cookie_tok = self._extract_lan_cookie_token()
+        if cookie_tok:
+            values.append(cookie_tok)
+        if not values:
+            return None, "LAN_AUTH_REQUIRED"
+        if len(set(values)) > 1:
+            return None, "LAN_TOKEN_INVALID"
+        return values[0], None
+
+    def _guard_lan_auth(self) -> Optional[tuple[int, dict[str, Any]]]:
+        """Enforce paired bearer/cookie authentication on non-loopback requests when --allow-lan is set."""
+        if not getattr(self.server, "allow_lan", False):
+            return None
+        if self._is_loopback_request():
+            return None
+        mgr = getattr(self.server, "lan_pairing", None)
+        if mgr is None:
+            return 401, _failure("LAN_AUTH_REQUIRED")
+        token, reason = self._presented_lan_token()
+        if reason is not None:
+            return 401, _failure(reason)
+        if not mgr.verify_token(token):
+            return 401, _failure("LAN_TOKEN_INVALID")
+        return None
+
     def _guard_common(self) -> Optional[tuple[int, dict[str, Any]]]:
+        if not self._client_ip_allowed():
+            return 403, _failure("CLIENT_IP_NOT_ALLOWED")
         if not self._host_allowed():
             return 403, _failure("HOST_NOT_ALLOWED")
         if not self._origin_allowed():
             return 403, _failure("ORIGIN_NOT_ALLOWED")
         if not self._fetch_site_allowed():
             return 403, _failure("CROSS_SITE_REFUSED")
+        lan_refusal = self._guard_lan_auth()
+        if lan_refusal is not None:
+            return lan_refusal
         return None
 
     def _guard_mutation(self) -> Optional[tuple[int, dict[str, Any]]]:
@@ -1043,7 +1384,15 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
             scheme, _, value = authorization.partition(" ")
             if scheme.strip().lower() != "bearer" or not value.strip():
                 return None, "CAPABILITY_MALFORMED"
-            values.append(value.strip())
+            bearer_val = value.strip()
+            lan_mgr = getattr(self.server, "lan_pairing", None) if getattr(self.server, "allow_lan", False) else None
+            # A paired LAN bearer authenticates the LAN device only; never escalate it into subject capability
+            # and never fail partner_default reads when X-Phone-Capability is absent.
+            if lan_mgr is not None and lan_mgr.verify_token(bearer_val):
+                if not header:
+                    return None, "CAPABILITY_REQUIRED"
+            else:
+                values.append(bearer_val)
         if header:
             values.append(header)
         if not values:
@@ -1251,6 +1600,10 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
                 self._get_claim_slot(service, _CLAIM_SLOT_PATH.match(path).group(1))
                 return
             if path == f"{API_PREFIX}/notes":
+                guard = self._guard_common()
+                if guard is not None:
+                    self._send(*guard)
+                    return
                 self._send(200, service.notes())
                 return
             # Her diary index: write times and lengths only.  One entry's body is a separate
@@ -1262,9 +1615,17 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
                 self._get_diary_entry(service, _DIARY_PATH.match(path).group(1))
                 return
             if path == f"{API_PREFIX}/references":
+                guard = self._guard_common()
+                if guard is not None:
+                    self._send(*guard)
+                    return
                 self._send(200, service.references())
                 return
             if path == f"{API_PREFIX}/reading":
+                guard = self._guard_common()
+                if guard is not None:
+                    self._send(*guard)
+                    return
                 self._send(200, service.reading())
                 return
             # The workbench's real text: one page, read-only, never recorded and never written.
@@ -1272,12 +1633,24 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
                 self._get_reading_material(service)
                 return
             if reading_operation:
+                guard = self._guard_common()
+                if guard is not None:
+                    self._send(*guard)
+                    return
                 self._send_or_map(service.reading_operation(reading_operation.group(1)))
                 return
             if path == f"{API_PREFIX}/wallet":
+                guard = self._guard_common()
+                if guard is not None:
+                    self._send(*guard)
+                    return
                 self._send_or_map(service.wallet())
                 return
             if path == f"{API_PREFIX}/shop":
+                guard = self._guard_common()
+                if guard is not None:
+                    self._send(*guard)
+                    return
                 self._send_or_map(service.shop())
                 return
             # The physical shop's shelf and its opening state.  Same posture as the World
@@ -1286,6 +1659,10 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
                 self._get_store(service)
                 return
             if path == f"{API_PREFIX}/inventory":
+                guard = self._guard_common()
+                if guard is not None:
+                    self._send(*guard)
+                    return
                 self._send_or_map(service.inventory())
                 return
             # The World snapshot is read-only; it is still host/origin guarded because it
@@ -1550,8 +1927,14 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
             if path == ROUTE_V09_WORLD_COMMITMENTS:
                 self._get_v09_world_commitments(service)
                 return
+            if path == ROUTE_V09_DAILY_LIVING:
+                self._get_v09_daily_living(service)
+                return
             if path == ROUTE_OUTBOUND_PENDING:
                 self._get_outbound_pending(service)
+                return
+            if path == ROUTE_WORLD_STROLL:
+                self._get_world_stroll(service)
                 return
             # Her shares (B's LifeSharingService): two guarded pure reads and one pure-read
             # reconciliation.  ``/shares/sources`` is matched before the id pattern.
@@ -1609,10 +1992,18 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
                     service, _SHARED_PRACTICE_WORK_PATH.match(path).group(1))
                 return
             if world_operation:
+                guard = self._guard_common()
+                if guard is not None:
+                    self._send(*guard)
+                    return
                 key = world_operation.group(1)
                 self._send_or_map(service.world_operation(key))
                 return
             if operations:
+                guard = self._guard_common()
+                if guard is not None:
+                    self._send(*guard)
+                    return
                 key = operations.group(1)
                 self._send_or_map(service.operation(key))
                 return
@@ -1772,8 +2163,17 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
             if path == ROUTE_V09_WORLD_COMMITMENTS:
                 self._post_v09_world_commitments(service)
                 return
+            if path == ROUTE_V09_DAILY_LIVING:
+                self._post_v09_daily_living(service)
+                return
             if path == ROUTE_OUTBOUND_ACK:
                 self._post_outbound_ack(service)
+                return
+            if path == ROUTE_WORLD_STROLL:
+                self._post_world_stroll(service)
+                return
+            if path == ROUTE_LAN_PAIR:
+                self._post_lan_pair()
                 return
             if path == f"{API_PREFIX}/control/activity/stop":
                 self._post_activity_stop(service)
@@ -2212,6 +2612,30 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
         action = _clean_text(payload.get("action"), 40, "CARE_ACTION_REQUIRED").lower()
         if action not in SOMATIC_CARE_ACTIONS:
             raise PhoneRequestError("CARE_ACTION_UNSUPPORTED")
+        if action == "declare_sanctioned_messy_day":
+            allowed = frozenset({"action", "local_date", "note_cn"})
+            extra = sorted(set(payload) - allowed)
+            if extra:
+                raise PhoneRequestError("UNKNOWN_FIELD:%s" % ",".join(extra))
+            opt_refusal = self._optional_capability_refusal()
+            if opt_refusal is not None:
+                self._send(*opt_refusal)
+                return
+            has_cap = self._capability_refusal() is None
+            if not has_cap:
+                refusal = self._partner_gate_passed()
+                if refusal is not None:
+                    self._send(*refusal)
+                    return
+            result = service.body_care_action(
+                action=action,
+                slot="cushion",
+                actor_side="her" if has_cap else "partner",
+                payload=payload,
+            )
+            self._send_or_map(result)
+            return
+
         slot = _world_choice(payload.get("slot"), SOMATIC_CARE_SLOTS, "CARE_SLOT_INVALID")
         allowed = (frozenset({"action", "slot", "kind", "actor_side", "position"})
                    if action == "offer" else frozenset({"action", "slot"}))
@@ -3322,6 +3746,9 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
                 "revised_reason", "author_side",
             },
             "retire_habit": {"action", "habit_id", "retired_reason", "author_side"},
+            "archive_seasonal_volume": {
+                "action", "season_label", "title_cn", "item_refs", "author_side",
+            },
         }
         if action in ("capture_first_room", "link_plant_sketch", "remove_plant_sketch"):
             refusal = self._capability_refusal()
@@ -3370,6 +3797,35 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
             link_id = _outing_required_local_id(payload.get("link_id"), "SKETCH_LINK_ID_INVALID")
             self._send_or_map(service.longterm_first_room_habits_action(
                 action=action, link_id=link_id))
+            return
+
+        if action == "archive_seasonal_volume":
+            author_side = _clean_text(payload.get("author_side"), 20,
+                                      "SEASONAL_AUTHOR_REQUIRED").lower()
+            if author_side not in ("partner", "subject", "her"):
+                raise PhoneRequestError("SEASONAL_AUTHOR_INVALID")
+            if author_side in ("subject", "her"):
+                refusal = self._capability_refusal()
+                if refusal is not None:
+                    self._send(*refusal)
+                    return
+            season_label = _clean_text(payload.get("season_label"), 40, "SEASONAL_LABEL_INVALID")
+            title_cn = _clean_text(payload.get("title_cn"), 80, "SEASONAL_TITLE_INVALID")
+            raw_refs = payload.get("item_refs")
+            if not isinstance(raw_refs, list) or not (1 <= len(raw_refs) <= 48):
+                raise PhoneRequestError("SEASONAL_ITEM_REFS_INVALID")
+            clean_refs: list[str] = []
+            for r in raw_refs:
+                if not isinstance(r, str) or not r.strip() or r != r.strip() or len(r) > 128:
+                    raise PhoneRequestError("SEASONAL_ITEM_REFS_INVALID")
+                clean_refs.append(r)
+            self._send_or_map(service.longterm_first_room_habits_action(
+                action=action,
+                season_label=season_label,
+                title_cn=title_cn,
+                item_refs=clean_refs,
+                author_side=author_side,
+            ))
             return
 
         author_side = _clean_text(payload.get("author_side"), 20,
@@ -3760,6 +4216,9 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
                 "spontaneous_pivot_enabled",
                 "pivot_cooldown_min",
                 "spontaneous_pivot_cooldown_min",
+            },
+            "offer_peace_step_without_yielding": {
+                "action", "gesture", "refusal_id", "note_cn", "operation_key",
             },
         }
         extra = sorted(set(payload) - allowed_by_action[action])
@@ -4399,6 +4858,39 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
 
         self._serve_slice_get(service.v09_world_commitments)
 
+    def _get_v09_daily_living(self, service: phone_service.PhoneService) -> None:
+        """``GET /api/phone/v09/daily-living``: pure zero-write 24h living routine projection."""
+
+        def _read(*, subject_view: bool = False) -> tuple[int, dict[str, Any]]:
+            from . import v09_daily_living_view as view
+
+            return view.read_v09_daily_living_view(
+                service.root,
+                has_subject_capability=subject_view,
+                now_iso=service._outbound_now_iso(),
+            )
+
+        self._serve_slice_get(_read)
+
+    def _post_v09_daily_living(self, service: phone_service.PhoneService) -> None:
+        """``POST /api/phone/v09/daily-living``: partner treats/notes or subject-only rhythm writes."""
+
+        def _mutate(
+            *,
+            payload: Optional[Mapping[str, Any]] = None,
+            subject_view: bool = False,
+        ) -> tuple[int, dict[str, Any]]:
+            from . import v09_daily_living_view as view
+
+            return view.mutate_v09_daily_living_view(
+                service.root,
+                payload,
+                actor_side="subject" if subject_view else "partner",
+                now_iso=service._outbound_now_iso(),
+            )
+
+        self._serve_slice_post(_mutate, require_non_empty=True)
+
     def _post_v09_world_commitments(self, service: phone_service.PhoneService) -> None:
         """``POST /api/phone/v09/world-commitments``: dynamic catalog, NPC commitments & contact."""
 
@@ -4417,6 +4909,16 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
         self._serve_slice_post(
             service.outbound_ack_action, require_non_empty=True
         )
+
+    def _get_world_stroll(self, service: phone_service.PhoneService) -> None:
+        """``GET /api/phone/world/stroll``: pure zero-write companionship stroll projection."""
+
+        self._serve_slice_get(service.world_stroll)
+
+    def _post_world_stroll(self, service: phone_service.PhoneService) -> None:
+        """``POST /api/phone/world/stroll``: companionship stroll start, pause, loop & tick."""
+
+        self._serve_slice_post(service.world_stroll_action, require_non_empty=True)
 
     def _post_share_prepare(self, service: phone_service.PhoneService) -> None:
         """``POST /api/phone/shares``: one explicit draft.  Never a whole private material."""
@@ -4738,6 +5240,53 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
         service.record_operation(actor=self._actor(), action="shared-practice:" + action,
                                  operation_key=key, result=result)
         self._send_or_map(result)
+
+    def _post_lan_pair(self) -> None:
+        """``POST /api/phone/lan/pair``: exchange a 6-digit 5-minute one-time code for a paired LAN token."""
+        if not getattr(self.server, "allow_lan", False) or getattr(self.server, "lan_pairing", None) is None:
+            self._send(403, _failure("LAN_MODE_DISABLED"))
+            return
+        if not self._client_ip_allowed():
+            self._send(403, _failure("CLIENT_IP_NOT_ALLOWED"))
+            return
+        if not self._host_allowed():
+            self._send(403, _failure("HOST_NOT_ALLOWED"))
+            return
+        if not self._origin_allowed():
+            self._send(403, _failure("ORIGIN_NOT_ALLOWED"))
+            return
+        if not self._fetch_site_allowed():
+            self._send(403, _failure("CROSS_SITE_REFUSED"))
+            return
+        if urlsplit(self.path).query:
+            raise PhoneRequestError("UNKNOWN_QUERY")
+        payload = self._read_body(LAN_PAIR_FIELDS)
+        raw_label = payload.get("device_label")
+        device_label: Optional[str] = None
+        if raw_label is not None:
+            device_label = _clean_text(raw_label, 64, "LAN_DEVICE_LABEL_INVALID")
+        result, err_reason = self.server.lan_pairing.exchange_code(
+            payload.get("code"), device_label=device_label
+        )
+        if err_reason is not None or result is None:
+            self._send(403, _failure(err_reason or "LAN_PAIR_CODE_INVALID"))
+            return
+        cookie_header = (
+            f"{LAN_SESSION_COOKIE}={result['token']}; HttpOnly; SameSite=Strict; Path=/"
+        )
+        self._send(
+            200,
+            {
+                "ok": True,
+                "status": "ok",
+                "data": {
+                    **result,
+                    "csrf_token": str(self.server.csrf_token),
+                    "allow_lan": True,
+                },
+            },
+            extra_headers=[("Set-Cookie", cookie_header)],
+        )
 
     def _get_state(self, service: phone_service.PhoneService) -> None:
         guard = self._guard_common()
@@ -6941,15 +7490,26 @@ def create_server(service: phone_service.PhoneService, *, csrf_token: str, port:
                   supervisor: Optional[Any] = None,
                   reuse_address: bool = False,
                   capability: Optional[phone_capability.Capability] = None,
-                  operator_stop: Optional[Any] = None) -> PhoneHTTPServer:
-    """Bind one loopback server.  The host is not a caller choice."""
+                  operator_stop: Optional[Any] = None,
+                  allow_lan: bool = False,
+                  lan_bind_host: str = "0.0.0.0",
+                  lan_pairing: Optional[LanPairingManager] = None,
+                  lan_pair_ttl_seconds: int = LAN_PAIRING_TTL_SECONDS) -> PhoneHTTPServer:
+    """Bind one loopback server by default; opt-in ``allow_lan=True`` enables paired LAN bedside mode."""
 
     if not isinstance(port, int) or isinstance(port, bool) or not 0 <= port <= 65535:
         raise ValueError("port must be an integer in 0..65535")
-    return PhoneHTTPServer(("127.0.0.1", int(port)), service=service,
+    bind_host = "127.0.0.1"
+    if allow_lan:
+        cand = str(lan_bind_host or "0.0.0.0").strip()
+        if cand != "0.0.0.0" and not _is_private_lan_ipv4(cand):
+            raise ValueError("lan_bind_host must be 0.0.0.0 or a private/loopback IPv4 address")
+        bind_host = cand
+    return PhoneHTTPServer((bind_host, int(port)), service=service,
                            csrf_token=csrf_token, log_path=log_path, supervisor=supervisor,
                            reuse_address=bool(reuse_address), capability=capability,
-                           operator_stop=operator_stop)
+                           operator_stop=operator_stop, allow_lan=bool(allow_lan),
+                           lan_pairing=lan_pairing, lan_pair_ttl_seconds=lan_pair_ttl_seconds)
 
 
 __all__ = [
@@ -6961,6 +7521,11 @@ __all__ = [
     "FIXTURE_STATES",
     "HAND_SLOTS",
     "IDENTITY_FIELDS",
+    "LAN_PAIRING_MAX_ATTEMPTS",
+    "LAN_PAIRING_TTL_SECONDS",
+    "LAN_PAIR_FIELDS",
+    "LAN_SESSION_COOKIE",
+    "LanPairingManager",
     "MAX_BODY_BYTES",
     "MAX_WORLD_DESTINATION",
     "MAX_WORLD_OBJECT_ID",
@@ -6988,8 +7553,10 @@ __all__ = [
     "REST_MODES",
     "REST_STATES",
     "ROOM_WORLD_ACTION_FIELDS",
+    "ROUTE_LAN_PAIR",
     "ROUTE_V09_LIVING_AGENCY",
     "ROUTE_V09_WORLD_COMMITMENTS",
+    "ROUTE_WORLD_STROLL",
     "STATIC_FILES",
     "STORE_PURCHASE_FIELDS",
     "SHARE_ACTION_FIELDS",
@@ -7002,6 +7569,8 @@ __all__ = [
     "WORLD_FIELDS",
     "WORLD_FORBIDDEN_PARAM_KEYS",
     "WORLD_TARGET_FIELDS",
+    "build_lan_arg_parser",
     "create_server",
     "http_status_for",
+    "parse_server_cli_args",
 ]

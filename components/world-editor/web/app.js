@@ -36,7 +36,7 @@ function ensureMatterProfiles(p) {
   for (const o of p.objects) if (!o.matter_profile || typeof o.matter_profile !== 'object' || Array.isArray(o.matter_profile)) o.matter_profile = defaultMatterProfile(o.kind, o.portable, o.capacity, o.name);
   return p;
 }
-let draft, draftRevision=0, dirty=false, edits=0, mode='edit', selected={type:'room',id:null}, trial=null, trialList=[], actionBusy=false, saveBusy=false, ready=false;
+let draft, draftRevision=0, dirty=false, edits=0, mode='edit', selected={type:'room',id:null}, trial=null, trialList=[], actionBusy=false, saveBusy=false, ready=false, activeWorldDir='';
 let selection=new Set(),view={x:0,y:0,zoom:1},tool='select',snap=true,clipboard=null,placing=null,ghostPoint=null,connectFrom=null,ignoreClick=false,spaceHeld=false,rulePreview=null;
 let themes={},actionSpecs={},drawing={};
 let recoveryClient=crypto.randomUUID(),recoverySequence=0,recoveryPending=Promise.resolve();
@@ -217,14 +217,17 @@ async function runIsolatedTrialHour(){
   $('feedback-panel').open=true;
   const micro=result.microzone_summary||{},note=result.paper_note_state||{};
   const steps=Array.isArray(result.trial_steps_cn)?result.trial_steps_cn.filter(step=>step!=null&&String(step).trim()):[];
-  const spot=micro.observation_cn||'这次试住没有记录到额外的环境变化。';
+  const winObs=String(micro.window_side?.observation_cn||'').trim(),roomObs=String(micro.room_side?.observation_cn||'').trim();
+  const spot=(winObs&&roomObs?`窗边${winObs}；室内${roomObs}`:winObs||roomObs||micro.observation_cn)||'这次试住没有记录到额外的环境变化。';
   const legibility=trialLegibilityNames[note.note_legibility]||'没有记录到字迹变化';
   const moisture=trialMoistureNames[note.moisture];
   const noteSummary=moisture?`${legibility}，纸面${moisture}`:legibility;
   const seasonName=trialSeasonNames[season]||'秋';
   const seasonHint=String(result.seasonal_hint_cn||(result.microzone_summary||{}).seasonal_hint_cn||'').trim();
+  const threeLines=String(result.three_line_summary_cn||'').trim();
+  const threeLinesHtml=threeLines?`<pre class="trial-hour-summary">${esc(threeLines)}</pre>`:'';
   const meta=`天气：${trialWeatherNames[weather]||'晴天光线'} · 窗户：${trialWindowNames[windowState]||'关着窗'} · 从 ${String(hour).padStart(2,'0')}:00 开始`;
-  $('rule-results').innerHTML=`<div class="trial-hour-box"><h3>隔离试住一小时</h3><p class="trial-hour-meta">${esc(meta)}</p><p class="trial-hour-meta">季节：${esc(seasonName)}${seasonHint?` · ${esc(seasonHint)}`:''}</p>${steps.length?`<ol class="trial-hour-steps">${steps.map(step=>`<li>${esc(step)}</li>`).join('')}</ol>`:'<p class="field-hint">这次试住没有记录到可读的步骤。</p>'}<div class="trial-hour-grid"><div><small>窗边光线与气流</small><span>${esc(spot)}</span></div><div><small>卡片字迹</small><span>${esc(noteSummary)}</span></div></div><p class="trial-hour-safe">此次试住在完全隔离的临时目录完成，未触碰任何真实生活存档。</p></div>`;
+  $('rule-results').innerHTML=`<div class="trial-hour-box"><h3>隔离试住一小时</h3><p class="trial-hour-meta">${esc(meta)}</p><p class="trial-hour-meta">季节：${esc(seasonName)}${seasonHint?` · ${esc(seasonHint)}`:''}</p>${threeLinesHtml}${steps.length?`<ol class="trial-hour-steps">${steps.map(step=>`<li>${esc(step)}</li>`).join('')}</ol>`:'<p class="field-hint">这次试住没有记录到可读的步骤。</p>'}<div class="trial-hour-grid"><div><small>窗边光线与气流</small><span>${esc(spot)}</span></div><div><small>卡片字迹</small><span>${esc(noteSummary)}</span></div></div><p class="trial-hour-safe">此次试住在完全隔离的临时目录完成，未触碰任何真实生活存档。</p></div>`;
 }
 function verbLabel(v,o){return ['read','rest'].includes(v)?`${verbs[v]} ${o.behavior[v].minutes} 分钟`:verbs[v];}
 
@@ -510,7 +513,7 @@ function renderInspector() {
     $('ai-perception-btn').onclick=()=>run(async()=>{
       const out=$('ai-perception-out');
       const remembered=localStorage.getItem('nyairo-original-dir')||'';
-      const dir=prompt('查看 AI 感知需要 WorldGen 世界包目录（绝对路径）',remembered);
+      const dir=activeWorldDir||prompt('查看 AI 感知需要 WorldGen 世界包目录（绝对路径）',remembered);
       if(dir===null||!dir.trim())return;
       localStorage.setItem('nyairo-original-dir',dir.trim());
       const instance=prompt('隔离实例目录（可选，提供则读取真实运行状态）','');
@@ -706,7 +709,7 @@ bind('restore-draft',restoreDraft);bind('return-saved',returnSaved);
 bind('dismiss-recovery',()=>{pendingBackups=[];renderRecovery();});
 $('backup-select').onchange=renderRecovery;
 bind('export-btn',async()=>{const info=await api('/api/exports',{kind:'world',package:source()});downloadFile(info);toast('世界包与平面图封面已保存到本机数据目录：\n'+info.local_file+'\n同时已请求浏览器下载。包内只含内容与初始规则。');});
-bind('export-nyairo-btn',async()=>{const remembered=localStorage.getItem('nyairo-original-dir')||'';const dir=prompt('原始 WorldGen 世界包目录（绝对路径）。\n编辑器 v3 不包含 NPC、环境事件等完整世界信息；回写将以该原始包为基础做差量合并，原始包不会被覆盖。',remembered);if(!dir||!dir.trim())return;localStorage.setItem('nyairo-original-dir',dir.trim());const info=await api('/api/nyairo/export',{package:draft,original_dir:dir.trim()});const s=info.summary||{};const changes=[(info.added_locations||[]).length+' 新地点',(info.removed_locations||[]).length+' 删除地点',(info.added_connections||[]).length+' 新道路',(info.removed_connections||[]).length+' 删道路'].join('，');toast('NyAiro 世界包已回写：\n'+info.output+'\n地点 '+s.locations+' · 道路 '+s.edges+' · 家具 '+(s.objects!=null?s.objects:'-')+' · 结构校验 '+info.validation+' · 可交 rc9 加载：'+(info.rc9_loadable?'是':'否')+'\n本次修改：'+changes+'；室内场景 '+info.scene_locations.length+' 处、物件摆位 '+info.scene_placements.length+' 件。\n（室内几何与家具交互是编辑器本地能力，rc9 不消费。）');});
+bind('export-nyairo-btn',async()=>{const remembered=localStorage.getItem('nyairo-original-dir')||'';const dir=activeWorldDir||prompt('原始 WorldGen 世界包目录（绝对路径）。\n编辑器 v3 不包含 NPC、环境事件等完整世界信息；回写将以该原始包为基础做差量合并，原始包不会被覆盖。',remembered);if(!dir||!dir.trim())return;if(!activeWorldDir)localStorage.setItem('nyairo-original-dir',dir.trim());const info=await api('/api/nyairo/export',{package:draft,original_dir:dir.trim()});const s=info.summary||{};const changes=[(info.added_locations||[]).length+' 新地点',(info.removed_locations||[]).length+' 删除地点',(info.added_connections||[]).length+' 新道路',(info.removed_connections||[]).length+' 删道路'].join('，');toast('NyAiro 世界包已回写：\n'+info.output+'\n地点 '+s.locations+' · 道路 '+s.edges+' · 家具 '+(s.objects!=null?s.objects:'-')+' · 结构校验 '+info.validation+' · 可交 rc9 加载：'+(info.rc9_loadable?'是':'否')+'\n本次修改：'+changes+'；室内场景 '+info.scene_locations.length+' 处、物件摆位 '+info.scene_placements.length+' 件（已自动归入室内微区）。');});
 bind('import-btn',()=>{importKind='world';$('file-input').value='';$('file-input').click();});
 bind('import-save-btn',()=>{importKind='save';$('file-input').value='';$('file-input').click();});
 $('file-input').onchange=e=>{if(e.target.files[0])run(()=>importFile(e.target.files[0]));};
@@ -863,7 +866,7 @@ if($('editor-theme-btn'))$('editor-theme-btn').addEventListener('click',()=>{
 
 for(const el of document.querySelectorAll('button'))el.disabled=true;
 run(async()=>{
-  const result=await api('/api/bootstrap');themes=result.themes;actionSpecs=result.actions;drawing=result.assets;draft=ensureMatterProfiles(ensureAffordanceTraits(result.draft.package));draftRevision=result.draft.revision;trialList=result.trials;selected.id=draft.initial.room_id;selection=new Set([ref('room',selected.id)]);
+  const result=await api('/api/bootstrap');activeWorldDir=String(result.active_world_dir||'').trim();if(activeWorldDir&&$('export-nyairo-btn'))$('export-nyairo-btn').textContent='保存到小镇副本并试住';themes=result.themes;actionSpecs=result.actions;drawing=result.assets;draft=ensureMatterProfiles(ensureAffordanceTraits(result.draft.package));draftRevision=result.draft.revision;trialList=result.trials;selected.id=draft.initial.room_id;selection=new Set([ref('room',selected.id)]);
   savedPackage=clone(draft);savedFingerprint=fingerprint(draft);recoveryBase={revision:draftRevision,fingerprint:savedFingerprint};history=new DraftHistory(draft);
   try {
     // A new document gets its own key: a refresh/duplicated tab must never

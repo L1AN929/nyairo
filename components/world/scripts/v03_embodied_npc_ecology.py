@@ -535,7 +535,10 @@ TRUST_DOMAINS = (
     "craft_exchange",
 )
 BOOKSTORE_FEEDBACK_KINDS = ("resonated", "different_angle", "left_reply_slip")
-NPC_COMMITMENT_OUTCOMES = ("fulfilled", "missed_honestly", "cancelled")
+NPC_COMMITMENT_OUTCOMES = ("fulfilled", "missed_honestly", "cancelled", "declined_draining")
+#: Ch.26: a tired / drained subject may decline politely -- never an affection penalty.
+DECLINED_DRAINING_DEFAULT_NOTE_CN = "今天有些累，先礼貌地婉拒了，改天精神好些再约。"
+NPC_EPISTEMIC_OMNISCIENCE_CODE = "NPC_EPISTEMIC_OMNISCIENCE_FORBIDDEN"
 
 MAX_NPC_FACTS = 64
 MAX_STYLE_ITEMS = 32
@@ -1573,6 +1576,114 @@ def derive_dish_thermal_and_freshness(dish: Mapping[str, Any], now_dt: datetime)
         "reason_code": None,
         "elapsed_since_heat_seconds": round(since_heat_sec, 3),
         "age_seconds": round(age_sec, 3),
+    }
+
+
+def check_elapsed_kitchen_and_npc_due_zero_write(
+    day_root: Path | str,
+    *,
+    now_iso: Any = None,
+) -> dict[str, Any]:
+    """Zero-write heartbeat probe: which dishes spoiled / NPC windows closed by ``now``.
+
+    Returns ``state_present=False`` and ``due=False`` when the embodied-social state file
+    is absent on disk, so a bare root costs no disk write and no directory creation.
+    """
+    root = Path(day_root)
+    path = state_file_path(root)
+    out: dict[str, Any] = {
+        "state_present": False,
+        "due": False,
+        "spoiled_dish_ids": [],
+        "due_commitment_ids": [],
+        "llm_calls": 0,
+    }
+    if path.is_symlink() or not path.is_file():
+        return out
+    out["state_present"] = True
+    try:
+        state = load_state_readonly(root)
+        now_dt = parse_iso_instant(now_iso, default_now=True)
+    except Exception as exc:
+        out["error"] = type(exc).__name__
+        return out
+    spoiled: list[str] = []
+    for dish in state["kitchen"].get("cooked_dishes") or []:
+        if not isinstance(dish, Mapping):
+            continue
+        if dish.get("status") == "discarded" or dish.get("spoiled_at"):
+            continue
+        try:
+            derived = derive_dish_thermal_and_freshness(dish, now_dt)
+        except Exception:
+            continue
+        if derived.get("spoiled"):
+            spoiled.append(str(dish.get("dish_id") or ""))
+    due_commitments: list[str] = []
+    for commitment in state["npc_ecology"].get("commitments") or []:
+        if not isinstance(commitment, Mapping):
+            continue
+        if str(commitment.get("status") or "") != "scheduled":
+            continue
+        try:
+            end_dt = parse_iso_instant(commitment.get("window_end_iso"))
+        except Exception:
+            continue
+        if end_dt <= now_dt:
+            due_commitments.append(str(commitment.get("commitment_id") or ""))
+    out["spoiled_dish_ids"] = [d for d in spoiled if d]
+    out["due_commitment_ids"] = [c for c in due_commitments if c]
+    out["due"] = bool(out["spoiled_dish_ids"] or out["due_commitment_ids"])
+    return out
+
+
+def advance_elapsed_kitchen_and_npc(state: dict[str, Any], *, now_iso: Any) -> dict[str, Any]:
+    """Advance due dish-spoilage and NPC commitment-window transitions exactly once.
+
+    Only authoritative integer quantities are stored (``portions_remaining`` is never
+    touched here); the spoilage marker is a timestamp, and a closed commitment window is
+    recorded as the existing honest outcome ``missed_honestly``.  No affinity/trust score
+    or relationship stance is written (ADR-039 / ERR-06).
+    """
+    now_dt = parse_iso_instant(now_iso, default_now=True)
+    now_stamp = format_iso(now_dt)
+    spoiled_ids: list[str] = []
+    missed_ids: list[str] = []
+    for dish in state["kitchen"].get("cooked_dishes") or []:
+        if not isinstance(dish, dict):
+            continue
+        if dish.get("status") == "discarded" or dish.get("spoiled_at"):
+            continue
+        try:
+            derived = derive_dish_thermal_and_freshness(dish, now_dt)
+        except Exception:
+            continue
+        if derived.get("spoiled"):
+            dish["spoiled_at"] = now_stamp
+            spoiled_ids.append(str(dish.get("dish_id") or ""))
+    for commitment in state["npc_ecology"].get("commitments") or []:
+        if not isinstance(commitment, dict):
+            continue
+        if str(commitment.get("status") or "") != "scheduled":
+            continue
+        try:
+            end_dt = parse_iso_instant(commitment.get("window_end_iso"))
+        except Exception:
+            continue
+        if end_dt > now_dt:
+            continue
+        commitment["status"] = "missed_honestly"
+        commitment["resolved_at"] = now_stamp
+        if commitment.get("outcome_note") is None:
+            commitment["outcome_note"] = "约定窗口已过，如实记为错过"
+        commitment["affection_penalty"] = 0
+        missed_ids.append(str(commitment.get("commitment_id") or ""))
+    return {
+        "mutated": bool(spoiled_ids or missed_ids),
+        "spoiled_dish_ids": [d for d in spoiled_ids if d],
+        "missed_commitment_ids": [c for c in missed_ids if c],
+        "relationship_score_mutated": False,
+        "llm_calls": 0,
     }
 
 
@@ -3197,6 +3308,7 @@ def apply_resolve_npc_commitment(
     commitment_id: Any,
     outcome: Any,
     note: Any = None,
+    fatigue: Any = None,
     now_iso: str,
 ) -> dict[str, Any]:
     clean_cid = _require_id_token(commitment_id, field_name="commitment_id", reason_code="COMMITMENT_NOT_FOUND")
@@ -3215,6 +3327,14 @@ def apply_resolve_npc_commitment(
     target["status"] = outcome
     target["outcome_note"] = clean_note
     target["resolved_at"] = now_iso
+    if outcome == "declined_draining":
+        fatigue_val: Optional[float] = None
+        if isinstance(fatigue, (int, float)) and not isinstance(fatigue, bool):
+            fatigue_val = max(0.0, min(1.0, float(fatigue) / 100.0 if float(fatigue) > 1.0 else float(fatigue)))
+        target["outcome_note"] = clean_note or DECLINED_DRAINING_DEFAULT_NOTE_CN
+        target["declined_politely"] = True
+        target["affection_penalty"] = 0
+        target["drained_fatigue"] = fatigue_val
     return {"commitment": copy.deepcopy(target)}
 
 
@@ -3379,6 +3499,8 @@ def apply_record_npc_knowledge(
     subject_private_impression: Any = None,
     impression_shared: Any = False,
     require_open: Any = True,
+    event_venue_id: Any = None,
+    observed_at: Any = None,
     now_iso: str,
 ) -> dict[str, Any]:
     normalized_sources: list[str] = []
@@ -3459,6 +3581,33 @@ def apply_record_npc_knowledge(
             )
         resolved_basis = epistemic_basis
 
+    # Ch.26 non-omniscience: an NPC cannot have "seen" what it only heard, nor what
+    # happened at another venue / while its own venue was closed.
+    epistemic_downgraded = False
+    if resolved_basis == "firsthand_seen" and (clean_hearsay or normalized_sources):
+        resolved_basis = "multi_source_rumor" if len(normalized_sources) >= 2 else "secondhand_heard"
+        epistemic_downgraded = True
+    clean_event_venue: Optional[str] = (
+        _require_id_token(event_venue_id, field_name="event_venue_id", reason_code="INVALID_FIELDS")
+        if event_venue_id is not None
+        else None
+    )
+    observed_dt = parse_iso_instant(observed_at) if observed_at is not None else None
+    if resolved_basis == "firsthand_seen":
+        own_venue = str(npc_bp.get("location_id") or "")
+        if clean_event_venue is not None and clean_event_venue != own_venue:
+            raise EmbodiedEcologyError(
+                NPC_EPISTEMIC_OMNISCIENCE_CODE,
+                f"{npc_bp['display_name']} works at {own_venue!r} and cannot have firsthand seen an event at {clean_event_venue!r}",
+                http_status=409,
+            )
+        if observed_dt is not None and not _npc_window_open(npc_bp, observed_dt):
+            raise EmbodiedEcologyError(
+                NPC_EPISTEMIC_OMNISCIENCE_CODE,
+                f"{npc_bp['shop_name']} was closed at {format_iso(observed_dt)}; firsthand sighting is impossible",
+                http_status=409,
+            )
+
     quote_record = sanitize_npc_quote(npc_quote) if npc_quote is not None else None
     clean_impression = _optional_text(
         subject_private_impression, field_name="subject_private_impression", max_len=200
@@ -3487,6 +3636,13 @@ def apply_record_npc_knowledge(
         "revoked": False,
         "revoked_at": None,
     }
+    if epistemic_downgraded:
+        fact_entry["epistemic_downgraded"] = True
+        fact_entry["hearsay_tagged"] = True
+    if clean_event_venue is not None:
+        fact_entry["event_venue_id"] = clean_event_venue
+    if observed_dt is not None:
+        fact_entry["observed_at"] = format_iso(observed_dt)
     facts = state["npc_ecology"]["facts"]
     facts.append(fact_entry)
     if len(facts) > MAX_NPC_FACTS:
@@ -3871,7 +4027,11 @@ def _project_kitchen_zones(
             if has_subject_capability or partner_auth:
                 z["status"] = "AVAILABLE"
                 z["reason_code"] = None
+                z["visible_to_partner"] = True
+                z["private_refused"] = False
+                z["summary_cn"] = "可查看"
             else:
+                # ERR-09: an explicit private boundary, never a silent empty result.
                 z = {
                     "zone_id": "chiyo_snack_drawer",
                     "label": "私人零食抽屉",
@@ -3879,6 +4039,9 @@ def _project_kitchen_zones(
                     "partner_authorized": False,
                     "status": "PRIVATE",
                     "reason_code": "PRIVATE_REFUSED",
+                    "visible_to_partner": False,
+                    "private_refused": True,
+                    "summary_cn": "私有、不可查看",
                 }
         out[zid] = z
     return out
@@ -3971,6 +4134,20 @@ def project_embodied_social_state(
     for dish in loaded["kitchen"]["cooked_dishes"]:
         d_copy = copy.deepcopy(dish)
         d_copy.update(derive_dish_thermal_and_freshness(dish, now_dt))
+        # ERR-05: consumable quantities stay authoritative integers; the consumed ratio
+        # is a read-only projection (never stored back into the dish).
+        try:
+            created_n = int(d_copy.get("portions_created") or 0)
+            remaining_n = int(d_copy.get("portions_remaining") or 0)
+        except (TypeError, ValueError):
+            created_n, remaining_n = 0, 0
+        consumed_n = max(0, created_n - remaining_n)
+        d_copy["consumed_portions"] = consumed_n
+        d_copy["consumed_ratio"] = (
+            round(float(consumed_n) / float(created_n), 4) if created_n > 0 else 0.0
+        )
+        d_copy["consumed_ratio_derived_read_only"] = True
+        d_copy["portion_quantities_integer"] = True
         projected_dishes.append(d_copy)
 
     projected_zones = _project_kitchen_zones(
@@ -4225,6 +4402,8 @@ __all__ = [
     "KitchenAppliance",
     "NPCCommitmentProposal",
     "NPC_COMMITMENT_OUTCOMES",
+    "DECLINED_DRAINING_DEFAULT_NOTE_CN",
+    "NPC_EPISTEMIC_OMNISCIENCE_CODE",
     "NPC_SOURCE_TYPES",
     "PARTNER_PRESENCE_MODES",
     "REACHABLE_PRESENCE_MODES",
@@ -4269,6 +4448,8 @@ __all__ = [
     "apply_submit_bookstore_card_feedback",
     "apply_tidy_bed",
     "apply_wash_dishes",
+    "advance_elapsed_kitchen_and_npc",
+    "check_elapsed_kitchen_and_npc_due_zero_write",
     "default_state",
     "derive_contact_avatar_and_bed_readonly",
     "derive_dish_thermal_and_freshness",

@@ -49,6 +49,8 @@ PARTNER_ALLOWED_ACTIONS: frozenset[str] = frozenset({
     "play_temporary_game",
     "respond_prepared_surprise",
     "note_admin_world_change",
+    "draw_tiebreaker_lot",
+    "tear_tiebreaker_lot",
 })
 
 SUBJECT_ALLOWED_ACTIONS: frozenset[str] = frozenset({
@@ -65,6 +67,8 @@ SUBJECT_ALLOWED_ACTIONS: frozenset[str] = frozenset({
     "curate_personal_project",
     "propose_grounded_alternative",
     "note_admin_world_change",
+    "draw_tiebreaker_lot",
+    "tear_tiebreaker_lot",
 })
 
 ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
@@ -189,11 +193,24 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "change_summary_cn",
         "subject_opinion_cn",
     }),
+    "draw_tiebreaker_lot": COMMON_COMMAND_FIELDS | frozenset({
+        "option_a",
+        "option_b",
+        "method",
+        "author_side",
+    }),
+    "tear_tiebreaker_lot": COMMON_COMMAND_FIELDS | frozenset({
+        "lot_id",
+        "preferred_option",
+        "author_side",
+    }),
 }
 
 _OPTIONAL_BLANKABLE_FIELDS: frozenset[str] = frozenset({
     "operation_key",
     "intent_fingerprint",
+    "preferred_option",
+    "author_side",
     "question",
     "original_snippet",
     "candidate_snippet",
@@ -331,6 +348,7 @@ def _compose_envelope(
         "personal_projects",
         "grounded_alternatives",
         "admin_world_edits",
+        "tiebreaker_lots",
         "private_two_phrasings",
         "private_two_phrasings_withheld",
         "llm_calls",
@@ -378,6 +396,7 @@ def _apply_forget_barrier(
         "personal_projects",
         "grounded_alternatives",
         "admin_world_edits",
+        "tiebreaker_lots",
         "private_two_phrasings",
     ):
         if isinstance(out.get(list_key), list):

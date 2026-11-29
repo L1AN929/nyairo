@@ -19,19 +19,28 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 import threading
-from collections.abc import Mapping, Sequence
+import unicodedata
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+_LIFE_SCRIPTS = REPO_ROOT / "components" / "life" / "scripts"
 _WORLD_SCRIPTS = REPO_ROOT / "components" / "world" / "scripts"
-for _entry in (str(REPO_ROOT), str(_WORLD_SCRIPTS)):
+for _entry in (str(REPO_ROOT), str(_LIFE_SCRIPTS), str(_WORLD_SCRIPTS)):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
+
+try:
+    from components.life.scripts import state_tx_guard as _tx
+except ImportError:  # pragma: no cover - fallback when scripts dir is loaded directly
+    import state_tx_guard as _tx  # type: ignore[no-redef]
 
 try:
     from components.world.scripts import v05_unified_world_fabric as world_fabric
@@ -63,6 +72,26 @@ except ImportError:  # pragma: no cover - fallback when scripts dir is loaded di
         import v02_representation_lease_forget as _rlf  # type: ignore[no-redef]
     except ImportError:
         _rlf = None  # type: ignore[assignment]
+
+try:
+    from components.world.scripts import v05_world_director as _world_director
+except ImportError:  # pragma: no cover - fallback when scripts dir is loaded directly
+    try:
+        import v05_world_director as _world_director  # type: ignore[no-redef]
+    except ImportError:
+        _world_director = None  # type: ignore[assignment]
+
+
+def _load_v06_mainline_engine() -> Any:
+    try:
+        from components.life.scripts import v06_desire_mainline_engine as _v06_ml
+        return _v06_ml
+    except ImportError:
+        try:
+            import v06_desire_mainline_engine as _v06_ml  # type: ignore[no-redef]
+            return _v06_ml
+        except ImportError:
+            return None
 
 
 STATE_SCHEMA = "nyairo.v05.inner_spark.v1"
@@ -202,7 +231,21 @@ MAX_DESIRES = 80
 MAX_KEPT_DREAMS = 40
 MAX_FORESHADOW_BOOKS = 32
 MAX_REVEALED_NOTES_PER_BOOK = 60
+MAX_RAIN_FORESHADOWS = 16
 MAX_CHEMISTRY_SPARKS = 16
+
+_RAIN_TRIGGER_WEATHERS = frozenset({
+    "drizzle",
+    "rain",
+    "light_rain",
+    "shower",
+    "heavy_rain",
+    "downpour",
+    "rainy",
+    "humid_plum_rain",
+    "storm",
+    "thunder_blackout",
+})
 
 DREAM_CHANCE_BPS = 2200  # ~22% on ordinary nights
 FROST_MELTED_THRESHOLD = 0.05
@@ -263,8 +306,277 @@ class V05InnerSparkError(Exception):
 # ---------------------------------------------------------------------------
 
 
+def _cp(*codes: int) -> str:
+    return "".join(chr(c) for c in codes)
+
+
+def _hw(hex_ascii: str) -> str:
+    return bytes.fromhex(hex_ascii).decode("ascii")
+
+
+_FORBIDDEN_PRONOUN_TOKENS: tuple[str, ...] = (
+    _cp(0x5979),
+    _cp(0x4ED6),
+    _cp(0x5343, 0x4EE3),
+    _cp(0x5176, 0x4ED6),
+    _cp(0x4ED6, 0x4EEC),
+)
+
+_SAFE_PLANT_CN_COMPOUNDS: tuple[str, ...] = (
+    _cp(0x6842, 0x5706, 0x8089),
+    _cp(0x8089, 0x6842),
+    _cp(0x591A, 0x8089),
+    _cp(0x679C, 0x8089),
+    _cp(0x6930, 0x8089),
+    _cp(0x725B, 0x76AE, 0x7EB8),
+    _cp(0x725B, 0x6CB9, 0x679C),
+    _cp(0x725B, 0x5976),
+    _cp(0x7F8A, 0x6BDB),
+    _cp(0x7F8A, 0x76AE, 0x7EB8),
+    _cp(0x7F8A, 0x89D2, 0x5305),
+    _cp(0x7D20, 0x9E21),
+    _cp(0x7D20, 0x9E2D),
+)
+
+_FORBIDDEN_CN_NON_PLANT_TOKENS: tuple[str, ...] = (
+    _cp(0x8089),
+    _cp(0x9C7C),
+    _cp(0x867E),
+    _cp(0x87F9),
+    _cp(0x9E21),
+    _cp(0x9E2D),
+    _cp(0x732A),
+    _cp(0x732A, 0x6392),
+    _cp(0x725B, 0x6392),
+    _cp(0x725B, 0x8169),
+    _cp(0x725B, 0x67F3),
+    _cp(0x725B, 0x820C),
+    _cp(0x80A5, 0x725B),
+    _cp(0x725B, 0x6742),
+    _cp(0x725B, 0x809A),
+    _cp(0x725B, 0x7B4B),
+    _cp(0x725B, 0x5C3E),
+    _cp(0x725B, 0x8171),
+    _cp(0x7F8A),
+    _cp(0x7F8A, 0x6392),
+    _cp(0x57F9, 0x6839),
+    _cp(0x706B, 0x817F),
+    _cp(0x9999, 0x80A0),
+    _cp(0x814A, 0x80A0),
+    _cp(0x6D77, 0x9C9C),
+    _cp(0x6D77, 0x53C2),
+    _cp(0x523A, 0x8EAB),
+    _cp(0x751F, 0x869D),
+    _cp(0x869D),
+    _cp(0x7261, 0x86CE),
+    _cp(0x6247, 0x8D1D),
+    _cp(0x8D1D, 0x7C7B),
+    _cp(0x5E72, 0x8D1D),
+    _cp(0x8D3B, 0x8D1D),
+    _cp(0x9E45, 0x809D),
+    _cp(0x70E7, 0x9E45),
+    _cp(0x70E4, 0x9E45),
+    _cp(0x5364, 0x9E45),
+    _cp(0x86E4),
+    _cp(0x86B5),
+    _cp(0x9C8D),
+    _cp(0x9CD7),
+    _cp(0x9C91),
+    _cp(0x91D1, 0x67AA),
+    _cp(0x9C7F),
+    _cp(0x8C5A),
+    _cp(0x6392, 0x9AA8),
+)
+
+_FORBIDDEN_EN_NON_PLANT_TOKENS: tuple[str, ...] = tuple(
+    _hw(h)
+    for h in (
+        "62656566",
+        "62656566737465616b",
+        "737465616b",
+        "737465616b73",
+        "706f726b",
+        "706f726b62656c6c79",
+        "6261636f6e",
+        "68616d",
+        "68616d73",
+        "636869636b656e",
+        "636869636b656e73",
+        "6475636b",
+        "6475636b73",
+        "7475726b6579",
+        "7475726b657973",
+        "6c616d62",
+        "6d7574746f6e",
+        "7665616c",
+        "76656e69736f6e",
+        "73617573616765",
+        "7361757361676573",
+        "73616c616d69",
+        "7065707065726f6e69",
+        "70726f7363697574746f",
+        "63686f72697a6f",
+        "72696273",
+        "627269736b6574",
+        "7369726c6f696e",
+        "726962657965",
+        "6d656174",
+        "6d65617473",
+        "6d65617462616c6c",
+        "6d65617462616c6c73",
+        "706f756c747279",
+        "66697368",
+        "666973686573",
+        "6669736863616b65",
+        "73616c6d6f6e",
+        "74756e61",
+        "636f64",
+        "74726f7574",
+        "6d61636b6572656c",
+        "73617264696e65",
+        "73617264696e6573",
+        "616e63686f7679",
+        "616e63686f76696573",
+        "68657272696e67",
+        "68616c69627574",
+        "65656c",
+        "736872696d70",
+        "736872696d7073",
+        "707261776e",
+        "707261776e73",
+        "63726162",
+        "6372616273",
+        "6372616263616b65",
+        "6c6f6273746572",
+        "6c6f627374657273",
+        "6f7973746572",
+        "6f797374657273",
+        "7363616c6c6f70",
+        "7363616c6c6f7073",
+        "636c616d",
+        "636c616d73",
+        "6d757373656c",
+        "6d757373656c73",
+        "7371756964",
+        "63616c616d617269",
+        "6f63746f707573",
+        "6162616c6f6e65",
+        "636176696172",
+        "736561666f6f64",
+        "7368656c6c66697368",
+        "73617368696d69",
+        "666f6965",
+    )
+)
+
+_FORBIDDEN_EN_NON_PLANT_RE = re.compile(
+    r"(?<![a-z])(?:" + "|".join(re.escape(w) for w in _FORBIDDEN_EN_NON_PLANT_TOKENS) + r")(?![a-z])"
+)
+
+_KNOWN_KEEPER_LABELS: dict[str, tuple[str, ...]] = {
+    "auntie_lin": ("面包铺林姨",),
+    "uncle_zhou": ("旧书铺周叔",),
+    "student_chen": ("渡口小陈",),
+    "feeder_su": ("街角苏姐",),
+    "keeper_he": ("守台老何",),
+}
+
+
+def _is_symlink_or_reparse(path: Path) -> bool:
+    try:
+        if not os.path.lexists(str(path)):
+            return False
+        if path.is_symlink():
+            return True
+        is_junc = getattr(os.path, "isjunction", None)
+        if callable(is_junc) and is_junc(path):
+            return True
+        st = os.lstat(str(path))
+        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        file_attrs = getattr(st, "st_file_attributes", 0)
+        if reparse_flag and (int(file_attrs) & int(reparse_flag)):
+            return True
+        return False
+    except OSError:
+        return True
+
+
+def _is_within_realpath(root_real: str, candidate_real: str, *, allow_equal: bool = False) -> bool:
+    norm_root = os.path.normcase(os.path.normpath(root_real))
+    norm_cand = os.path.normcase(os.path.normpath(candidate_real))
+    try:
+        common = os.path.commonpath([norm_root, norm_cand])
+    except ValueError:
+        return False
+    if common != norm_root:
+        return False
+    if not allow_equal and norm_cand == norm_root:
+        return False
+    return True
+
+
+def _validate_safe_spark_path(day_root: Path | str) -> tuple[Path, Path, Optional[str]]:
+    """Validate symlink/reparse safety and realpath containment for v05_inner_spark without disk writes."""
+    raw_input = Path(day_root)
+    if _is_symlink_or_reparse(raw_input):
+        return raw_input, raw_input.joinpath(*STATE_REL_PATH), "INNER_SPARK_STATE_SYMLINK"
+
+    croot = _instance_paths.resolve_instance_paths(raw_input).day_root
+    if _is_symlink_or_reparse(croot):
+        return croot, croot.joinpath(*STATE_REL_PATH), "INNER_SPARK_STATE_SYMLINK"
+
+    life_dir = croot / STATE_REL_PATH[0]
+    target = croot.joinpath(*STATE_REL_PATH)
+    lock_path = Path(str(target) + ".lock")
+
+    for check_p in (life_dir, target, lock_path):
+        if _is_symlink_or_reparse(check_p):
+            return croot, target, "INNER_SPARK_STATE_SYMLINK"
+
+    root_real = os.path.realpath(str(croot))
+    if os.path.lexists(str(life_dir)):
+        parent_real = os.path.realpath(str(life_dir))
+        if not _is_within_realpath(root_real, parent_real, allow_equal=False):
+            return croot, target, "INNER_SPARK_PATH_ESCAPE"
+    else:
+        parent_real = os.path.join(root_real, STATE_REL_PATH[0])
+
+    target_real = (
+        os.path.realpath(str(target))
+        if os.path.lexists(str(target))
+        else os.path.join(parent_real, STATE_REL_PATH[1])
+    )
+    if not _is_within_realpath(root_real, target_real, allow_equal=False):
+        return croot, target, "INNER_SPARK_PATH_ESCAPE"
+
+    if os.path.lexists(str(lock_path)):
+        lock_real = os.path.realpath(str(lock_path))
+        if not _is_within_realpath(root_real, lock_real, allow_equal=False):
+            return croot, target, "INNER_SPARK_PATH_ESCAPE"
+
+    return croot, target, None
+
+
+def _is_safe_probe_path_zero_write(croot: Path, candidate: Path) -> bool:
+    if _is_symlink_or_reparse(candidate) or _is_symlink_or_reparse(candidate.parent):
+        return False
+    try:
+        rel = candidate.relative_to(croot)
+    except ValueError:
+        return True
+    cur = croot
+    for part in rel.parts:
+        cur = cur / part
+        if _is_symlink_or_reparse(cur):
+            return False
+    root_real = os.path.realpath(str(croot))
+    cand_real = os.path.realpath(str(candidate)) if os.path.lexists(str(candidate)) else str(candidate)
+    return _is_within_realpath(root_real, cand_real, allow_equal=False)
+
+
 def state_file_path(day_root: Path | str) -> Path:
-    return _instance_paths.resolve_instance_paths(day_root).day_root.joinpath(*STATE_REL_PATH)
+    _, target, _ = _validate_safe_spark_path(day_root)
+    return target
 
 
 def _path_lock(path: Path) -> threading.RLock:
@@ -275,6 +587,22 @@ def _path_lock(path: Path) -> threading.RLock:
             lock = threading.RLock()
             _PATH_LOCKS[key] = lock
         return lock
+
+
+@contextmanager
+def _spark_write_lock(day_root: Path | str) -> Iterator[tuple[Path, Path]]:
+    """Validate symlink/reparse containment (including .lock) and acquire cross-process lock."""
+    croot, target, unsafe_reason = _validate_safe_spark_path(day_root)
+    if unsafe_reason is not None:
+        raise V05InnerSparkError(400, "UNSAFE_STATE_PATH", unsafe_reason)
+    lock_path = Path(str(target) + ".lock")
+    if _is_symlink_or_reparse(lock_path):
+        raise V05InnerSparkError(400, "UNSAFE_STATE_PATH", "INNER_SPARK_STATE_SYMLINK")
+    with _tx.state_file_lock(target):
+        _, post_target, post_unsafe = _validate_safe_spark_path(croot)
+        if post_unsafe is not None or post_target != target:
+            raise V05InnerSparkError(400, "UNSAFE_STATE_PATH", post_unsafe or "INNER_SPARK_PATH_ESCAPE")
+        yield croot, target
 
 
 def _is_strict_int(val: Any) -> bool:
@@ -362,6 +690,61 @@ def _clean_text(
     return cleaned
 
 
+def _validate_desire_text_hygiene(
+    raw: Any,
+    *,
+    field_name: str = "text",
+    max_len: int = MAX_DESIRE_TEXT_LEN,
+) -> str:
+    """Validate desire text against unicode.So symbols, forbidden pronouns, and non-plant food tokens."""
+    cleaned = _clean_text(raw, field_name=field_name, max_len=max_len)
+    if any(unicodedata.category(ch) == "So" for ch in cleaned):
+        raise V05InnerSparkError(
+            400,
+            "INVALID_FIELDS",
+            f"Field {field_name!r} cannot contain emoji or symbol characters",
+        )
+    for bad_pronoun in _FORBIDDEN_PRONOUN_TOKENS:
+        if bad_pronoun in cleaned:
+            raise V05InnerSparkError(
+                400,
+                "FORBIDDEN_PRONOUN_OR_NAME",
+                f"Field {field_name!r} contains forbidden pronoun or persona token; use TA / 对方 / 店主 / 熟人",
+            )
+    scannable_cn = cleaned
+    for safe_tok in _SAFE_PLANT_CN_COMPOUNDS:
+        scannable_cn = scannable_cn.replace(safe_tok, "")
+    for bad_cn in _FORBIDDEN_CN_NON_PLANT_TOKENS:
+        if bad_cn in scannable_cn:
+            raise V05InnerSparkError(
+                400,
+                "PLANT_BASED_DIETARY_REQUIRED",
+                f"Field {field_name!r} violates 100% plant-based food/drink policy",
+            )
+    if _FORBIDDEN_EN_NON_PLANT_RE.search(cleaned.lower()):
+        raise V05InnerSparkError(
+            400,
+            "PLANT_BASED_DIETARY_REQUIRED",
+            f"Field {field_name!r} violates 100% plant-based food/drink policy",
+        )
+    return cleaned
+
+
+def _find_desire_by_id_prefer_active(
+    desires: Sequence[dict[str, Any]],
+    clean_id: str,
+) -> Optional[dict[str, Any]]:
+    """Find desire by desire_id, strictly preferring status=='active' over historical rows."""
+    fallback: Optional[dict[str, Any]] = None
+    for item in reversed(desires):
+        if item.get("desire_id") == clean_id:
+            if str(item.get("status") or "active") == "active":
+                return item
+            if fallback is None:
+                fallback = item
+    return fallback
+
+
 def _stable_id(prefix: str, *parts: Any) -> str:
     joined = "|".join(str(p) for p in parts)
     digest = hashlib.sha256(joined.encode("utf-8")).hexdigest()[:10]
@@ -445,6 +828,7 @@ def _empty_state() -> dict[str, Any]:
         },
         "dream_notebook": [],
         "foreshadow_books": {},
+        "rain_foreshadows": [],
         "window_frost": None,
         "recent_chemistry_sparks": [],
     }
@@ -497,6 +881,11 @@ def _normalize_loaded_state(doc: Any) -> dict[str, Any]:
             if isinstance(title, str) and isinstance(brec, Mapping):
                 books_out[title] = copy.deepcopy(dict(brec))
         state["foreshadow_books"] = books_out
+    rf = doc.get("rain_foreshadows")
+    if isinstance(rf, list):
+        state["rain_foreshadows"] = [
+            copy.deepcopy(dict(x)) for x in rf if isinstance(x, Mapping)
+        ][-MAX_RAIN_FORESHADOWS:]
     wf = doc.get("window_frost")
     if isinstance(wf, Mapping):
         state["window_frost"] = copy.deepcopy(dict(wf))
@@ -509,8 +898,10 @@ def _normalize_loaded_state(doc: Any) -> dict[str, Any]:
 
 def _read_state_zero_write(day_root: Path | str) -> tuple[dict[str, Any], bool]:
     """100% zero-write read: never creates directories, files, or lock files."""
-    path = state_file_path(day_root)
-    if path.is_symlink() or not path.is_file():
+    _, path, unsafe_reason = _validate_safe_spark_path(day_root)
+    if unsafe_reason is not None:
+        return _empty_state(), False
+    if _is_symlink_or_reparse(path) or not path.is_file():
         return _empty_state(), False
     try:
         raw = path.read_text(encoding="utf-8")
@@ -524,10 +915,12 @@ def _read_explicit_season_zero_write(day_root: Path | str) -> Optional[str]:
     """Read optional explicit season override from existing world state with 0 disk writes."""
     paths = _instance_paths.resolve_instance_paths(day_root)
     root = paths.day_root
+    if _is_symlink_or_reparse(root):
+        return None
     explicit: Optional[str] = None
     nb_path = root / "world" / "v04_neighborhood_state.json"
     try:
-        if not nb_path.is_symlink() and nb_path.is_file():
+        if _is_safe_probe_path_zero_write(root, nb_path) and nb_path.is_file():
             nb_doc = json.loads(nb_path.read_text(encoding="utf-8"))
             if isinstance(nb_doc, Mapping):
                 env = nb_doc.get("environment") if isinstance(nb_doc.get("environment"), Mapping) else {}
@@ -563,7 +956,7 @@ def _read_explicit_season_zero_write(day_root: Path | str) -> Optional[str]:
             continue
         seen_ws.add(ws_key)
         try:
-            if ws_path.is_symlink() or not ws_path.is_file():
+            if not _is_safe_probe_path_zero_write(root, ws_path) or not ws_path.is_file():
                 continue
             ws_doc = json.loads(ws_path.read_text(encoding="utf-8"))
             if isinstance(ws_doc, Mapping):
@@ -586,8 +979,8 @@ def _resolve_season_pulse_zero_write(day_root: Path | str, now_dt: datetime) -> 
 
 
 def _atomic_write_state(path: Path, state: Mapping[str, Any]) -> None:
-    if path.is_symlink():
-        raise V05InnerSparkError(400, "UNSAFE_STATE_PATH", "State file path cannot be a symlink")
+    if _is_symlink_or_reparse(path) or _is_symlink_or_reparse(path.parent):
+        raise V05InnerSparkError(400, "UNSAFE_STATE_PATH", "State file or parent directory cannot be a symlink or reparse point")
     path.parent.mkdir(parents=True, exist_ok=True)
     serialized = (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     tmp_path: Optional[Path] = None
@@ -614,10 +1007,13 @@ def _atomic_write_state(path: Path, state: Mapping[str, Any]) -> None:
 
 
 def _commit_state(day_root: Path | str, state: dict[str, Any], now_str: str) -> None:
+    _, target, unsafe_reason = _validate_safe_spark_path(day_root)
+    if unsafe_reason is not None:
+        raise V05InnerSparkError(400, "UNSAFE_STATE_PATH", unsafe_reason)
     state["schema_version"] = STATE_SCHEMA
     state["revision"] = int(state.get("revision", 0)) + 1
     state["updated_at"] = now_str
-    _atomic_write_state(state_file_path(day_root), state)
+    _atomic_write_state(target, state)
 
 
 def _emit_inner_spark_lived_episode(
@@ -813,12 +1209,11 @@ def record_subject_desire(
             raise V05InnerSparkError(400, "INVALID_FIELDS", f"Malformed expires_at: {expires_at!r}")
         clean_expires = str(expires_at).strip()
 
-    clean_text = _clean_text(text, field_name="text", max_len=MAX_DESIRE_TEXT_LEN)
+    clean_text = _validate_desire_text_hygiene(text, field_name="text", max_len=MAX_DESIRE_TEXT_LEN)
     _, now_str = _resolve_now_dt(now_iso, strict=True)
     eff_shared = False if eff_category == "intimate_warmth" else shared
 
-    path = state_file_path(day_root)
-    with _path_lock(path):
+    with _spark_write_lock(day_root):
         state, _ = _read_state_zero_write(day_root)
         seq = int(state.get("revision", 0)) + 1
         desire_id = _stable_id("des", seq, layer, clean_text, now_str, len(state["desires"]))
@@ -878,7 +1273,7 @@ def resolve_subject_desire(
 ) -> dict[str, Any]:
     """Transition TA's desire status to fulfilled / faded / conflicted (subject-only)."""
     _require_subject(actor_side, "resolve_subject_desire")
-    clean_id = _clean_text(desire_id, field_name="desire_id", max_len=64)
+    clean_id = _clean_text(desire_id, field_name="desire_id", max_len=128)
     if not isinstance(status, str) or status not in RESOLVABLE_DESIRE_STATUSES:
         raise V05InnerSparkError(
             400,
@@ -895,14 +1290,16 @@ def resolve_subject_desire(
         ) or None
     _, now_str = _resolve_now_dt(now_iso, strict=True)
 
-    path = state_file_path(day_root)
-    with _path_lock(path):
+    _, _, unsafe_reason = _validate_safe_spark_path(day_root)
+    if unsafe_reason is not None:
+        raise V05InnerSparkError(400, "UNSAFE_STATE_PATH", unsafe_reason)
+    pre_state, pre_exists = _read_state_zero_write(day_root)
+    if not pre_exists or _find_desire_by_id_prefer_active(pre_state["desires"], clean_id) is None:
+        raise V05InnerSparkError(404, "DESIRE_NOT_FOUND", f"Desire not found: {clean_id}")
+
+    with _spark_write_lock(day_root):
         state, _ = _read_state_zero_write(day_root)
-        target: Optional[dict[str, Any]] = None
-        for item in state["desires"]:
-            if item.get("desire_id") == clean_id:
-                target = item
-                break
+        target = _find_desire_by_id_prefer_active(state["desires"], clean_id)
         if target is None:
             raise V05InnerSparkError(404, "DESIRE_NOT_FOUND", f"Desire not found: {clean_id}")
         target["status"] = status
@@ -961,7 +1358,7 @@ def record_desire_friction(
     now_iso: Optional[str] = None,
 ) -> dict[str, Any]:
     """Increment ``friction_count`` on an active desire after real constraint arbitration (zero debt)."""
-    clean_id = _clean_text(desire_id, field_name="desire_id", max_len=64)
+    clean_id = _clean_text(desire_id, field_name="desire_id", max_len=128)
     clean_reason: Optional[str] = None
     if friction_reason is not None:
         clean_reason = _clean_text(
@@ -972,8 +1369,28 @@ def record_desire_friction(
         ) or None
     _, now_str = _resolve_now_dt(now_iso, strict=True)
 
-    path = state_file_path(day_root)
-    with _path_lock(path):
+    _, _, unsafe_reason = _validate_safe_spark_path(day_root)
+    if unsafe_reason is not None:
+        raise V05InnerSparkError(400, "UNSAFE_STATE_PATH", unsafe_reason)
+    pre_state, pre_exists = _read_state_zero_write(day_root)
+    if not pre_exists:
+        return {
+            "ok": False,
+            "changed": False,
+            "reason": "state_absent",
+            "frustration_debt": 0,
+            "llm_calls": 0,
+        }
+    if _find_desire_by_id_prefer_active(pre_state["desires"], clean_id) is None:
+        return {
+            "ok": False,
+            "changed": False,
+            "reason": "DESIRE_NOT_FOUND",
+            "frustration_debt": 0,
+            "llm_calls": 0,
+        }
+
+    with _spark_write_lock(day_root):
         state, state_exists = _read_state_zero_write(day_root)
         if not state_exists:
             return {
@@ -983,11 +1400,7 @@ def record_desire_friction(
                 "frustration_debt": 0,
                 "llm_calls": 0,
             }
-        target: Optional[dict[str, Any]] = None
-        for item in state["desires"]:
-            if item.get("desire_id") == clean_id:
-                target = item
-                break
+        target = _find_desire_by_id_prefer_active(state["desires"], clean_id)
         if target is None:
             return {
                 "ok": False,
@@ -1024,18 +1437,21 @@ def respond_to_desire(
 ) -> dict[str, Any]:
     """Leave a gentle, non-coercive partner note on an existing visible desire without altering status."""
     norm_actor = _normalize_actor_side(actor_side)
-    clean_id = _clean_text(desire_id, field_name="desire_id", max_len=64)
+    clean_id = _clean_text(desire_id, field_name="desire_id", max_len=128)
     clean_note = _clean_text(partner_note, field_name="partner_note", max_len=MAX_PARTNER_NOTE_LEN)
     _, now_str = _resolve_now_dt(now_iso, strict=True)
 
-    path = state_file_path(day_root)
-    with _path_lock(path):
+    _, _, unsafe_reason = _validate_safe_spark_path(day_root)
+    if unsafe_reason is not None:
+        raise V05InnerSparkError(400, "UNSAFE_STATE_PATH", unsafe_reason)
+    pre_state, pre_exists = _read_state_zero_write(day_root)
+    pre_target = _find_desire_by_id_prefer_active(pre_state["desires"], clean_id) if pre_exists else None
+    if pre_target is None or (norm_actor != "subject" and not bool(pre_target.get("shared", True))):
+        raise V05InnerSparkError(404, "DESIRE_NOT_FOUND", f"Desire not found: {clean_id}")
+
+    with _spark_write_lock(day_root):
         state, _ = _read_state_zero_write(day_root)
-        target: Optional[dict[str, Any]] = None
-        for item in state["desires"]:
-            if item.get("desire_id") == clean_id:
-                target = item
-                break
+        target = _find_desire_by_id_prefer_active(state["desires"], clean_id)
         if target is None:
             raise V05InnerSparkError(404, "DESIRE_NOT_FOUND", f"Desire not found: {clean_id}")
         if norm_actor != "subject" and not bool(target.get("shared", True)):
@@ -1057,6 +1473,222 @@ def respond_to_desire(
             "revision": state["revision"],
             "llm_calls": 0,
         }
+
+
+def sync_mainline_desires_into_spark(
+    day_root: Path | str,
+    season: Mapping[str, Any],
+    *,
+    now_iso: Optional[str] = None,
+    include_micro: bool = False,
+    resolve_all_fulfilled: bool = False,
+) -> dict[str, Any]:
+    """Sync active 0.6 desire-mainline slots into ``v05_inner_spark.json`` with explicit slow decay.
+
+    Preserves global ``DEFAULT_DECAY_PER_HOUR_BY_LAYER`` and ``ACTIVE_CAP_BY_LAYER`` (2+2+1)
+    by passing per-item ``decay_per_hour`` (e.g. ``0.005`` for ``mid_itch``, ``0.0005`` for
+    ``long_aspiration``) and retiring ALL prior-season or prior-act mainline anchors cleanly.
+    """
+    _, now_str = _resolve_now_dt(now_iso, strict=True)
+    season_idx = int(season.get("season_index") or 1)
+    season_prefix = f"mainline:s{season_idx}:"
+    drawer = season.get("open_drawer") if isinstance(season.get("open_drawer"), Mapping) else {}
+
+    fulfilled_long_copy: Optional[dict[str, Any]] = None
+    with _spark_write_lock(day_root):
+        state, _ = _read_state_zero_write(day_root)
+        desires: list[dict[str, Any]] = state["desires"]
+
+        if resolve_all_fulfilled:
+            for item in desires:
+                anc = str(item.get("world_anchor") or "")
+                if item.get("status") == "active" and anc.startswith("mainline:"):
+                    item["status"] = "fulfilled"
+                    item["resolution_note"] = f"第 {season_idx} 季长线心愿圆满收官"
+                    item["updated_at"] = now_str
+                    item["frustration_debt"] = 0
+                    if item.get("layer") == "long_aspiration" and anc.startswith(season_prefix):
+                        fulfilled_long_copy = copy.deepcopy(item)
+            _commit_state(day_root, state, now_str)
+            _sync_everyday_projection_if_present(day_root, state["desires"], now_str=now_str)
+            rev_done = state["revision"]
+            counts_done = _active_counts_by_layer(state["desires"])
+        else:
+            target_layers: tuple[str, ...] = (
+                ("micro_craving", "mid_itch", "long_aspiration")
+                if include_micro
+                else ("mid_itch", "long_aspiration")
+            )
+            current_anchors: set[str] = set()
+            for lyr in target_layers:
+                s_slot = drawer.get(lyr)
+                if isinstance(s_slot, Mapping) and str(s_slot.get("status") or "active") == "active":
+                    anc_s = _CONTROL_CHAR_RE.sub("", str(s_slot.get("world_anchor") or f"{season_prefix}{lyr}")).strip()[:MAX_WORLD_ANCHOR_LEN]
+                    if anc_s:
+                        current_anchors.add(anc_s)
+
+            for existing in desires:
+                anc = str(existing.get("world_anchor") or "")
+                if (
+                    existing.get("status") == "active"
+                    and anc.startswith("mainline:")
+                    and anc not in current_anchors
+                    and (existing.get("layer") in target_layers or not anc.startswith(season_prefix))
+                ):
+                    existing["status"] = "fulfilled"
+                    existing["resolution_note"] = (
+                        "开启新一季主线，前季课题自然收束"
+                        if not anc.startswith(season_prefix)
+                        else "阶段推进完成，转入下一幕新课题"
+                    )
+                    existing["updated_at"] = now_str
+                    existing["frustration_debt"] = 0
+
+            synced_items: list[dict[str, Any]] = []
+            evicted_all: list[dict[str, Any]] = []
+            for layer in target_layers:
+                slot = drawer.get(layer)
+                if not isinstance(slot, Mapping) or str(slot.get("status") or "active") != "active":
+                    continue
+                anchor = _CONTROL_CHAR_RE.sub("", str(slot.get("world_anchor") or f"{season_prefix}{layer}")).strip()[:MAX_WORLD_ANCHOR_LEN]
+                raw_decay = slot.get("decay_per_hour")
+                explicit_decay = (
+                    round(float(raw_decay), 4)
+                    if _is_strict_number(raw_decay) and float(raw_decay) >= 0.0
+                    else (0.0005 if layer == "long_aspiration" else (0.005 if layer == "mid_itch" else DEFAULT_DECAY_PER_HOUR_BY_LAYER[layer]))
+                )
+                raw_int = slot.get("intensity")
+                eff_int = (
+                    round(max(0.0, min(1.0, float(raw_int))), 4)
+                    if _is_strict_number(raw_int)
+                    else (0.88 if layer == "long_aspiration" else 0.78)
+                )
+                raw_cat = str(slot.get("category") or DEFAULT_DESIRE_CATEGORY)
+                eff_cat = raw_cat if raw_cat in DESIRE_CATEGORIES else DEFAULT_DESIRE_CATEGORY
+                eff_shared = False if eff_cat == "intimate_warmth" else bool(slot.get("shared", season.get("shared", True)))
+                clean_txt = _strip_emojis_and_controls(str(slot.get("text") or ""))[:MAX_DESIRE_TEXT_LEN]
+                if not clean_txt:
+                    continue
+
+                slot_did = str(slot.get("desire_id") or "").strip()
+                slot_keeper_id = str(slot.get("keeper_id") or "").strip() or None
+                slot_source_refs = (
+                    [str(r).strip() for r in slot.get("source_refs") if isinstance(r, str) and str(r).strip()]
+                    if isinstance(slot.get("source_refs"), list)
+                    else []
+                )
+
+                matched_item: Optional[dict[str, Any]] = None
+                for existing in desires:
+                    if existing.get("status") == "active" and existing.get("world_anchor") == anchor:
+                        matched_item = existing
+                        break
+                if matched_item is None and slot_did:
+                    for existing in reversed(desires):
+                        if existing.get("desire_id") == slot_did:
+                            matched_item = existing
+                            break
+
+                if matched_item is not None:
+                    matched_item["layer"] = layer
+                    matched_item["world_anchor"] = anchor
+                    matched_item["text"] = clean_txt
+                    matched_item["category"] = eff_cat
+                    matched_item["intensity"] = eff_int
+                    matched_item["decay_per_hour"] = explicit_decay
+                    matched_item["estimated_cost_jpy"] = max(0, int(slot.get("estimated_cost_jpy") or 0))
+                    matched_item["requires_outing"] = bool(slot.get("requires_outing", False))
+                    matched_item["status"] = "active"
+                    matched_item["resolution_note"] = None
+                    matched_item["shared"] = eff_shared
+                    matched_item["updated_at"] = now_str
+                    matched_item["frustration_debt"] = 0
+                    if slot_keeper_id is not None:
+                        matched_item["keeper_id"] = slot_keeper_id
+                    else:
+                        matched_item.pop("keeper_id", None)
+                    if slot_source_refs:
+                        matched_item["source_refs"] = list(slot_source_refs)
+                    protected_id = str(matched_item["desire_id"])
+                    synced_items.append(copy.deepcopy(matched_item))
+                else:
+                    seq = int(state.get("revision", 0)) + 1 + len(synced_items)
+                    did = slot_did or _stable_id("des", seq, layer, anchor, now_str)
+                    new_item: dict[str, Any] = {
+                        "desire_id": did,
+                        "layer": layer,
+                        "category": eff_cat,
+                        "text": clean_txt,
+                        "origin": "self_emerged",
+                        "world_anchor": anchor,
+                        "intensity": eff_int,
+                        "decay_per_hour": explicit_decay,
+                        "friction_count": 0,
+                        "estimated_cost_jpy": max(0, int(slot.get("estimated_cost_jpy") or 0)),
+                        "requires_outing": bool(slot.get("requires_outing", False)),
+                        "status": "active",
+                        "shared": eff_shared,
+                        "created_at": now_str,
+                        "updated_at": now_str,
+                        "partner_note": None,
+                        "partner_note_at": None,
+                        "resolution_note": None,
+                        "frustration_debt": 0,
+                    }
+                    if slot_keeper_id is not None:
+                        new_item["keeper_id"] = slot_keeper_id
+                    if slot_source_refs:
+                        new_item["source_refs"] = list(slot_source_refs)
+                    desires.append(new_item)
+                    protected_id = did
+                    synced_items.append(copy.deepcopy(new_item))
+
+                evicted_all.extend(
+                    _enforce_active_slot_cap_in_place(
+                        desires,
+                        now_str=now_str,
+                        layer=layer,
+                        protected_id=protected_id,
+                    )
+                )
+
+            _trim_desires_history_in_place(state)
+            _commit_state(day_root, state, now_str)
+            _sync_everyday_projection_if_present(day_root, state["desires"], now_str=now_str)
+            return {
+                "ok": True,
+                "synced": synced_items,
+                "evicted_desires": evicted_all,
+                "active_counts": _active_counts_by_layer(state["desires"]),
+                "revision": state["revision"],
+                "frustration_debt": 0,
+                "llm_calls": 0,
+            }
+
+    if fulfilled_long_copy is not None:
+        d_id = str(fulfilled_long_copy.get("desire_id") or "")
+        d_txt = str(fulfilled_long_copy.get("text") or "")
+        _emit_inner_spark_lived_episode(
+            day_root,
+            episode_key=f"v05_dream_desire:mainline_fulfilled:{d_id}",
+            topic=f"长线心愿圆满：{d_txt[:42]}",
+            exact_detail=f"走完五幕长线心愿：{d_txt}",
+            gist_summary=f"圆满完成了长线心愿：{d_txt[:72]}",
+            occurred_at=now_str,
+            emotional_salience=0.72,
+            affect_kind="mood_shift",
+            affect_intensity=54,
+            shared=bool(fulfilled_long_copy.get("shared", True)),
+            source_refs=(("desire_id", d_id),),
+        )
+    return {
+        "ok": True,
+        "resolved_all_fulfilled": True,
+        "active_counts": counts_done,
+        "revision": rev_done,
+        "frustration_debt": 0,
+        "llm_calls": 0,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1124,11 +1756,33 @@ def _compose_dream_fragment_cn(
     return templates[idx % len(templates)]
 
 
+def _read_calm_gate_quiet_zero_write(
+    day_root: Path | str,
+    *,
+    now_iso: Optional[str] = None,
+) -> tuple[bool, bool]:
+    """Check Ch.104 calm_gate zero-write. Returns ``(is_quiet_day, gate_exists)``."""
+    if _world_director is None:
+        return False, False
+    reader = getattr(_world_director, "read_calm_gate_status_zero_write", None)
+    if not callable(reader):
+        return False, False
+    try:
+        gate = reader(day_root, now_iso=now_iso)
+    except Exception:
+        return False, False
+    if not isinstance(gate, Mapping):
+        return False, False
+    exists = bool(gate.get("exists"))
+    is_quiet = bool(exists and gate.get("is_quiet_day"))
+    return is_quiet, exists
+
+
 def settle_morning_dream_pulse(
     day_root: Path | str,
     *,
     recent_echoes: Sequence[str] = (),
-    calm_quiet: bool = False,
+    calm_quiet: Optional[bool] = None,
     force_roll_seed: Optional[str] = None,
     now_iso: Optional[str] = None,
     phase: str = "just_woke",
@@ -1138,7 +1792,7 @@ def settle_morning_dream_pulse(
 ) -> dict[str, Any]:
     """Deterministic ~22% morning dream roll weaving 1-2 real recent echoes (subject/daily-loop only)."""
     _require_subject(actor_side, "settle_morning_dream_pulse")
-    if not isinstance(calm_quiet, bool):
+    if calm_quiet is not None and not isinstance(calm_quiet, bool):
         raise V05InnerSparkError(400, "INVALID_FIELDS", "Field 'calm_quiet' must be a boolean")
     if not isinstance(phase, str) or phase not in SLEEP_PHASES:
         raise V05InnerSparkError(400, "INVALID_FIELDS", f"phase must be one of {SLEEP_PHASES}")
@@ -1164,8 +1818,18 @@ def settle_morning_dream_pulse(
     now_dt, now_str = _resolve_now_dt(now_iso, strict=True)
     date_key = now_dt.strftime("%Y-%m-%d")
 
-    path = state_file_path(day_root)
-    with _path_lock(path):
+    if calm_quiet is not None:
+        effective_calm_quiet = calm_quiet
+        calm_gate_enforced = False
+    elif force_roll_seed is not None:
+        effective_calm_quiet = False
+        calm_gate_enforced = False
+    else:
+        gate_quiet, gate_exists = _read_calm_gate_quiet_zero_write(day_root, now_iso=now_str)
+        effective_calm_quiet = bool(gate_exists and gate_quiet)
+        calm_gate_enforced = effective_calm_quiet
+
+    with _spark_write_lock(day_root):
         state, _ = _read_state_zero_write(day_root)
         sw = state["sleep_wake_state"]
         sw["phase"] = phase
@@ -1185,13 +1849,14 @@ def settle_morning_dream_pulse(
                 "already_rolled_today": True,
                 "suppressed": True,
                 "suppression_reason": "already_rolled_today",
+                "retention_scope": "turn_only",
                 "morning_dream": copy.deepcopy(sw.get("morning_dream")),
                 "revision": state["revision"],
                 "llm_calls": 0,
             }
 
         sw["last_dream_roll_date"] = date_key
-        if calm_quiet:
+        if effective_calm_quiet:
             sw["morning_dream"] = None
             _commit_state(day_root, state, now_str)
             return {
@@ -1201,6 +1866,8 @@ def settle_morning_dream_pulse(
                 "already_rolled_today": False,
                 "suppressed": True,
                 "suppression_reason": "calm_quiet",
+                "calm_gate_enforced": calm_gate_enforced,
+                "retention_scope": "turn_only",
                 "morning_dream": None,
                 "revision": state["revision"],
                 "llm_calls": 0,
@@ -1235,6 +1902,7 @@ def settle_morning_dream_pulse(
                 "fades_after_hour": int(fades_after_hour),
                 "kept_in_notebook": False,
                 "shared_with_partner": False,
+                "retention_scope": "turn_only",
                 "created_at": now_str,
             }
             sw["morning_dream"] = dream_slip
@@ -1250,31 +1918,18 @@ def settle_morning_dream_pulse(
             dream_hit = False
 
     if dream_hit and isinstance(dream_copy, dict):
-        did = str(dream_copy["dream_id"])
-        frag = str(dream_copy.get("fragment_cn") or "").strip()
-        sink_receipt = _emit_inner_spark_lived_episode(
-            day_root,
-            episode_key=f"v05_dream_desire:dream:{did}",
-            topic=f"清晨残留梦境（{date_key}）",
-            exact_detail=frag or f"{date_key}清晨残留的一小段梦影",
-            gist_summary=f"{date_key}清晨做了一个轻浅的梦：{frag[:80]}",
-            occurred_at=now_str,
-            emotional_salience=0.56,
-            affect_kind="affect_pulse",
-            affect_intensity=42,
-            shared=bool(dream_copy.get("shared_with_partner", False)),
-            source_refs=(("dream_id", did),),
-        )
+        # Ch.102 invariant: transient morning dreams stay turn_only and NEVER
+        # auto-pollute lived_memory_sink unless explicitly saved via keep_or_share_dream.
         return {
             "action": "settle_morning_dream_pulse",
             "date_key": date_key,
             "dream_occurred": True,
             "already_rolled_today": False,
             "suppressed": False,
+            "retention_scope": "turn_only",
             "roll_bps": roll_bps,
             "threshold_bps": DREAM_CHANCE_BPS,
             "morning_dream": dream_copy,
-            "memory_sink": sink_receipt,
             "revision": dream_rev,
             "llm_calls": 0,
         }
@@ -1286,6 +1941,7 @@ def settle_morning_dream_pulse(
         "already_rolled_today": False,
         "suppressed": False,
         "suppression_reason": "quiet_night_no_dream",
+        "retention_scope": "turn_only",
         "roll_bps": roll_bps,
         "threshold_bps": DREAM_CHANCE_BPS,
         "morning_dream": None,
@@ -1320,8 +1976,14 @@ def keep_or_share_dream(
         clean_dream_id = _clean_text(dream_id, field_name="dream_id", max_len=64)
     _, now_str = _resolve_now_dt(now_iso, strict=True)
 
-    path = state_file_path(day_root)
-    with _path_lock(path):
+    _, _, unsafe_reason = _validate_safe_spark_path(day_root)
+    if unsafe_reason is not None:
+        raise V05InnerSparkError(400, "UNSAFE_STATE_PATH", unsafe_reason)
+    pre_state, pre_exists = _read_state_zero_write(day_root)
+    if not pre_exists:
+        raise V05InnerSparkError(404, "NO_MORNING_DREAM", "No matching morning dream to keep or share")
+
+    with _spark_write_lock(day_root):
         state, _ = _read_state_zero_write(day_root)
         morning = state["sleep_wake_state"].get("morning_dream")
         notebook: list[dict[str, Any]] = state["dream_notebook"]
@@ -1342,6 +2004,7 @@ def keep_or_share_dream(
             target["kept_in_notebook"] = kept_in_notebook
         if shared_with_partner is not None:
             target["shared_with_partner"] = shared_with_partner
+        target["retention_scope"] = "notebook" if bool(target.get("kept_in_notebook")) else "turn_only"
         target["updated_at"] = now_str
 
         # Keep morning_dream and dream_notebook synchronized
@@ -1349,6 +2012,7 @@ def keep_or_share_dream(
         if isinstance(morning, dict) and morning.get("dream_id") == tid:
             morning["kept_in_notebook"] = bool(target.get("kept_in_notebook"))
             morning["shared_with_partner"] = bool(target.get("shared_with_partner"))
+            morning["retention_scope"] = target["retention_scope"]
             morning["updated_at"] = now_str
 
         if bool(target.get("kept_in_notebook")):
@@ -1369,9 +2033,9 @@ def keep_or_share_dream(
         rev_after = state["revision"]
 
     sink_receipt: Optional[dict[str, Any]] = None
+    did = str(dream_copy.get("dream_id") or "")
+    frag = str(dream_copy.get("fragment_cn") or "").strip()
     if shared_with_partner is True and bool(dream_copy.get("shared_with_partner")):
-        did = str(dream_copy.get("dream_id") or "")
-        frag = str(dream_copy.get("fragment_cn") or "").strip()
         if did:
             sink_receipt = _emit_inner_spark_lived_episode(
                 day_root,
@@ -1386,10 +2050,27 @@ def keep_or_share_dream(
                 shared=True,
                 source_refs=(("dream_id", did),),
             )
+    elif kept_in_notebook is True and bool(dream_copy.get("kept_in_notebook")):
+        if did:
+            d_key = str(dream_copy.get("date_key") or "")
+            sink_receipt = _emit_inner_spark_lived_episode(
+                day_root,
+                episode_key=f"v05_dream_desire:dream_kept:{did}",
+                topic=f"记入梦境本（{d_key}）" if d_key else "记入梦境本",
+                exact_detail=frag or "把清晨残留的梦影认真记进了小本子",
+                gist_summary=f"记下了一段清晨梦境：{frag[:80]}",
+                occurred_at=now_str,
+                emotional_salience=0.56,
+                affect_kind="affect_pulse",
+                affect_intensity=42,
+                shared=bool(dream_copy.get("shared_with_partner", False)),
+                source_refs=(("dream_id", did),),
+            )
 
     out_resp: dict[str, Any] = {
         "action": "keep_or_share_dream",
         "dream": dream_copy,
+        "retention_scope": str(dream_copy.get("retention_scope") or "turn_only"),
         "revision": rev_after,
         "llm_calls": 0,
     }
@@ -1503,8 +2184,7 @@ def tuck_page_note(
     now_dt, now_str = _resolve_now_dt(now_iso, strict=True)
     now_epoch_h = _epoch_hours(now_dt)
 
-    path = state_file_path(day_root)
-    with _path_lock(path):
+    with _spark_write_lock(day_root):
         state, _ = _read_state_zero_write(day_root)
         books: dict[str, dict[str, Any]] = state["foreshadow_books"]
         book_rec = books.get(clean_title)
@@ -1573,6 +2253,121 @@ def tuck_page_note(
         }
 
 
+def _strip_emojis_and_controls(raw: str) -> str:
+    """Strip unicode.So symbols and control chars while keeping clean UTF-8 text."""
+    out: list[str] = []
+    for ch in raw.replace("\r\n", " ").replace("\r", " ").replace("\n", " "):
+        if ch in ("\ufe0f", "\ufe0e", "\u200d"):
+            continue
+        cat = unicodedata.category(ch)
+        if cat == "So" or cat == "Cc" or ord(ch) < 0x20 or ord(ch) == 0x7F:
+            continue
+        out.append(ch)
+    return " ".join("".join(out).split()).strip()
+
+
+def _has_symlink_component(path: Path) -> bool:
+    for candidate in (path, path.parent, path.parent.parent):
+        try:
+            if candidate.is_symlink():
+                return True
+            is_junc = getattr(os.path, "isjunction", None)
+            if callable(is_junc) and is_junc(candidate):
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def register_drifting_booklet_for_reading(
+    day_root: Path | str,
+    *,
+    book_title: str,
+    total_pages: int = 48,
+    excerpt_cn: str = "",
+    prior_margin_note_cn: str = "",
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Register a borrowed Ch.101 town drifting booklet into ``foreshadow_books`` (idempotent)."""
+    if not isinstance(book_title, str):
+        raise V05InnerSparkError(400, "INVALID_FIELDS", "Field 'book_title' must be a string")
+    clean_title = _strip_emojis_and_controls(book_title)
+    if not clean_title:
+        raise V05InnerSparkError(400, "INVALID_FIELDS", "Field 'book_title' cannot be empty")
+    if len(clean_title) > MAX_BOOK_TITLE_LEN:
+        raise V05InnerSparkError(
+            400,
+            "TEXT_TOO_LONG",
+            f"Field 'book_title' exceeds maximum length of {MAX_BOOK_TITLE_LEN} characters",
+        )
+    if not _is_strict_int(total_pages) or not (2 <= total_pages <= 2000):
+        raise V05InnerSparkError(400, "INVALID_FIELDS", "total_pages must be an integer between 2 and 2000")
+    if not isinstance(excerpt_cn, str):
+        raise V05InnerSparkError(400, "INVALID_FIELDS", "Field 'excerpt_cn' must be a string")
+    if not isinstance(prior_margin_note_cn, str):
+        raise V05InnerSparkError(400, "INVALID_FIELDS", "Field 'prior_margin_note_cn' must be a string")
+
+    clean_excerpt = _strip_emojis_and_controls(excerpt_cn)[:300]
+    clean_prior_note = _strip_emojis_and_controls(prior_margin_note_cn)[:MAX_FORESHADOW_NOTE_LEN]
+    _, now_str = _resolve_now_dt(now_iso, strict=True)
+
+    _, path, unsafe_reason = _validate_safe_spark_path(day_root)
+    if unsafe_reason is not None or _has_symlink_component(path) or _has_symlink_component(Path(day_root)):
+        raise V05InnerSparkError(409, "SYMLINK_PATH_REFUSED", "Refused symlink path for inner spark state")
+
+    with _spark_write_lock(day_root):
+        state, _ = _read_state_zero_write(day_root)
+        books: dict[str, dict[str, Any]] = state["foreshadow_books"]
+        existing = books.get(clean_title)
+        if isinstance(existing, Mapping):
+            return {
+                "action": "register_drifting_booklet_for_reading",
+                "ok": True,
+                "registered": True,
+                "already_registered": True,
+                "book_title": clean_title,
+                "total_pages": int(existing.get("total_pages", total_pages)),
+                "current_page": int(existing.get("current_page", 1)),
+                "source_kind": str(existing.get("source_kind") or "drifting_bookbox"),
+                "excerpt_cn": str(existing.get("excerpt_cn") or ""),
+                "prior_margin_note_cn": str(existing.get("prior_margin_note_cn") or ""),
+                "revision": int(state.get("revision", 0)),
+                "llm_calls": 0,
+            }
+
+        if len(books) >= MAX_FORESHADOW_BOOKS:
+            raise V05InnerSparkError(409, "BOOKSHELF_FULL", "Maximum foreshadow books reached")
+
+        book_rec: dict[str, Any] = {
+            "book_title": clean_title,
+            "total_pages": int(total_pages),
+            "current_page": 1,
+            "tucked_notes": [],
+            "revealed_notes": [],
+            "source_kind": "drifting_bookbox",
+            "excerpt_cn": clean_excerpt,
+            "prior_margin_note_cn": clean_prior_note,
+            "created_at": now_str,
+            "updated_at": now_str,
+        }
+        books[clean_title] = book_rec
+        _commit_state(day_root, state, now_str)
+        return {
+            "action": "register_drifting_booklet_for_reading",
+            "ok": True,
+            "registered": True,
+            "already_registered": False,
+            "book_title": clean_title,
+            "total_pages": int(total_pages),
+            "current_page": 1,
+            "source_kind": "drifting_bookbox",
+            "excerpt_cn": clean_excerpt,
+            "prior_margin_note_cn": clean_prior_note,
+            "revision": state["revision"],
+            "llm_calls": 0,
+        }
+
+
 def advance_reading_page(
     day_root: Path | str,
     *,
@@ -1593,8 +2388,7 @@ def advance_reading_page(
     now_dt, now_str = _resolve_now_dt(now_iso, strict=True)
     now_epoch_h = _epoch_hours(now_dt)
 
-    path = state_file_path(day_root)
-    with _path_lock(path):
+    with _spark_write_lock(day_root):
         state, _ = _read_state_zero_write(day_root)
         books: dict[str, dict[str, Any]] = state["foreshadow_books"]
         book_rec = books.get(clean_title)
@@ -1639,6 +2433,244 @@ def advance_reading_page(
             "newly_revealed_notes": copy.deepcopy(newly_revealed),
             "newly_revealed_count": len(newly_revealed),
             "revision": state["revision"],
+            "llm_calls": 0,
+        }
+
+
+def _is_real_rainy_weather(weather: Any) -> bool:
+    if not isinstance(weather, str):
+        return False
+    w = weather.strip().lower()
+    if not w:
+        return False
+    if w in _RAIN_TRIGGER_WEATHERS:
+        return True
+    if any(tok in w for tok in ("rain", "drizzle", "shower", "storm", "downpour")):
+        return True
+    if "雨" in weather:
+        return True
+    return False
+
+
+def tuck_rain_foreshadow(
+    day_root: Path | str,
+    *,
+    clue_cn: str,
+    item_hint_cn: str = "伞骨夹缝",
+    now_iso: Optional[str] = None,
+    actor_side: str = "partner",
+) -> dict[str, Any]:
+    """Ch.109 rain-delayed foreshadow: tuck a clue that stays spoil-shielded until real rain."""
+    norm_actor = _normalize_actor_side(actor_side)
+    clean_clue = _clean_text(clue_cn, field_name="clue_cn", max_len=MAX_FORESHADOW_NOTE_LEN)
+    clean_hint = _clean_text(item_hint_cn, field_name="item_hint_cn", max_len=40)
+    _, now_str = _resolve_now_dt(now_iso, strict=True)
+
+    with _spark_write_lock(day_root):
+        state, _ = _read_state_zero_write(day_root)
+        items: list[dict[str, Any]] = state.setdefault("rain_foreshadows", [])
+        if not isinstance(items, list):
+            items = []
+            state["rain_foreshadows"] = items
+        seq = int(state.get("revision", 0)) + 1
+        fid = _stable_id("rfsh", seq, clean_hint, clean_clue, norm_actor, now_str)
+        rec: dict[str, Any] = {
+            "foreshadow_id": fid,
+            "clue_cn": clean_clue,
+            "item_hint_cn": clean_hint,
+            "author_side": norm_actor,
+            "trigger_condition": "rain",
+            "spoil_shield": True,
+            "revealed": False,
+            "status": "waiting_for_rain",
+            "created_at": now_str,
+            "revealed_at": None,
+            "revealed_weather": None,
+        }
+        items.append(rec)
+        state["rain_foreshadows"] = items[-MAX_RAIN_FORESHADOWS:]
+        _commit_state(day_root, state, now_str)
+        return {
+            "ok": True,
+            "action": "tuck_rain_foreshadow",
+            "foreshadow_id": fid,
+            "item_hint_cn": clean_hint,
+            "author_side": norm_actor,
+            "trigger_condition": "rain",
+            "spoil_shield": True,
+            "revealed": False,
+            "status": "waiting_for_rain",
+            "revision": state["revision"],
+            "llm_calls": 0,
+        }
+
+
+def unlock_rain_foreshadow_if_raining(
+    day_root: Path | str,
+    *,
+    weather: str,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Ch.109 rain-delayed foreshadow unlock: zero-write & spoil-shielded while clear; reveals on real rain."""
+    clean_weather = _clean_text(weather, field_name="weather", max_len=40)
+    _, now_str = _resolve_now_dt(now_iso, strict=True)
+    raining = _is_real_rainy_weather(clean_weather)
+
+    barrier = _load_unified_forget_barrier_zero_write(day_root)
+    fail_closed = bool(barrier.get("fail_closed"))
+    barrier_active = bool(barrier.get("barrier_active") or fail_closed)
+    if fail_closed:
+        return {
+            "ok": True,
+            "action": "unlock_rain_foreshadow_if_raining",
+            "weather": clean_weather,
+            "raining": False,
+            "unlocked": False,
+            "spoil_shield": True,
+            "barrier_fail_closed": True,
+            "newly_revealed": [],
+            "revealed_clues": [],
+            "revealed_count": 0,
+            "pending_count": 0,
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    pre_state, state_exists = _read_state_zero_write(day_root)
+    if not state_exists:
+        return {
+            "ok": True,
+            "action": "unlock_rain_foreshadow_if_raining",
+            "weather": clean_weather,
+            "raining": raining,
+            "unlocked": False,
+            "spoil_shield": True,
+            "newly_revealed": [],
+            "revealed_clues": [],
+            "revealed_count": 0,
+            "pending_count": 0,
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    pre_items = pre_state.get("rain_foreshadows") or []
+    pre_pending = [
+        r for r in pre_items
+        if isinstance(r, Mapping) and not bool(r.get("revealed", False))
+    ]
+    if not raining:
+        return {
+            "ok": True,
+            "action": "unlock_rain_foreshadow_if_raining",
+            "weather": clean_weather,
+            "raining": False,
+            "unlocked": False,
+            "spoil_shield": True,
+            "newly_revealed": [],
+            "revealed_clues": [],
+            "revealed_count": 0,
+            "pending_count": len(pre_pending),
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    if not pre_pending:
+        return {
+            "ok": True,
+            "action": "unlock_rain_foreshadow_if_raining",
+            "weather": clean_weather,
+            "raining": True,
+            "unlocked": False,
+            "spoil_shield": False,
+            "newly_revealed": [],
+            "revealed_clues": [],
+            "revealed_count": 0,
+            "pending_count": 0,
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    if barrier_active and all(_is_blocked_by_barrier(r, barrier) for r in pre_pending):
+        return {
+            "ok": True,
+            "action": "unlock_rain_foreshadow_if_raining",
+            "weather": clean_weather,
+            "raining": True,
+            "unlocked": False,
+            "spoil_shield": True,
+            "newly_revealed": [],
+            "revealed_clues": [],
+            "revealed_count": 0,
+            "pending_count": len(pre_pending),
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    with _spark_write_lock(day_root):
+        state, locked_exists = _read_state_zero_write(day_root)
+        if not locked_exists:
+            return {
+                "ok": True,
+                "action": "unlock_rain_foreshadow_if_raining",
+                "weather": clean_weather,
+                "raining": True,
+                "unlocked": False,
+                "spoil_shield": True,
+                "newly_revealed": [],
+                "revealed_clues": [],
+                "revealed_count": 0,
+                "pending_count": 0,
+                "zero_write": True,
+                "llm_calls": 0,
+            }
+        items = state.setdefault("rain_foreshadows", [])
+        newly_revealed: list[dict[str, Any]] = []
+        remaining_pending = 0
+        for rec in items:
+            if not isinstance(rec, dict):
+                continue
+            if bool(rec.get("revealed", False)):
+                continue
+            if barrier_active and _is_blocked_by_barrier(rec, barrier):
+                remaining_pending += 1
+                continue
+            rec["revealed"] = True
+            rec["spoil_shield"] = False
+            rec["status"] = "revealed"
+            rec["revealed_at"] = now_str
+            rec["revealed_weather"] = clean_weather
+            newly_revealed.append(copy.deepcopy(rec))
+
+        if not newly_revealed:
+            return {
+                "ok": True,
+                "action": "unlock_rain_foreshadow_if_raining",
+                "weather": clean_weather,
+                "raining": True,
+                "unlocked": False,
+                "spoil_shield": True,
+                "newly_revealed": [],
+                "revealed_clues": [],
+                "revealed_count": 0,
+                "pending_count": remaining_pending,
+                "zero_write": True,
+                "llm_calls": 0,
+            }
+
+        _commit_state(day_root, state, now_str)
+        return {
+            "ok": True,
+            "action": "unlock_rain_foreshadow_if_raining",
+            "weather": clean_weather,
+            "raining": True,
+            "unlocked": True,
+            "spoil_shield": False,
+            "newly_revealed": copy.deepcopy(newly_revealed),
+            "revealed_clues": copy.deepcopy(newly_revealed),
+            "revealed_count": len(newly_revealed),
+            "pending_count": remaining_pending,
+            "revision": state["revision"],
+            "zero_write": False,
             "llm_calls": 0,
         }
 
@@ -1891,8 +2923,7 @@ def sketch_window_frost(
 
     now_epoch_h = _epoch_hours(now_dt)
 
-    path = state_file_path(day_root)
-    with _path_lock(path):
+    with _spark_write_lock(day_root):
         state, _ = _read_state_zero_write(day_root)
         seq = int(state.get("revision", 0)) + 1
         frost_rec: dict[str, Any] = {
@@ -1990,8 +3021,7 @@ def trigger_object_chemistry(
     now_dt, now_str = _resolve_now_dt(now_iso, strict=True)
     now_epoch_h = _epoch_hours(now_dt)
 
-    path = state_file_path(day_root)
-    with _path_lock(path):
+    with _spark_write_lock(day_root):
         state, _ = _read_state_zero_write(day_root)
         inputs_recorded: dict[str, Any]
         outcome: dict[str, Any]
@@ -2363,7 +3393,7 @@ def _project_foreshadow_books(
             if isinstance(rnote, Mapping):
                 revealed_notes.append(copy.deepcopy(dict(rnote)))
 
-        projected_books.append({
+        book_view: dict[str, Any] = {
             "book_title": str(brec.get("book_title", title)),
             "total_pages": total_pages,
             "current_page": cur_page,
@@ -2372,8 +3402,46 @@ def _project_foreshadow_books(
             "tucked_notes": copy.deepcopy(own_pending),
             "revealed_notes": revealed_notes,
             "updated_at": brec.get("updated_at"),
-        })
+        }
+        if brec.get("source_kind"):
+            book_view["source_kind"] = str(brec.get("source_kind"))
+        if brec.get("excerpt_cn"):
+            excerpt_val = str(brec.get("excerpt_cn"))
+            if not (barrier_active and _is_blocked_by_barrier(excerpt_val, eff_barrier)):
+                book_view["excerpt_cn"] = excerpt_val
+        if brec.get("prior_margin_note_cn"):
+            prior_val = str(brec.get("prior_margin_note_cn"))
+            if not (barrier_active and _is_blocked_by_barrier(prior_val, eff_barrier)):
+                book_view["prior_margin_note_cn"] = prior_val
+        projected_books.append(book_view)
     return projected_books
+
+
+def _blocked_keeper_text_tokens(barrier: Mapping[str, Any]) -> tuple[str, ...]:
+    if _rlf is None or not isinstance(barrier, Mapping):
+        return ()
+    if not (barrier.get("barrier_active") or barrier.get("fail_closed")):
+        return ()
+    tokens: list[str] = []
+    for kid, labels in _KNOWN_KEEPER_LABELS.items():
+        if _rlf.is_entity_forget_blocked(kid, barrier) or any(
+            _rlf.is_entity_forget_blocked(lbl, barrier) for lbl in labels
+        ):
+            tokens.append(kid)
+            tokens.extend(labels)
+    return tuple(dict.fromkeys(tokens))
+
+
+def _desire_mentions_blocked_keeper(item: Mapping[str, Any], blocked_tokens: Sequence[str]) -> bool:
+    if not blocked_tokens:
+        return False
+    for key in ("keeper_id", "text", "partner_note", "resolution_note", "world_anchor"):
+        val = item.get(key)
+        if isinstance(val, str) and val:
+            for tok in blocked_tokens:
+                if tok in val:
+                    return True
+    return False
 
 
 def project_v05_inner_spark_state(
@@ -2388,6 +3456,7 @@ def project_v05_inner_spark_state(
     barrier = _load_unified_forget_barrier_zero_write(day_root)
     fail_closed = bool(barrier.get("fail_closed"))
     barrier_active = bool(barrier.get("barrier_active") or fail_closed)
+    blocked_keeper_tokens = _blocked_keeper_text_tokens(barrier) if barrier_active else ()
     viewer_side = "subject" if has_subject_capability else "partner"
     perspective = "subject_private" if has_subject_capability else "partner_default"
 
@@ -2395,12 +3464,18 @@ def project_v05_inner_spark_state(
     visible_desires: list[dict[str, Any]] = []
     if not fail_closed:
         for raw_item in state["desires"]:
-            if barrier_active and _is_blocked_by_barrier(raw_item, barrier):
+            if barrier_active and (
+                _is_blocked_by_barrier(raw_item, barrier)
+                or _desire_mentions_blocked_keeper(raw_item, blocked_keeper_tokens)
+            ):
                 continue
             clean_item = _normalize_desire_item(raw_item)
             if not has_subject_capability and not bool(clean_item.get("shared", True)):
                 continue
-            if barrier_active and _is_blocked_by_barrier(clean_item, barrier):
+            if barrier_active and (
+                _is_blocked_by_barrier(clean_item, barrier)
+                or _desire_mentions_blocked_keeper(clean_item, blocked_keeper_tokens)
+            ):
                 continue
             visible_desires.append(clean_item)
         if barrier_active and _rlf is not None:
@@ -2474,6 +3549,32 @@ def project_v05_inner_spark_state(
     if barrier_active and _rlf is not None:
         projected_books = _rlf.filter_collection_by_barrier(projected_books, barrier)
 
+    # 3B. Rain-Delayed Foreshadows (Ch.109 strict anti-spoiler + unified forget barrier)
+    projected_rain_foreshadows: list[dict[str, Any]] = []
+    if not fail_closed:
+        for rf_rec in state.get("rain_foreshadows") or []:
+            if not isinstance(rf_rec, Mapping):
+                continue
+            if barrier_active and _is_blocked_by_barrier(rf_rec, barrier):
+                continue
+            if bool(rf_rec.get("revealed", False)):
+                projected_rain_foreshadows.append(copy.deepcopy(dict(rf_rec)))
+            elif str(rf_rec.get("author_side") or "") == viewer_side:
+                projected_rain_foreshadows.append({
+                    "foreshadow_id": str(rf_rec.get("foreshadow_id") or ""),
+                    "item_hint_cn": str(rf_rec.get("item_hint_cn") or ""),
+                    "author_side": viewer_side,
+                    "trigger_condition": "rain",
+                    "spoil_shield": True,
+                    "revealed": False,
+                    "status": "waiting_for_rain",
+                    "created_at": rf_rec.get("created_at"),
+                })
+        if barrier_active and _rlf is not None:
+            projected_rain_foreshadows = _rlf.filter_collection_by_barrier(
+                projected_rain_foreshadows, barrier
+            )
+
     # 4. Window Frost (live melt projection + unified forget barrier without disk write)
     pulse = _resolve_season_pulse_zero_write(day_root, now_dt)
     frost_season_override = (
@@ -2514,6 +3615,25 @@ def project_v05_inner_spark_state(
         "anti_chore_contract": copy.deepcopy(pulse["anti_chore_contract"]),
     }
 
+    _v06_ml = _load_v06_mainline_engine()
+    if _v06_ml is not None:
+        projected_mainline = _v06_ml.project_desire_mainline_zero_write(
+            day_root,
+            has_subject_capability=has_subject_capability,
+            now_iso=observed_at,
+            barrier=barrier,
+        )
+    else:
+        projected_mainline = {
+            "active": False,
+            "state_exists": False,
+            "status": "dormant",
+            "season_index": 0,
+            "current_season": None,
+            "llm_calls": 0,
+            "zero_write": True,
+        }
+
     projected: dict[str, Any] = {
         "schema_version": STATE_SCHEMA,
         "state_exists": state_exists,
@@ -2523,9 +3643,11 @@ def project_v05_inner_spark_state(
         "observed_at": observed_at,
         "season_solar": season_solar_summary,
         "desires": desires_block,
+        "desire_mainline": projected_mainline,
         "sleep_wake_state": sleep_wake_block,
         "dream_notebook": projected_notebook,
         "foreshadow_books": projected_books,
+        "rain_foreshadows": projected_rain_foreshadows,
         "window_frost": projected_frost,
         "recent_chemistry_sparks": recent_sparks,
         "llm_calls": 0,
@@ -2543,6 +3665,7 @@ def project_v05_inner_spark_state(
                 "revision",
                 "observed_at",
                 "season_solar",
+                "desire_mainline",
                 "layer_labels_cn",
                 "active_cap_by_layer",
                 "active_counts",
@@ -2640,8 +3763,67 @@ def advance_inner_spark_heartbeat(
             "llm_calls": 0,
         }
 
-    path = state_file_path(day_root)
-    with _path_lock(path):
+    # Zero-write pre-check so idle populated roots never create a .lock file.
+    pre_needs_write = False
+    pre_frost = pre_state.get("window_frost")
+    if isinstance(pre_frost, Mapping):
+        pre_pulse = _resolve_season_pulse_zero_write(day_root, now_dt)
+        pre_frost_override = (
+            str(pre_pulse["season"]) if pre_pulse.get("season_source") == "world_state_override" else None
+        )
+        pre_proj = project_window_frost(pre_frost, now_dt, season=pre_frost_override)
+        if isinstance(pre_proj, Mapping):
+            p_prev_phase = str(pre_frost.get("canvas_phase") or "FRESH")
+            p_next_phase = str(pre_proj.get("canvas_phase") or p_prev_phase)
+            p_prev_melted = bool(pre_frost.get("melted", False))
+            p_next_melted = bool(pre_proj.get("melted", False))
+            p_prev_vis = pre_frost.get("visibility_ratio")
+            p_next_vis = float(pre_proj.get("visibility_ratio", 1.0))
+            p_sun_warm = float(pre_proj.get("sun_warm_hours", 0.0))
+            if (p_next_melted and not p_prev_melted) or (p_next_phase != p_prev_phase) or (
+                not p_next_melted
+                and p_sun_warm > 0.0
+                and (not _is_strict_number(p_prev_vis) or (float(p_prev_vis) - p_next_vis) >= 0.15)
+            ):
+                pre_needs_write = True
+
+    pre_sw = pre_state["sleep_wake_state"]
+    pre_prev_phase = str(pre_sw.get("phase") or "awake")
+    pre_body_sleep = _read_body_sleep_status_zero_write(day_root)
+    pre_trans_out = False
+    if woke_from_sleep:
+        pre_trans_out = True
+    elif pre_body_sleep["present"]:
+        if pre_body_sleep["sleeping"]:
+            if pre_prev_phase != "asleep":
+                pre_needs_write = True
+        else:
+            if pre_prev_phase == "asleep":
+                pre_trans_out = True
+            elif pre_body_sleep["completed_sleep"]:
+                p_last_adv = _parse_iso_dt(pre_body_sleep.get("last_advanced_at"))
+                p_last_wake = _parse_iso_dt(pre_sw.get("last_wake_at"))
+                if p_last_adv is not None and (p_last_wake is None or p_last_adv > p_last_wake):
+                    pre_trans_out = True
+    if pre_trans_out and (str(pre_sw.get("last_dream_roll_date") or "") != date_key or pre_prev_phase == "asleep"):
+        pre_needs_write = True
+
+    if not pre_needs_write:
+        return {
+            "ok": True,
+            "changed": False,
+            "reason": "no_change",
+            "frost_updated": False,
+            "frost_melted": False,
+            "sleep_phase_updated": False,
+            "morning_dream_settled": False,
+            "morning_dream": copy.deepcopy(pre_sw.get("morning_dream")),
+            "dream_receipt": None,
+            "revision": int(pre_state.get("revision", 0)),
+            "llm_calls": 0,
+        }
+
+    with _spark_write_lock(day_root):
         state, state_exists_locked = _read_state_zero_write(day_root)
         if not state_exists_locked and not woke_from_sleep:
             return {
@@ -2781,9 +3963,14 @@ def advance_inner_spark_heartbeat(
 # ---------------------------------------------------------------------------
 
 
-def _read_json_file_zero_write(path: Path) -> Optional[dict[str, Any]]:
+def _read_json_file_zero_write(path: Path, *, croot: Optional[Path] = None) -> Optional[dict[str, Any]]:
     try:
-        if path.is_symlink() or not path.is_file():
+        if croot is not None:
+            if not _is_safe_probe_path_zero_write(croot, path):
+                return None
+        elif _is_symlink_or_reparse(path) or _is_symlink_or_reparse(path.parent):
+            return None
+        if not path.is_file():
             return None
         doc = json.loads(path.read_text(encoding="utf-8"))
         return dict(doc) if isinstance(doc, Mapping) else None
@@ -3208,6 +4395,14 @@ def _read_live_desire_signals_zero_write(
         if affect_signal is not None:
             break
 
+    _v06_ml_mod = _load_v06_mainline_engine()
+    mainline_candidates: list[dict[str, Any]] = []
+    if _v06_ml_mod is not None and not sleeping_active and not fail_closed:
+        mainline_candidates = _v06_ml_mod.build_mainline_spark_candidates_zero_write(
+            day_root,
+            barrier=eff_barrier,
+        )
+
     return {
         "sleeping_active": sleeping_active,
         "hunger": hunger,
@@ -3233,6 +4428,8 @@ def _read_live_desire_signals_zero_write(
         "kitten_spark": kitten_spark,
         "social_silence_hours": social_silence_hours,
         "affect_signal": affect_signal,
+        "mainline_candidates": mainline_candidates,
+        "mainline_long_active": any(c.get("layer") == "long_aspiration" for c in mainline_candidates),
     }
 
 
@@ -3361,6 +4558,7 @@ def _build_autonomous_desire_candidates(
         })
 
     # 3. Unfinished craft / booklet / v04 project -> craft_ambition (mid_itch / long_aspiration)
+    mainline_long_active = bool(signals.get("mainline_long_active"))
     active_projects = signals.get("active_projects") or []
     if active_projects:
         proj = active_projects[0]
@@ -3368,7 +4566,7 @@ def _build_autonomous_desire_candidates(
         purpose = str(proj.get("purpose_cn") or "手头小册子").strip()[:28]
         next_step = str(proj.get("next_step_cn") or "").strip()[:28]
         entries = proj.get("entries")
-        is_long_arc = not next_step or (isinstance(entries, list) and len(entries) >= 2)
+        is_long_arc = (not mainline_long_active) and (not next_step or (isinstance(entries, list) and len(entries) >= 2))
         proj_text = (
             f"心里还挂着「{purpose}」，想接着把「{next_step}」那一段慢慢补完"
             if next_step
@@ -3389,7 +4587,7 @@ def _build_autonomous_desire_candidates(
     carton_id = signals.get("unpacked_carton_id")
     if isinstance(carton_id, str) and carton_id:
         candidates.append({
-            "layer": "long_aspiration",
+            "layer": "mid_itch" if mainline_long_active else "long_aspiration",
             "category": "craft_ambition",
             "origin": "world_spark",
             "world_anchor": f"craft:carton:{carton_id}",
@@ -3418,7 +4616,7 @@ def _build_autonomous_desire_candidates(
     if isinstance(booklet, tuple) and len(booklet) == 3:
         b_title, cur_p, _tot_p = booklet
         candidates.append({
-            "layer": "long_aspiration",
+            "layer": "mid_itch" if mainline_long_active else "long_aspiration",
             "category": "craft_ambition",
             "origin": "self_emerged",
             "world_anchor": f"craft:booklet:{b_title[:48]}",
@@ -3552,6 +4750,11 @@ def _build_autonomous_desire_candidates(
                 "shared": True,
             })
 
+    # 6. Opt-in 0.6 Desire Mainline candidates (only when mainline is explicitly active)
+    for ml_cand in signals.get("mainline_candidates") or []:
+        if isinstance(ml_cand, Mapping) and ml_cand.get("text") and ml_cand.get("world_anchor"):
+            candidates.append(dict(ml_cand))
+
     return candidates
 
 
@@ -3569,15 +4772,15 @@ def tick_desire_lifecycle(
     - Strictly zero-write when neither state file exists or nothing changed.
     """
     now_dt, now_str = _resolve_now_dt(now_iso, strict=True)
-    spark_path = state_file_path(day_root)
-    spark_exists = (not spark_path.is_symlink()) and spark_path.is_file()
+    _, spark_path, spark_unsafe = _validate_safe_spark_path(day_root)
+    spark_exists = (spark_unsafe is None) and (not _is_symlink_or_reparse(spark_path)) and spark_path.is_file()
 
     everyday_path = (
         _everyday_desires.everyday_desire_state_path(day_root)
         if _everyday_desires is not None
         else _instance_paths.resolve_instance_paths(day_root).day_root / "life" / "everyday_desires.json"
     )
-    everyday_exists = (not everyday_path.is_symlink()) and everyday_path.is_file()
+    everyday_exists = (not _is_symlink_or_reparse(everyday_path)) and everyday_path.is_file()
 
     if not spark_exists and not everyday_exists:
         return {
@@ -3606,81 +4809,120 @@ def tick_desire_lifecycle(
     latest_desires: list[dict[str, Any]] = []
 
     if spark_exists:
-        with _path_lock(spark_path):
-            state, exists_locked = _read_state_zero_write(day_root)
-            if exists_locked:
-                desires: list[dict[str, Any]] = state["desires"]
-                fallback_ts = state.get("updated_at") if isinstance(state.get("updated_at"), str) else None
-                for item in desires:
-                    if item.get("status") != "active":
+        # Zero-write pre-check so no-op ticks on settled populated roots never create a .lock file.
+        pre_spark_state, pre_spark_ok = _read_state_zero_write(day_root)
+        pre_needs_spark_write = False
+        if pre_spark_ok:
+            active_counts = _active_counts_by_layer(pre_spark_state["desires"])
+            latest_desires = copy.deepcopy(pre_spark_state["desires"])
+            pre_fb_ts = pre_spark_state.get("updated_at") if isinstance(pre_spark_state.get("updated_at"), str) else None
+            for p_lyr, p_cap in ACTIVE_CAP_BY_LAYER.items():
+                if active_counts.get(p_lyr, 0) > int(p_cap):
+                    pre_needs_spark_write = True
+                    break
+            if not pre_needs_spark_write:
+                for p_item in pre_spark_state["desires"]:
+                    if p_item.get("status") != "active":
                         continue
-                    desire_id = str(item.get("desire_id") or "")
-                    exp_dt = _parse_iso_dt(item.get("expires_at") or item.get("ttl_until"))
-                    if exp_dt is not None and now_dt >= exp_dt:
-                        item["status"] = "faded"
-                        item["resolution_note"] = item.get("resolution_note") or ZERO_DEBT_FADE_NOTE_CN
-                        item["updated_at"] = now_str
-                        item["frustration_debt"] = 0
-                        spark_faded_ids.append(desire_id)
+                    p_exp = _parse_iso_dt(p_item.get("expires_at") or p_item.get("ttl_until"))
+                    if p_exp is not None and now_dt >= p_exp:
+                        pre_needs_spark_write = True
+                        break
+                    p_crt = _parse_iso_dt(p_item.get("created_at"))
+                    p_ttl = p_item.get("ttl_seconds")
+                    if p_crt is not None and _is_strict_int(p_ttl) and p_ttl > 0 and (now_dt - p_crt).total_seconds() >= p_ttl:
+                        pre_needs_spark_write = True
+                        break
+                    p_int = float(p_item.get("intensity", DEFAULT_DESIRE_INTENSITY))
+                    if p_int <= DESIRE_FADE_INTENSITY_THRESHOLD:
+                        pre_needs_spark_write = True
+                        break
+                    p_rate = float(p_item.get("decay_per_hour", DEFAULT_DECAY_PER_HOUR_BY_LAYER[p_item["layer"]]))
+                    p_anc = _parse_iso_dt(p_item.get("updated_at") or p_item.get("created_at") or pre_fb_ts)
+                    if p_rate > 0.0 and p_anc is not None and now_dt > p_anc:
+                        p_eh = (now_dt - p_anc).total_seconds() / 3600.0
+                        if p_eh > 0.0:
+                            p_new = round(max(0.0, p_int - p_rate * p_eh), 4)
+                            if p_new <= DESIRE_FADE_INTENSITY_THRESHOLD or p_new != round(p_int, 4):
+                                pre_needs_spark_write = True
+                                break
+
+        if pre_needs_spark_write:
+            with _spark_write_lock(day_root):
+                state, exists_locked = _read_state_zero_write(day_root)
+                if exists_locked:
+                    desires: list[dict[str, Any]] = state["desires"]
+                    fallback_ts = state.get("updated_at") if isinstance(state.get("updated_at"), str) else None
+                    for item in desires:
+                        if item.get("status") != "active":
+                            continue
+                        desire_id = str(item.get("desire_id") or "")
+                        exp_dt = _parse_iso_dt(item.get("expires_at") or item.get("ttl_until"))
+                        if exp_dt is not None and now_dt >= exp_dt:
+                            item["status"] = "faded"
+                            item["resolution_note"] = item.get("resolution_note") or ZERO_DEBT_FADE_NOTE_CN
+                            item["updated_at"] = now_str
+                            item["frustration_debt"] = 0
+                            spark_faded_ids.append(desire_id)
+                            spark_changed = True
+                            continue
+
+                        created_dt = _parse_iso_dt(item.get("created_at"))
+                        raw_ttl = item.get("ttl_seconds")
+                        if (
+                            created_dt is not None
+                            and _is_strict_int(raw_ttl)
+                            and raw_ttl > 0
+                            and (now_dt - created_dt).total_seconds() >= raw_ttl
+                        ):
+                            item["status"] = "faded"
+                            item["resolution_note"] = item.get("resolution_note") or ZERO_DEBT_FADE_NOTE_CN
+                            item["updated_at"] = now_str
+                            item["frustration_debt"] = 0
+                            spark_faded_ids.append(desire_id)
+                            spark_changed = True
+                            continue
+
+                        rate = float(item.get("decay_per_hour", DEFAULT_DECAY_PER_HOUR_BY_LAYER[item["layer"]]))
+                        cur_int = float(item.get("intensity", DEFAULT_DESIRE_INTENSITY))
+                        if cur_int <= DESIRE_FADE_INTENSITY_THRESHOLD:
+                            item["status"] = "faded"
+                            item["resolution_note"] = item.get("resolution_note") or ZERO_DEBT_FADE_NOTE_CN
+                            item["updated_at"] = now_str
+                            item["frustration_debt"] = 0
+                            spark_faded_ids.append(desire_id)
+                            spark_changed = True
+                            continue
+
+                        anchor_dt = _parse_iso_dt(item.get("updated_at") or item.get("created_at") or fallback_ts)
+                        if rate > 0.0 and anchor_dt is not None and now_dt > anchor_dt:
+                            elapsed_h = (now_dt - anchor_dt).total_seconds() / 3600.0
+                            if elapsed_h > 0.0:
+                                new_int = round(max(0.0, cur_int - rate * elapsed_h), 4)
+                                if new_int <= DESIRE_FADE_INTENSITY_THRESHOLD:
+                                    item["intensity"] = new_int
+                                    item["status"] = "faded"
+                                    item["resolution_note"] = item.get("resolution_note") or ZERO_DEBT_FADE_NOTE_CN
+                                    item["updated_at"] = now_str
+                                    item["frustration_debt"] = 0
+                                    spark_faded_ids.append(desire_id)
+                                    spark_changed = True
+                                elif new_int != round(cur_int, 4):
+                                    item["intensity"] = new_int
+                                    item["updated_at"] = now_str
+                                    spark_decayed_ids.append(desire_id)
+                                    spark_changed = True
+
+                    evicted = _enforce_active_slot_cap_in_place(desires, now_str=now_str)
+                    if evicted:
+                        spark_evicted_ids = [str(ev.get("desire_id") or "") for ev in evicted]
                         spark_changed = True
-                        continue
 
-                    created_dt = _parse_iso_dt(item.get("created_at"))
-                    raw_ttl = item.get("ttl_seconds")
-                    if (
-                        created_dt is not None
-                        and _is_strict_int(raw_ttl)
-                        and raw_ttl > 0
-                        and (now_dt - created_dt).total_seconds() >= raw_ttl
-                    ):
-                        item["status"] = "faded"
-                        item["resolution_note"] = item.get("resolution_note") or ZERO_DEBT_FADE_NOTE_CN
-                        item["updated_at"] = now_str
-                        item["frustration_debt"] = 0
-                        spark_faded_ids.append(desire_id)
-                        spark_changed = True
-                        continue
-
-                    rate = float(item.get("decay_per_hour", DEFAULT_DECAY_PER_HOUR_BY_LAYER[item["layer"]]))
-                    cur_int = float(item.get("intensity", DEFAULT_DESIRE_INTENSITY))
-                    if cur_int <= DESIRE_FADE_INTENSITY_THRESHOLD:
-                        item["status"] = "faded"
-                        item["resolution_note"] = item.get("resolution_note") or ZERO_DEBT_FADE_NOTE_CN
-                        item["updated_at"] = now_str
-                        item["frustration_debt"] = 0
-                        spark_faded_ids.append(desire_id)
-                        spark_changed = True
-                        continue
-
-                    anchor_dt = _parse_iso_dt(item.get("updated_at") or item.get("created_at") or fallback_ts)
-                    if rate > 0.0 and anchor_dt is not None and now_dt > anchor_dt:
-                        elapsed_h = (now_dt - anchor_dt).total_seconds() / 3600.0
-                        if elapsed_h > 0.0:
-                            new_int = round(max(0.0, cur_int - rate * elapsed_h), 4)
-                            if new_int <= DESIRE_FADE_INTENSITY_THRESHOLD:
-                                item["intensity"] = new_int
-                                item["status"] = "faded"
-                                item["resolution_note"] = item.get("resolution_note") or ZERO_DEBT_FADE_NOTE_CN
-                                item["updated_at"] = now_str
-                                item["frustration_debt"] = 0
-                                spark_faded_ids.append(desire_id)
-                                spark_changed = True
-                            elif new_int != round(cur_int, 4):
-                                item["intensity"] = new_int
-                                item["updated_at"] = now_str
-                                spark_decayed_ids.append(desire_id)
-                                spark_changed = True
-
-                evicted = _enforce_active_slot_cap_in_place(desires, now_str=now_str)
-                if evicted:
-                    spark_evicted_ids = [str(ev.get("desire_id") or "") for ev in evicted]
-                    spark_changed = True
-
-                active_counts = _active_counts_by_layer(desires)
-                latest_desires = copy.deepcopy(desires)
-                if spark_changed:
-                    state["last_desire_tick_at"] = now_str
-                    _commit_state(day_root, state, now_str)
+                    active_counts = _active_counts_by_layer(desires)
+                    latest_desires = copy.deepcopy(desires)
+                    if spark_changed:
+                        state["last_desire_tick_at"] = now_str
+                        _commit_state(day_root, state, now_str)
 
     everyday_rep: Optional[dict[str, Any]] = None
     everyday_changed = False
@@ -3761,8 +5003,62 @@ def emerge_autonomous_desires(
         ),
     )
 
-    path = state_file_path(day_root)
-    with _path_lock(path):
+    # Zero-write pre-check so deduped/capped repeated calls never create a .lock file.
+    pre_desires = pre_state["desires"]
+    pre_cooldowns: dict[str, str] = dict(pre_state.get("emerge_anchor_cooldowns") or {})
+    pre_active_anchors: set[str] = set()
+    pre_recent_settled: set[str] = set()
+    for p_ex in pre_desires:
+        p_anc = p_ex.get("world_anchor")
+        if not isinstance(p_anc, str) or not p_anc.strip():
+            continue
+        p_anc_c = p_anc.strip()
+        if p_ex.get("status") == "active":
+            pre_active_anchors.add(p_anc_c)
+        else:
+            p_upd = _parse_iso_dt(p_ex.get("updated_at") or p_ex.get("created_at"))
+            if p_upd is not None and (now_dt - p_upd).total_seconds() < EMERGE_ANCHOR_COOLDOWN_SECONDS:
+                pre_recent_settled.add(p_anc_c)
+    pre_live_cd: set[str] = set()
+    for anc_k, ts_v in pre_cooldowns.items():
+        cd_dt = _parse_iso_dt(ts_v)
+        if cd_dt is not None and (now_dt - cd_dt).total_seconds() < EMERGE_ANCHOR_COOLDOWN_SECONDS:
+            pre_live_cd.add(anc_k)
+
+    pre_skipped: list[str] = []
+    pre_any_eligible = False
+    for cand in sorted_candidates:
+        c_anc = str(cand["world_anchor"]).strip()[:MAX_WORLD_ANCHOR_LEN]
+        c_lyr = str(cand["layer"])
+        c_int = round(max(0.0, min(1.0, float(cand["intensity"]))), 4)
+        if c_anc in pre_active_anchors or c_anc in pre_recent_settled or c_anc in pre_live_cd:
+            pre_skipped.append(c_anc)
+            continue
+        c_cap = int(ACTIVE_CAP_BY_LAYER.get(c_lyr, 2))
+        c_lyr_active = [d for d in pre_desires if d.get("status") == "active" and d.get("layer") == c_lyr]
+        if len(c_lyr_active) >= c_cap:
+            c_min_int = min(float(d.get("intensity", DEFAULT_DESIRE_INTENSITY)) for d in c_lyr_active)
+            if c_int < c_min_int + 0.10:
+                pre_skipped.append(c_anc)
+                continue
+        pre_any_eligible = True
+        break
+
+    if not pre_any_eligible:
+        return {
+            "ok": True,
+            "changed": False,
+            "reason": "deduped_or_capped",
+            "emerged": [],
+            "emerged_count": 0,
+            "evicted_desires": [],
+            "skipped_anchors": pre_skipped,
+            "active_counts": _active_counts_by_layer(pre_desires),
+            "frustration_debt": 0,
+            "llm_calls": 0,
+        }
+
+    with _spark_write_lock(day_root):
         state, _ = _read_state_zero_write(day_root)
         desires: list[dict[str, Any]] = state["desires"]
         cooldowns: dict[str, str] = dict(state.get("emerge_anchor_cooldowns") or {})
@@ -3813,6 +5109,12 @@ def emerge_autonomous_desires(
 
             seq = int(state.get("revision", 0)) + 1 + len(emerged)
             desire_id = _stable_id("des", seq, layer, anchor, now_str, len(desires))
+            raw_cand_decay = cand.get("decay_per_hour")
+            eff_cand_decay = (
+                round(float(raw_cand_decay), 4)
+                if _is_strict_number(raw_cand_decay) and float(raw_cand_decay) >= 0.0
+                else DEFAULT_DECAY_PER_HOUR_BY_LAYER[layer]
+            )
             item: dict[str, Any] = {
                 "desire_id": desire_id,
                 "layer": layer,
@@ -3821,7 +5123,7 @@ def emerge_autonomous_desires(
                 "origin": str(cand.get("origin") or "self_emerged"),
                 "world_anchor": anchor,
                 "intensity": cand_intensity,
-                "decay_per_hour": DEFAULT_DECAY_PER_HOUR_BY_LAYER[layer],
+                "decay_per_hour": eff_cand_decay,
                 "friction_count": 0,
                 "estimated_cost_jpy": max(0, int(cand.get("estimated_cost_jpy") or 0)),
                 "requires_outing": bool(cand.get("requires_outing", False)),
@@ -3903,6 +5205,7 @@ __all__ = [
     "MAX_DESIRE_TEXT_LEN",
     "MAX_FORESHADOW_NOTE_LEN",
     "MAX_PARTNER_NOTE_LEN",
+    "MAX_RAIN_FORESHADOWS",
     "MAX_WINDOW_FROST_TEXT_LEN",
     "OBJECT_CHEMISTRY_KINDS",
     "RESOLVABLE_DESIRE_STATUSES",
@@ -3919,12 +5222,16 @@ __all__ = [
     "project_window_frost",
     "record_desire_friction",
     "record_subject_desire",
+    "register_drifting_booklet_for_reading",
     "resolve_subject_desire",
     "respond_to_desire",
     "settle_morning_dream_pulse",
     "sketch_window_frost",
     "state_file_path",
+    "sync_mainline_desires_into_spark",
     "tick_desire_lifecycle",
     "trigger_object_chemistry",
     "tuck_page_note",
+    "tuck_rain_foreshadow",
+    "unlock_rain_foreshadow_if_raining",
 ]

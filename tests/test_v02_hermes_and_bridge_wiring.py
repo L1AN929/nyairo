@@ -175,7 +175,7 @@ class V02StaticSchemaAndGuidanceTests(unittest.TestCase):
         for act in ("v02_agency_depth", "v02_crossmodal", "v02_runtime_migration"):
             self.assertIn(act, guidance)
             self.assertIn(act, phone_tool.ACTIONS)
-        self.assertEqual(lived_context_bridge.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lived_context_bridge.MAX_LIVED_CONTEXT_CHARS, 2800)
 
     def test_04_anti_impersonation_and_identity_spoofing_preflight_guards(self) -> None:
         # Partner-only withdraw_partner_option blocked for model

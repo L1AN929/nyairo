@@ -430,7 +430,7 @@ class V03WiringTest(unittest.TestCase):
     def test_03_bridge_mask_and_bounded_summary(self) -> None:
         from chiyo_bundle import lived_context_bridge as bridge
 
-        self.assertEqual(bridge.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(bridge.MAX_LIVED_CONTEXT_CHARS, 2800)
         doc = {
             "encounters": [
                 {

@@ -554,7 +554,7 @@ class GlobalContractTest(Ch45Base):
     def test_zero_endpoint_zero_llm_and_frozen_contracts(self) -> None:
         self.assertEqual(len(phone_tool.LIFE_UPDATE_SURFACES), 37)
         self.assertLessEqual(len(chiyo_plugin._PHONE_AND_WORLD_GUIDANCE), 1200)
-        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 2800)
 
         for action in (
             "curate_personal_project",

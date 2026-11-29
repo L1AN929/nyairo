@@ -701,7 +701,7 @@ class TestLivedContextAcuteSomaticReality(unittest.TestCase):
             now_iso=NOW_ISO,
         )
         self.assertEqual(_snapshot_tree(self.root), before, "GET context read must be 100% zero-write")
-        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 2800)
         self.assertLessEqual(bd["total_chars"], 1800)
         self.assertTrue(bd["within_budget"])
         self.assertGreater(bd["per_section_chars"].get("sensory_line", 0), 0)

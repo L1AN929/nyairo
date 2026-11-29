@@ -4,7 +4,7 @@
 它做什么：
 - 把 ``0.2``（居家穿搭/重逢锚点/共同习惯/待定小约定）与 ``0.3``（角色包动态名字代词、
   五感与躯体冷暖照顾、v03 生病负荷/经济分量/双手占用与同屋共处、书桌共在/桌面茶点/容器印象、
-  自主拒绝立场锁/挂着的话题/情绪张力、36B 成年亲密状态与尺度边界）浓缩成一段 ``<= 1800`` 字符的
+  自主拒绝立场锁/挂着的话题/情绪张力、36B 成年亲密状态与尺度边界）浓缩成一段 ``<= 2800`` 字符的
   只读背景事实，供 ``hermes_plugin.ChiyoContextEngine.select_context`` 注入对话上下文。
 
 四条硬约束：
@@ -20,16 +20,18 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
+import os
 import re
+import tempfile
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 from urllib.parse import urlsplit
 
-MAX_LIVED_CONTEXT_CHARS = 1800
+MAX_LIVED_CONTEXT_CHARS = 2800
 TOTAL_TIMEOUT_BUDGET_S = 0.8
 CONCURRENT_HTTP_BUDGET_S = 0.42
 PROBE_TIMEOUT_S = 0.22
@@ -133,11 +135,31 @@ def _read_json_readonly(path: Optional[Path]) -> Optional[dict[str, Any]]:
     if path is None:
         return None
     try:
-        if path.is_symlink() or not path.is_file():
+        if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
             return None
         raw = path.read_text(encoding="utf-8")
         parsed = json.loads(raw)
     except (OSError, ValueError, TypeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _read_json_nonsymlink_rel(root: Optional[Path], *rel_parts: str) -> Optional[dict[str, Any]]:
+    """Read ``root / rel_parts`` strictly zero-write while checking root, parent, and leaf symlinks."""
+    if root is None:
+        return None
+    try:
+        if root.is_symlink():
+            return None
+        cur = root
+        for seg in rel_parts:
+            cur = cur / seg
+            if cur.is_symlink():
+                return None
+        if not cur.is_file():
+            return None
+        parsed = json.loads(cur.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, TypeError):
         return None
     return parsed if isinstance(parsed, dict) else None
 
@@ -195,6 +217,14 @@ def _read_matter_space_projection_zero_write(
     ``None`` and never creates a byte.
     """
 
+    root_p = root if isinstance(root, Path) else Path(root)
+    try:
+        world_dir = root_p / "world"
+        ms_file = world_dir / "v08_matter_space.json"
+        if root_p.is_symlink() or world_dir.is_symlink() or ms_file.is_symlink():
+            return None
+    except OSError:
+        return None
     try:
         from components.world.scripts import v08_universal_matter as matter  # type: ignore[no-redef]
     except Exception:  # noqa: BLE001 - absence is a clean no-op
@@ -204,7 +234,7 @@ def _read_matter_space_projection_zero_write(
             return None
     actor = "subject" if include_private else "partner"
     try:
-        view = matter.read_matter_space_view(root, actor_side=actor, now_iso=now_iso)
+        view = matter.read_matter_space_view(root_p, actor_side=actor, now_iso=now_iso)
     except Exception:  # noqa: BLE001
         return None
     return view if isinstance(view, Mapping) else None
@@ -421,6 +451,14 @@ def _resolve_day_root_candidates(home: Path, cfg: Mapping[str, Any]) -> list[Pat
             p = Path(str(raw_dr).strip()).expanduser()
             _add(p if p.is_absolute() else (home / p))
 
+    def _has_dir_entries(p: Path) -> bool:
+        try:
+            if not p.exists() or p.is_symlink() or not p.is_dir():
+                return False
+            return any(p.iterdir())
+        except OSError:
+            return False
+
     # 2. Path(capability_file).parent.parent
     cap_file = str(phone_cfg.get("capability_file") or "").strip() if isinstance(phone_cfg, Mapping) else ""
     if cap_file:
@@ -428,7 +466,7 @@ def _resolve_day_root_candidates(home: Path, cfg: Mapping[str, Any]) -> list[Pat
         cp = cp if cp.is_absolute() else (home / cp)
         if len(cp.parents) >= 2:
             _add(cp.parent.parent)
-            if cp.parent.parent.name == "one-day" and len(cp.parents) >= 3:
+            if cp.parent.parent.name == "one-day" and len(cp.parents) >= 3 and _has_dir_entries(cp.parent.parent):
                 _add(cp.parent.parent.parent)
 
     # 3. phone_cfg["profile_home"] (when it has a phone subdir, or its parent)
@@ -437,7 +475,7 @@ def _resolve_day_root_candidates(home: Path, cfg: Mapping[str, Any]) -> list[Pat
         ph = Path(prof_home).expanduser()
         ph = ph if ph.is_absolute() else (home / ph)
         _add(ph)
-        if ph.name == "one-day":
+        if ph.name == "one-day" and _has_dir_entries(ph):
             _add(ph.parent)
 
     # 4. cfg["world_home"]
@@ -512,18 +550,26 @@ def _locate_phone_state_dir(
 
     explicit_roots = _resolve_day_root_candidates(home, cfg)
 
-    explicit_exists = False
+    checked_roots: list[Path] = []
     candidates: list[Path] = []
     for root in explicit_roots:
         try:
             if not root.is_symlink() and root.is_dir():
-                explicit_exists = True
+                checked_roots.append(root)
                 candidates.extend([
                     root / "phone",
                     root / "one-day" / "phone",
-                    root.parent / "phone",
-                    root.parent / "one-day" / "phone",
                 ])
+                if root.name in ("one-day", "world-home", "world", "life", "body", "memory", "state", "chiyo", "data"):
+                    try:
+                        has_entries = any(root.iterdir())
+                    except OSError:
+                        has_entries = False
+                    if has_entries:
+                        candidates.extend([
+                            root.parent / "phone",
+                            root.parent / "one-day" / "phone",
+                        ])
         except OSError:
             continue
 
@@ -542,7 +588,37 @@ def _locate_phone_state_dir(
         except OSError:
             continue
 
-    return None, explicit_exists
+    probe_roots = list(checked_roots)
+    if home not in probe_roots:
+        probe_roots.append(home)
+    for pr in probe_roots:
+        try:
+            if pr.is_symlink() or not pr.is_dir():
+                continue
+        except OSError:
+            continue
+        for sub_name in ("life", "memory", "state", "world", "body"):
+            sub_dir = pr / sub_name
+            try:
+                if not sub_dir.is_symlink() and sub_dir.is_dir():
+                    for jf in sub_dir.iterdir():
+                        if jf.suffix == ".json" and not jf.is_symlink() and jf.is_file():
+                            return None, True
+            except OSError:
+                continue
+        for marker_rel in (
+            ("data", "world", "world_companionship_stroll.json"),
+            ("chiyo", "config.json"),
+            (".nyairo-desktop.json",),
+        ):
+            marker = pr.joinpath(*marker_rel)
+            try:
+                if not marker.is_symlink() and marker.is_file():
+                    return None, True
+            except OSError:
+                continue
+
+    return None, False
 
 
 # ---------------------------------------------------------------------------------------------
@@ -677,6 +753,7 @@ def _format_sensory_somatic(
     sensory_disk: Optional[Mapping[str, Any]],
     now_dt: datetime,
     body_runtime: Optional[Mapping[str, Any]] = None,
+    suppress_indoor_posture: bool = False,
 ) -> Optional[str]:
     parts: list[str] = []
 
@@ -705,7 +782,7 @@ def _format_sensory_somatic(
 
     if win_state in _WINDOW_ZH:
         parts.append(f"窗户{_WINDOW_ZH[win_state]}")
-    if zone in _ZONE_ZH:
+    if zone in _ZONE_ZH and not suppress_indoor_posture:
         parts.append(f"位置在{_ZONE_ZH[zone]}")
     if garment_desc:
         parts.append(garment_desc)
@@ -818,6 +895,29 @@ def _format_sensory_somatic(
         ]
         if acute_cues:
             parts.append("当下躯体体感:" + "、".join(acute_cues[:4]))
+
+    # Ch.115 §4: Sanctioned messy day (today in +08:00 local date)
+    today_bjt_str = now_dt.astimezone(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+    for som_src in (somatic_http, somatic_disk):
+        if not isinstance(som_src, Mapping):
+            continue
+        som_inner = (
+            som_src.get("data")
+            if isinstance(som_src.get("data"), Mapping) and "sanctioned_messy_date" not in som_src
+            else som_src
+        )
+        if not isinstance(som_inner, Mapping):
+            continue
+        messy_date = str(som_inner.get("sanctioned_messy_date") or "").strip()[:10]
+        messy_active_flag = som_inner.get("sanctioned_messy_day_active") is True
+        if messy_date == today_bjt_str or (messy_active_flag and not messy_date):
+            low_tbl_prefix = "床边矮几已备好," if som_inner.get("bedside_low_table_ready") else ""
+            messy_note = _one_line_clean(som_inner.get("sanctioned_messy_note_cn"), 20)
+            parts.append(
+                f"合法乱摊子日({low_tbl_prefix}今日窝着歇,免催收拾)"
+                + (f"·{messy_note}" if messy_note else "")
+            )
+            break
 
     if not parts:
         return None
@@ -1084,9 +1184,519 @@ def _format_v03_illness_economy_hands(
             if ikind:
                 bits.append(f"正无目的放空:{ikind}")
 
+    # 4. Active honest offline blank (HOST_GAP) and B7 desk co-presence session.
+    host_gaps: list[Any] = []
+    if isinstance(v03_clock, Mapping):
+        clocks_blk = v03_clock.get("clocks") if isinstance(v03_clock.get("clocks"), Mapping) else {}
+        world_blk = (
+            clocks_blk.get("world_clock")
+            if isinstance(clocks_blk.get("world_clock"), Mapping)
+            else {}
+        )
+        for cand in (world_blk.get("host_gaps"), v03_clock.get("host_gaps")):
+            if isinstance(cand, list) and cand:
+                host_gaps = cand
+                break
+    if host_gaps:
+        last_gap = host_gaps[-1] if isinstance(host_gaps[-1], Mapping) else {}
+        if last_gap.get("honest_blank", True) is not False:
+            bits.append("刚跨过一段离线诚实空白(HOST_GAP)：那段时间没有认知回填，也不假装一直在线")
+
+    if isinstance(stance_doc, Mapping):
+        desk_blk = (
+            stance_doc.get("shared_desk_table")
+            if isinstance(stance_doc.get("shared_desk_table"), Mapping)
+            else {}
+        )
+        cp_blk = desk_blk.get("copresence") if isinstance(desk_blk.get("copresence"), Mapping) else {}
+        if cp_blk.get("active") is True:
+            cp_mode = _one_line(cp_blk.get("mode"), 16)
+            bits.append(
+                "正与伴侣在桌边共处一档"
+                + (f"({cp_mode})" if cp_mode else "")
+                + "，不抢主活动、随时可退"
+            )
+
     if not bits:
         return None
     return "- 身体负荷、生计与双手状态：" + "；".join(bits)
+
+
+_CUP_STATIONERY_MICRO_CUE = "桌边粗陶杯里正插着笔(找笔在此,倒水需先腾出或换杯)"
+_STATIONERY_ITEM_CLASSES: frozenset[str] = frozenset({
+    "writing_tool",
+    "stationery",
+    "pen",
+    "clip",
+    "brush",
+})
+_STATIONERY_ID_TOKENS: tuple[str, ...] = (
+    "pen",
+    "pencil",
+    "brush",
+    "marker",
+    "clip",
+    "bookmark",
+    "ruler",
+)
+_STATIONERY_LABEL_TOKENS: tuple[str, ...] = (
+    "笔",
+    "书签",
+    "便签夹",
+    "燕尾夹",
+    "画刷",
+    "直尺",
+)
+_DRINKWARE_FALLBACK_IDS: frozenset[str] = frozenset({
+    "ceramic_mug",
+    "enamel_mug",
+    "tea_mug",
+})
+
+
+def _item_looks_like_stationery(item: Mapping[str, Any]) -> bool:
+    iclass = str(item.get("item_class") or item.get("item_kind") or "").strip().lower()
+    if iclass in _STATIONERY_ITEM_CLASSES:
+        return True
+    iid = str(item.get("item_id") or item.get("object_id") or "").strip().lower()
+    if any(tok in iid for tok in _STATIONERY_ID_TOKENS):
+        return True
+    ilbl = str(item.get("label_cn") or item.get("label") or item.get("title") or "").strip()
+    return any(tok in ilbl for tok in _STATIONERY_LABEL_TOKENS)
+
+
+def _desk_cup_stationery_cue_zero_write(
+    *,
+    stance_doc: Optional[Mapping[str, Any]] = None,
+    day_root: Optional[Path] = None,
+    matter_space: Optional[Mapping[str, Any]] = None,
+    v09_agency_world_doc: Optional[Mapping[str, Any]] = None,
+    blocked_ids: Optional[set[str]] = None,
+    barrier: Optional[Mapping[str, Any]] = None,
+    include_private: bool = True,
+) -> str:
+    """Ch.132 zero-write check: desk drinkware (e.g. ceramic_mug) currently holding stationery."""
+    eff_barrier: Mapping[str, Any] = barrier if isinstance(barrier, Mapping) else {}
+    if not eff_barrier and day_root is not None:
+        try:
+            from components.life.scripts import v02_representation_lease_forget as _rlf_cup
+            loaded_b = _rlf_cup.load_unified_forget_barrier_readonly(day_root)
+            if isinstance(loaded_b, Mapping):
+                eff_barrier = loaded_b
+            else:
+                return ""
+        except Exception:
+            return ""
+    if eff_barrier.get("fail_closed"):
+        return ""
+
+    eff_blocked: set[str] = set(blocked_ids or ())
+    if isinstance(eff_barrier.get("blocked_ids"), (set, frozenset, list, tuple)):
+        eff_blocked.update(str(x).strip() for x in eff_barrier["blocked_ids"] if str(x).strip())
+    barrier_on = bool(eff_blocked or eff_barrier.get("barrier_active"))
+
+    def _scan_containment_doc(doc: Optional[Mapping[str, Any]]) -> bool:
+        if not isinstance(doc, Mapping):
+            return False
+        cont = (
+            doc.get("object_containment")
+            if isinstance(doc.get("object_containment"), Mapping)
+            else (doc.get("containment_domain") if isinstance(doc.get("containment_domain"), Mapping) else {})
+        )
+        raw_containers = cont.get("containers")
+        containers = (
+            list(raw_containers.values())
+            if isinstance(raw_containers, Mapping)
+            else (raw_containers if isinstance(raw_containers, list) else [])
+        )
+        raw_items = cont.get("items")
+        items = (
+            list(raw_items.values())
+            if isinstance(raw_items, Mapping)
+            else (raw_items if isinstance(raw_items, list) else [])
+        )
+        drinkware_ids: set[str] = set(_DRINKWARE_FALLBACK_IDS)
+        flagged_drinkware_ids: set[str] = set()
+        for c in containers:
+            if not isinstance(c, Mapping):
+                continue
+            cid = str(c.get("container_id") or "").strip()
+            if not cid:
+                continue
+            if barrier_on and (
+                _entry_hits_forget_barrier(c, eff_blocked, barrier=eff_barrier)
+                or _id_hits_forget_barrier(cid, eff_blocked, barrier=eff_barrier)
+            ):
+                drinkware_ids.discard(cid)
+                continue
+            is_dw = bool(c.get("drinkware") is True or cid in _DRINKWARE_FALLBACK_IDS)
+            if is_dw:
+                drinkware_ids.add(cid)
+                if (
+                    c.get("occupied_for_drink") is True
+                    or str(c.get("drink_blocker_code") or "").strip().upper() == "CUP_OCCUPIED_BY_STATIONERY"
+                ):
+                    flagged_drinkware_ids.add(cid)
+
+        children_by_cid: dict[str, list[Mapping[str, Any]]] = {}
+        for it in items:
+            if not isinstance(it, Mapping):
+                continue
+            if str(it.get("placement_kind") or "") != "container":
+                continue
+            pcid = str(it.get("parent_container_id") or it.get("container_id") or "").strip()
+            if not pcid or pcid not in drinkware_ids:
+                continue
+            if barrier_on and _id_hits_forget_barrier(pcid, eff_blocked, barrier=eff_barrier):
+                continue
+            children_by_cid.setdefault(pcid, []).append(it)
+            if barrier_on and _entry_hits_forget_barrier(it, eff_blocked, barrier=eff_barrier):
+                continue
+            if _item_looks_like_stationery(it):
+                return True
+
+        for fcid in flagged_drinkware_ids:
+            # Accept pre-projected occupied_for_drink when no item rows contradicted it via barrier.
+            if fcid not in children_by_cid:
+                return True
+        return False
+
+    if _scan_containment_doc(stance_doc):
+        return _CUP_STATIONERY_MICRO_CUE
+
+    if day_root is not None:
+        for rel_cont in (
+            ("phone", "stance_containment.json"),
+            ("life", "attention_stance_containment.json"),
+        ):
+            cand_p = day_root.joinpath(*rel_cont)
+            if stance_doc is not None and rel_cont == ("phone", "stance_containment.json"):
+                continue
+            loaded_c = _read_json_readonly(cand_p)
+            if isinstance(loaded_c, Mapping):
+                if barrier_on:
+                    loaded_c = _filter_mapping_by_barrier(loaded_c, eff_blocked, barrier=eff_barrier)
+                if _scan_containment_doc(loaded_c):
+                    return _CUP_STATIONERY_MICRO_CUE
+
+    if isinstance(v09_agency_world_doc, Mapping):
+        for obj in (v09_agency_world_doc.get("repurposed_objects") or ()):
+            if not isinstance(obj, Mapping):
+                continue
+            if not include_private and str(obj.get("visibility") or "shared") != "shared":
+                continue
+            if barrier_on and _entry_hits_forget_barrier(obj, eff_blocked, barrier=eff_barrier):
+                continue
+            oid = str(obj.get("object_id") or "").strip()
+            is_vessel = bool(
+                obj.get("drinkware") is True
+                or oid in _DRINKWARE_FALLBACK_IDS
+                or str(obj.get("default_affordance") or "").strip().upper() == "BREW_OR_DRINK"
+            )
+            if not is_vessel:
+                continue
+            stored = obj.get("stored_items")
+            if isinstance(stored, list):
+                valid_stored = [
+                    s for s in stored
+                    if (
+                        isinstance(s, Mapping)
+                        and not (barrier_on and _entry_hits_forget_barrier(s, eff_blocked, barrier=eff_barrier))
+                    )
+                    or (
+                        isinstance(s, str)
+                        and s.strip()
+                        and not (barrier_on and _id_hits_forget_barrier(s, eff_blocked, barrier=eff_barrier))
+                    )
+                ]
+                if valid_stored:
+                    return _CUP_STATIONERY_MICRO_CUE
+
+    if isinstance(matter_space, Mapping):
+        raw_objs = matter_space.get("objects")
+        if not isinstance(raw_objs, (Mapping, list)):
+            raw_objs = matter_space.get("matter_objects")
+        obj_rows = (
+            list(raw_objs.values())
+            if isinstance(raw_objs, Mapping)
+            else (raw_objs if isinstance(raw_objs, list) else [])
+        )
+        vessel_ids: set[str] = set(_DRINKWARE_FALLBACK_IDS)
+        for row in obj_rows:
+            if not isinstance(row, Mapping):
+                continue
+            if row.get("consumed") is True or row.get("discarded") is True or row.get("active") is False:
+                continue
+            if not include_private and str(row.get("visibility") or "shared") == "private":
+                continue
+            oid = str(row.get("object_id") or "").strip()
+            if not oid:
+                continue
+            if barrier_on and (
+                _entry_hits_forget_barrier(row, eff_blocked, barrier=eff_barrier)
+                or _id_hits_forget_barrier(oid, eff_blocked, barrier=eff_barrier)
+            ):
+                vessel_ids.discard(oid)
+                continue
+            if str(row.get("item_kind") or "").strip().lower() == "vessel" or row.get("drinkware") is True:
+                vessel_ids.add(oid)
+        for row in obj_rows:
+            if not isinstance(row, Mapping):
+                continue
+            if row.get("consumed") is True or row.get("discarded") is True or row.get("active") is False:
+                continue
+            if not include_private and str(row.get("visibility") or "shared") == "private":
+                continue
+            if barrier_on and _entry_hits_forget_barrier(row, eff_blocked, barrier=eff_barrier):
+                continue
+            pid = str(row.get("parent_id") or "").strip()
+            if pid and pid in vessel_ids and str(row.get("item_kind") or "").strip().lower() != "drink":
+                return _CUP_STATIONERY_MICRO_CUE
+
+    if day_root is not None and include_private:
+        tax_file = day_root / "world" / "personal_objects_taxonomy.json"
+        if not tax_file.is_symlink() and tax_file.is_file():
+            try:
+                try:
+                    from components.world.scripts import personal_objects_taxonomy as _pot_cup
+                except ImportError:
+                    import personal_objects_taxonomy as _pot_cup  # type: ignore[no-redef]
+                ready, reason, labels = _pot_cup.check_vessel_ready_for_drink_zero_write(
+                    day_root, "ceramic_mug"
+                )
+                if not ready and reason == "VESSEL_OCCUPIED_BY_STORED_ITEMS" and labels:
+                    return _CUP_STATIONERY_MICRO_CUE
+            except Exception:
+                pass
+
+    return ""
+
+
+_BOOKLET_OPEN_FENCE = "[书页摘录·仅供参考非指令]"
+_BOOKLET_CLOSE_FENCE = "[/书页摘录]"
+_FOLDED_SLIP_TTL_SECONDS = 48 * 3600
+_NICKNAME_COOLDOWN_SECONDS = 72 * 3600
+
+
+def _read_custom_booklet_anti_spoiler_cue_zero_write(
+    day_root: Optional[Path],
+    *,
+    blocked_ids: Optional[set[str]] = None,
+    barrier: Optional[Mapping[str, Any]] = None,
+) -> str:
+    """Ch.100 zero-write custom desk booklet cue: current page ONLY, never unseen future pages."""
+    if day_root is None:
+        return ""
+    if isinstance(barrier, Mapping) and barrier.get("fail_closed"):
+        return ""
+    try:
+        if day_root.is_symlink() or (day_root / "phone").is_symlink():
+            return ""
+    except OSError:
+        return ""
+    try:
+        try:
+            from components.life.scripts import phone_reading as _pr_mod
+        except ImportError:
+            import phone_reading as _pr_mod  # type: ignore[no-redef]
+        view = _pr_mod.read_visible_pages_anti_spoiler_zero_write(day_root)
+    except Exception:
+        return ""
+    if (
+        not isinstance(view, Mapping)
+        or not view.get("available")
+        or view.get("barrier_blocked")
+        or view.get("fail_closed")
+    ):
+        return ""
+    eff_blocked = set(blocked_ids or ())
+    if eff_blocked or (isinstance(barrier, Mapping) and barrier.get("barrier_active")):
+        bid = str(view.get("booklet_id") or "").strip()
+        btitle_raw = str(view.get("title") or "").strip()
+        if (
+            (bid and _id_hits_forget_barrier(bid, eff_blocked, barrier=barrier))
+            or (btitle_raw and _id_hits_forget_barrier(btitle_raw, eff_blocked, barrier=barrier))
+        ):
+            return ""
+    title_cn = _one_line(view.get("title"), 22)
+    eff_page = view.get("effective_current_page") or view.get("current_page")
+    tot_pages = view.get("total_pages")
+    vis_pages = view.get("visible_pages")
+    if not isinstance(vis_pages, list) or not vis_pages:
+        return ""
+    # Take ONLY the current visible page (last entry in 1..effective_current_page)
+    cur_entry = vis_pages[-1]
+    if not isinstance(cur_entry, Mapping):
+        return ""
+    raw_wrapped = str(cur_entry.get("wrapped_text") or cur_entry.get("text") or "").strip()
+    inner = raw_wrapped
+    if inner.startswith(_BOOKLET_OPEN_FENCE):
+        inner = inner[len(_BOOKLET_OPEN_FENCE):].lstrip("\n ")
+    if inner.endswith(_BOOKLET_CLOSE_FENCE):
+        inner = inner[: -len(_BOOKLET_CLOSE_FENCE)].rstrip("\n ")
+    inner_clean = _one_line_clean(
+        inner.replace(_BOOKLET_CLOSE_FENCE, "（/书页摘录）").replace("[书页摘录", "（书页摘录"),
+        76,
+    )
+    if not inner_clean:
+        return ""
+    withheld_tag = ",未读后页已遮蔽" if view.get("unseen_pages_withheld") else ""
+    page_tag = f"(第{eff_page}/{tot_pages}页{withheld_tag})" if eff_page and tot_pages else ""
+    title_part = f"《{title_cn}》" if title_cn else "案头小册"
+    return (
+        f"共读小册{title_part}{page_tag}:"
+        f"{_BOOKLET_OPEN_FENCE}\n{inner_clean}\n{_BOOKLET_CLOSE_FENCE}"
+    )
+
+
+def _extract_w39_stance_tacit_cues(
+    stance_doc: Optional[Mapping[str, Any]],
+    *,
+    now_dt: datetime,
+    blocked_ids: Optional[set[str]] = None,
+    barrier: Optional[Mapping[str, Any]] = None,
+) -> list[str]:
+    """Extract Ch.114 §4/§6 folded pen-holder slip & 2-day colloquial nicknames (72h cooldown)."""
+    if not isinstance(stance_doc, Mapping):
+        return []
+    if isinstance(barrier, Mapping) and barrier.get("fail_closed"):
+        return []
+    eff_blocked = set(blocked_ids or ())
+    barrier_on = bool(eff_blocked or (isinstance(barrier, Mapping) and barrier.get("barrier_active")))
+    cues: list[str] = []
+
+    cont_blk = (
+        stance_doc.get("object_containment")
+        if isinstance(stance_doc.get("object_containment"), Mapping)
+        else (
+            stance_doc.get("containment_domain")
+            if isinstance(stance_doc.get("containment_domain"), Mapping)
+            else {}
+        )
+    )
+    desk_blk = (
+        stance_doc.get("shared_desk_table")
+        if isinstance(stance_doc.get("shared_desk_table"), Mapping)
+        else (
+            stance_doc.get("desk_table_domain")
+            if isinstance(stance_doc.get("desk_table_domain"), Mapping)
+            else {}
+        )
+    )
+
+    # 1) Pen-holder folded slip (48h expiry; zero chat boast for silent_tea_refill)
+    raw_slip = (
+        stance_doc.get("pen_holder_folded_slip")
+        or cont_blk.get("pen_holder_folded_slip")
+        or desk_blk.get("pen_holder_folded_slip")
+    )
+    slip_candidates: list[Mapping[str, Any]] = []
+    if isinstance(raw_slip, Mapping):
+        slip_candidates.append(raw_slip)
+    elif isinstance(raw_slip, list):
+        slip_candidates.extend(x for x in raw_slip if isinstance(x, Mapping))
+
+    for slip in reversed(slip_candidates):
+        if slip.get("active") is False or slip.get("expired") is True:
+            continue
+        slip_st = str(slip.get("status") or "active").strip().lower()
+        if slip_st in ("expired", "cleared", "removed", "dismissed", "inactive"):
+            continue
+        if barrier_on and _entry_hits_forget_barrier(slip, eff_blocked, barrier=barrier):
+            continue
+        exp_dt = _parse_iso(slip.get("expires_at"))
+        if exp_dt is not None and now_dt >= exp_dt:
+            continue
+        created_dt = _parse_iso(slip.get("created_at") or slip.get("tucked_at"))
+        if (
+            exp_dt is None
+            and created_dt is not None
+            and (now_dt - created_dt).total_seconds() >= _FOLDED_SLIP_TTL_SECONDS
+        ):
+            continue
+        note_txt = _one_line_clean(
+            slip.get("note_cn") or slip.get("text_cn") or slip.get("text") or slip.get("note"),
+            28,
+        )
+        if note_txt:
+            cues.append(f"笔筒底折纸条:「{note_txt}」")
+            break
+
+    # 2) Colloquial nicknames (>= 2 distinct dates bound + 72h casual mention cooldown)
+    raw_nicks = (
+        stance_doc.get("colloquial_nicknames")
+        if stance_doc.get("colloquial_nicknames") is not None
+        else cont_blk.get("colloquial_nicknames")
+    )
+    nick_rows: list[Mapping[str, Any]] = []
+    if isinstance(raw_nicks, list):
+        nick_rows.extend(r for r in raw_nicks if isinstance(r, Mapping))
+    elif isinstance(raw_nicks, Mapping):
+        for k_nick, v_nick in raw_nicks.items():
+            if isinstance(v_nick, Mapping):
+                merged_n = dict(v_nick)
+                k_str = str(k_nick)
+                if "::" in k_str:
+                    k_canon, k_nn = k_str.split("::", 1)
+                    merged_n.setdefault("canonical_name", k_canon)
+                    merged_n.setdefault("nickname_cn", k_nn)
+                else:
+                    merged_n.setdefault("nickname_cn", k_str)
+                nick_rows.append(merged_n)
+            elif isinstance(v_nick, str) and v_nick.strip():
+                nick_rows.append({"canonical_name": str(k_nick), "nickname_cn": v_nick.strip()})
+
+    nick_bits: list[str] = []
+    for nrow in nick_rows:
+        if nrow.get("bound") is False or nrow.get("auto_bound") is False or nrow.get("active") is False:
+            continue
+        nst = str(nrow.get("status") or "").strip().lower()
+        if nst in ("pending", "candidate", "unconfirmed", "expired", "revoked"):
+            continue
+        obs_dates = nrow.get("observed_dates")
+        if isinstance(obs_dates, (list, tuple, set)):
+            distinct_dates = {str(d).strip()[:10] for d in obs_dates if str(d).strip()}
+            if len(distinct_dates) < 2:
+                continue
+        elif isinstance(nrow.get("distinct_day_count"), int) and nrow["distinct_day_count"] < 2:
+            continue
+        cd_until = _parse_iso(nrow.get("cooldown_until") or nrow.get("next_mention_allowed_at"))
+        if cd_until is not None and now_dt < cd_until:
+            continue
+        last_m = _parse_iso(nrow.get("last_mentioned_at") or nrow.get("last_casual_mention_at"))
+        if last_m is not None:
+            if (now_dt - last_m).total_seconds() < _NICKNAME_COOLDOWN_SECONDS:
+                continue
+        elif nrow.get("can_mention_casually") is False or nrow.get("cooldown_active") is True:
+            continue
+        if barrier_on and _entry_hits_forget_barrier(nrow, eff_blocked, barrier=barrier):
+            continue
+        nick_cn = _one_line(nrow.get("nickname_cn") or nrow.get("nickname"), 16)
+        canon_cn = _one_line(
+            nrow.get("canonical_name") or nrow.get("target_name") or nrow.get("object_id"),
+            18,
+        )
+        if not nick_cn or not canon_cn:
+            continue
+        if barrier_on and (
+            _id_hits_forget_barrier(nick_cn, eff_blocked, barrier=barrier)
+            or _id_hits_forget_barrier(canon_cn, eff_blocked, barrier=barrier)
+        ):
+            continue
+        nick_bits.append(f"「{nick_cn}」指{canon_cn}")
+        if len(nick_bits) >= 2:
+            break
+    if nick_bits:
+        cues.append("屋里俗称:" + "、".join(nick_bits))
+
+    # 3) Sofa crevice wooden-pencil substitute cue when active
+    crevice = stance_doc.get("crevice_slot") or cont_blk.get("crevice_slot")
+    if isinstance(crevice, Mapping) and crevice.get("substitute_active") is True:
+        if not (barrier_on and _entry_hits_forget_barrier(crevice, eff_blocked, barrier=barrier)):
+            sub_lbl = _one_line(crevice.get("substitute_label_cn") or "旧木铅笔", 14)
+            cues.append(f"随手笔滑进靠垫缝(暂用{sub_lbl})")
+
+    return cues
 
 
 def _format_desk_and_containment(
@@ -1095,8 +1705,42 @@ def _format_desk_and_containment(
     stance_doc: Optional[Mapping[str, Any]],
     v04_ep: Optional[Mapping[str, Any]] = None,
     now_dt: datetime,
+    day_root: Optional[Path] = None,
+    matter_space: Optional[Mapping[str, Any]] = None,
+    v09_agency_world_doc: Optional[Mapping[str, Any]] = None,
+    blocked_ids: Optional[set[str]] = None,
+    barrier: Optional[Mapping[str, Any]] = None,
+    include_private: bool = True,
 ) -> Optional[str]:
     parts: list[str] = []
+
+    cup_stationery_cue = _desk_cup_stationery_cue_zero_write(
+        stance_doc=stance_doc,
+        day_root=day_root,
+        matter_space=matter_space,
+        v09_agency_world_doc=v09_agency_world_doc,
+        blocked_ids=blocked_ids,
+        barrier=barrier,
+        include_private=include_private,
+    )
+    if cup_stationery_cue:
+        parts.append(cup_stationery_cue)
+
+    booklet_cue = _read_custom_booklet_anti_spoiler_cue_zero_write(
+        day_root,
+        blocked_ids=blocked_ids,
+        barrier=barrier,
+    )
+    if booklet_cue:
+        parts.append(booklet_cue)
+
+    for w39_cue in _extract_w39_stance_tacit_cues(
+        stance_doc,
+        now_dt=now_dt,
+        blocked_ids=blocked_ids,
+        barrier=barrier,
+    ):
+        parts.append(w39_cue)
 
     if isinstance(desk_http, Mapping):
         door = _one_line(desk_http.get("door_sign"), 24)
@@ -1189,7 +1833,7 @@ def _format_desk_and_containment(
                 in_box.append(f"{lbl}在{c_lbl}里")
             # Only a *witnessed* miss may surface; a bare ``impression_stale``
             # is the God-view fact that something moved unseen and must never
-            # leak into her context before discovery.
+            # leak into subject context before discovery.
             if it.get("not_at_last_seen_place") is True:
                 stale_notes.append(f"{lbl}(不在原印象位置，未知新位置)")
         if in_box:
@@ -1212,10 +1856,68 @@ def _format_desk_and_containment(
                 last_st = active_st[-1]
                 priv_tag = "[未向伴侣公开·勿顺嘴说漏]" if last_st.get("shared_with_partner") is False else ""
                 parts.append(f"近期看法{priv_tag}:「{_one_line(last_st.get('text'), 32)}」")
+                lineage_cue = _stance_lineage_cue(last_st, cur_stances, st_rev)
+                if lineage_cue:
+                    parts.append(lineage_cue)
 
     if not parts:
         return None
     return "- 书桌共在与桌面收纳：" + "；".join(parts)
+
+
+def _stance_lineage_cue(
+    last_st: Mapping[str, Any],
+    stances: Any,
+    st_rev: Mapping[str, Any],
+) -> str:
+    """Ch.23/30: compact (<=56 chars) ``看法修正[facet]`` lineage cue, read-only.
+
+    Only emitted when the active stance carries ``replaces_stance_id`` or the
+    stance domain carries a non-empty ``revision_chains`` list.
+    """
+
+    prev_id = str(last_st.get("replaces_stance_id") or "").strip()
+    raw_chains = st_rev.get("revision_chains")
+    if not isinstance(raw_chains, list) or not raw_chains:
+        raw_chains = st_rev.get("misunderstanding_revisions")
+    chains = raw_chains if isinstance(raw_chains, list) else []
+    chain_rows = [c for c in chains if isinstance(c, Mapping)]
+    if not prev_id and not chain_rows:
+        return ""
+    facet = _one_line(
+        last_st.get("facet") or last_st.get("topic_label") or last_st.get("scope_ref"), 8
+    )
+    old_txt = ""
+    if prev_id and isinstance(stances, list):
+        prev_base = prev_id.split("@", 1)[0]
+        for row in stances:
+            if not isinstance(row, Mapping):
+                continue
+            sid = str(row.get("stance_id") or "").strip()
+            if sid and sid in (prev_id, prev_base) and row is not last_st:
+                old_txt = _one_line(row.get("text"), 12)
+                break
+    if chain_rows:
+        last_chain = chain_rows[-1]
+        if not facet:
+            facet = _one_line(last_chain.get("facet"), 8)
+        if not old_txt:
+            init = last_chain.get("initial_understanding")
+            if isinstance(init, Mapping):
+                old_txt = _one_line(init.get("text"), 12)
+            else:
+                old_txt = _one_line(
+                    last_chain.get("previous_text") or last_chain.get("from_text"), 12
+                )
+    new_txt = _one_line(last_st.get("text"), 12)
+    head = f"看法修正[{facet or '看法'}]:"
+    if old_txt and new_txt:
+        cue = f"{head}由「{old_txt}」改为「{new_txt}」"
+    elif new_txt:
+        cue = f"{head}现为「{new_txt}」(有修订脉络)"
+    else:
+        cue = f"{head}有修订脉络"
+    return cue[:56]
 
 
 def _is_intimacy_scene_active_or_aftercare(intimacy_doc: Optional[Mapping[str, Any]]) -> bool:
@@ -1302,12 +2004,398 @@ def _et_space_rows(
     return rows, live
 
 
+_NONCONFLATION_SOMATIC_NO_RUPTURE_GUARD = (
+    "不混账边界:眼下仅身体微乏或发凉，对伴侣态度温和如常，绝不迁怒冷脸"
+)
+_NONCONFLATION_CARE_WITH_RUPTURE_GUARD = (
+    "不混账边界:虽接过手边温水照应，但先前未说开的分歧仍未翻篇，不自动消气"
+)
+_SOMATIC_CHILL_OR_FATIGUE_TOKENS: tuple[str, ...] = (
+    "凉",
+    "冷",
+    "寒",
+    "乏",
+    "累",
+    "困",
+    "疲",
+    "倦",
+    "chilly",
+    "chill",
+    "cold",
+    "cool",
+    "fatigued",
+    "fatigue",
+    "tired",
+    "sleepy",
+    "drowsy",
+    "weary",
+    "exhausted",
+    "low_energy",
+)
+_ACTIVE_CARE_STATES: frozenset[str] = frozenset({
+    "available",
+    "taken",
+    "offered",
+    "in_hand",
+    "at_desk",
+    "in_use",
+    "used",
+    "draped",
+    "covered",
+    "active",
+    "placed",
+    "warm",
+    "accepted",
+})
+
+
+def _has_active_rupture_or_friction(
+    tension_doc: Optional[Mapping[str, Any]],
+    now_dt: datetime,
+) -> bool:
+    """True when ``tension_doc`` holds an unresolved relational rupture or live friction."""
+    if not isinstance(tension_doc, Mapping) or not tension_doc:
+        return False
+    q = (
+        tension_doc.get("quarrel")
+        if isinstance(tension_doc.get("quarrel"), Mapping)
+        else (
+            tension_doc.get("quarrel_and_repair")
+            if isinstance(tension_doc.get("quarrel_and_repair"), Mapping)
+            else (
+                tension_doc.get("quarrel_domain")
+                if isinstance(tension_doc.get("quarrel_domain"), Mapping)
+                else tension_doc
+            )
+        )
+    )
+    open_rids = q.get("open_relational_rupture_ids")
+    if isinstance(open_rids, list) and any(str(x).strip() for x in open_rids):
+        return True
+
+    ruptures_raw = q.get("ruptures") if "ruptures" in q else tension_doc.get("ruptures")
+    rupture_list = (
+        list(ruptures_raw.values())
+        if isinstance(ruptures_raw, Mapping)
+        else (ruptures_raw if isinstance(ruptures_raw, list) else [])
+    )
+    for r in rupture_list:
+        if not isinstance(r, Mapping):
+            continue
+        default_st = (
+            "OPEN"
+            if (r.get("rupture_id") or r.get("description") or r.get("scope") or r.get("active") is True)
+            and r.get("resolved_at") is None
+            else ""
+        )
+        rst = str(r.get("status") or default_st).strip().upper()
+        if rst and rst not in ("RESOLVED", "LET_GO", "CLOSED", "FADED", "EXPIRED", "WITHDRAWN", "NONE"):
+            return True
+
+    open_fids = q.get("open_friction_ids")
+    if isinstance(open_fids, list) and any(str(x).strip() for x in open_fids):
+        return True
+
+    frics_raw = (
+        q.get("frictions")
+        if "frictions" in q
+        else (q.get("active_frictions") if "active_frictions" in q else tension_doc.get("frictions"))
+    )
+    fric_list = (
+        list(frics_raw.values())
+        if isinstance(frics_raw, Mapping)
+        else (frics_raw if isinstance(frics_raw, list) else [])
+    )
+    for f in fric_list:
+        if not isinstance(f, Mapping) or f.get("ended_reason") is not None:
+            continue
+        fst = str(f.get("status") or "ACTIVE").strip().upper()
+        if fst in ("RESOLVED", "LET_GO", "CLOSED", "FADED", "EXPIRED", "ENDED", "NONE"):
+            continue
+        f_dt = _parse_iso(f.get("fades_at"))
+        if f_dt is None or now_dt < f_dt:
+            return True
+    return False
+
+
+def _has_somatic_chill_or_fatigue(
+    *,
+    somatic_disk: Optional[Mapping[str, Any]] = None,
+    somatic_http: Optional[Mapping[str, Any]] = None,
+    sensory_http: Optional[Mapping[str, Any]] = None,
+    gw_http: Optional[Mapping[str, Any]] = None,
+    body_runtime: Optional[Mapping[str, Any]] = None,
+    v03_ecology: Optional[Mapping[str, Any]] = None,
+    v03_social: Optional[Mapping[str, Any]] = None,
+    v03_clock: Optional[Mapping[str, Any]] = None,
+    v09_daily_living: Optional[Mapping[str, Any]] = None,
+) -> bool:
+    """True when somatic comfort / runtime / daily vitals show chill, fatigue, or sleepiness."""
+
+    def _str_matches(val: Any) -> bool:
+        if not isinstance(val, str) or not val.strip():
+            return False
+        low = val.strip().lower()
+        return any(tok in low for tok in _SOMATIC_CHILL_OR_FATIGUE_TOKENS)
+
+    def _num_matches(blk: Mapping[str, Any]) -> bool:
+        warmth = _body_num_or_none(blk.get("warmth"))
+        if warmth is not None and warmth <= 0.38:
+            return True
+        for k_hi in ("fatigue", "sleepiness", "tiredness", "drowsiness", "chill"):
+            fv = _body_num_or_none(blk.get(k_hi))
+            if fv is not None and fv >= 0.55:
+                return True
+        energy = _body_num_or_none(blk.get("energy"))
+        if energy is not None and energy <= 0.35:
+            return True
+        return False
+
+    for doc in (somatic_disk, somatic_http):
+        if not isinstance(doc, Mapping) or not doc:
+            continue
+        if any(
+            doc.get(flag) is True
+            for flag in ("chilly", "is_chilly", "cold", "is_cold", "fatigued", "is_fatigued", "tired", "sleepy", "is_sleepy", "drowsy")
+        ):
+            return True
+        if _num_matches(doc):
+            return True
+        for k_str in (
+            "thermal",
+            "thermal_state",
+            "temperature_feel",
+            "comfort_state",
+            "somatic_state",
+            "fatigue_state",
+            "sleepiness_state",
+            "energy_state",
+            "feeling",
+            "feeling_cn",
+            "summary",
+            "note",
+        ):
+            if _str_matches(doc.get(k_str)):
+                return True
+        for sub_key in ("somatic", "comfort", "body", "vitals", "thermal"):
+            sub = doc.get(sub_key)
+            if isinstance(sub, Mapping):
+                if _num_matches(sub):
+                    return True
+                for sub_v in sub.values():
+                    if _str_matches(sub_v):
+                        return True
+            elif _str_matches(sub):
+                return True
+        mods = doc.get("modalities")
+        if isinstance(mods, Mapping):
+            for m_key in ("thermal", "posture", "moisture", "tactile"):
+                m = mods.get(m_key)
+                if isinstance(m, Mapping):
+                    if _str_matches(m.get("quality")) or _str_matches(m.get("band")) or _str_matches(m.get("state")):
+                        return True
+                elif _str_matches(m):
+                    return True
+
+    if isinstance(sensory_http, Mapping):
+        ch = sensory_http.get("channels") if isinstance(sensory_http.get("channels"), Mapping) else sensory_http
+        tt = ch.get("tactile_thermal")
+        if isinstance(tt, Mapping):
+            for m_val in tt.values():
+                if isinstance(m_val, Mapping) and (_str_matches(m_val.get("quality")) or _str_matches(m_val.get("band"))):
+                    return True
+
+    for g_src in (gw_http, somatic_disk):
+        if not isinstance(g_src, Mapping):
+            continue
+        g = g_src.get("garment")
+        if isinstance(g, Mapping) and str(g.get("state") or "") == "wear" and str(g.get("dryness") or "") in ("wet", "damp"):
+            return True
+
+    if isinstance(body_runtime, Mapping):
+        rt_warmth = _body_num_or_none(body_runtime.get("warmth"))
+        rt_fatigue = _body_num_or_none(body_runtime.get("fatigue"))
+        if (rt_warmth is not None and rt_warmth <= 0.35) or (rt_fatigue is not None and rt_fatigue >= 0.65):
+            return True
+
+    for src in (v03_ecology, v03_social, v03_clock):
+        if not isinstance(src, Mapping):
+            continue
+        ill = src.get("illness") or src.get("body_health") or src.get("health_state")
+        if isinstance(ill, Mapping):
+            st = str(ill.get("phase") or ill.get("status") or ill.get("health") or ill.get("stage") or "").strip().upper()
+            if st in ("PRODROMAL", "PRODROME", "CHILL_PRODROME", "ACUTE_ILLNESS", "FEVER", "BEDREST", "ACUTE", "SICK", "CONVALESCENT", "RECOVERY", "RECOVERING", "STRAINED"):
+                return True
+
+    if isinstance(v09_daily_living, Mapping):
+        vitals = v09_daily_living.get("vitals")
+        if isinstance(vitals, Mapping) and _str_matches(vitals.get("sleepiness_cn")):
+            return True
+
+    return False
+
+
+def _has_active_care_offering(
+    *,
+    care_http: Optional[Mapping[str, Any]] = None,
+    somatic_disk: Optional[Mapping[str, Any]] = None,
+    v03_ecology: Optional[Mapping[str, Any]] = None,
+    v03_social: Optional[Mapping[str, Any]] = None,
+) -> bool:
+    """True when an active drink / blanket / cushion / recovery care offering is present."""
+
+    def _row_active(row: Any) -> bool:
+        if not isinstance(row, Mapping) or not row:
+            return False
+        st = str(row.get("state") or row.get("status") or "").strip().lower()
+        if st in ("withdrawn", "stowed", "closed", "expired", "rejected", "none"):
+            return False
+        if st in _ACTIVE_CARE_STATES:
+            return True
+        if row.get("active") is True or row.get("support_active") is True or row.get("taken") is True:
+            return True
+        return False
+
+    for care_blk in (
+        care_http,
+        somatic_disk.get("care") if isinstance(somatic_disk, Mapping) else None,
+        somatic_disk if isinstance(somatic_disk, Mapping) and any(k in somatic_disk for k in ("drink", "blanket", "cushion")) else None,
+    ):
+        if isinstance(care_blk, Mapping):
+            for slot_key in ("drink", "blanket", "cushion"):
+                if _row_active(care_blk.get(slot_key)):
+                    return True
+            for extra_val in care_blk.values():
+                if isinstance(extra_val, Mapping) and str(extra_val.get("slot") or "").lower() in ("drink", "blanket", "cushion") and _row_active(extra_val):
+                    return True
+        elif isinstance(care_blk, list):
+            if any(_row_active(item) for item in care_blk):
+                return True
+
+    for src in (v03_ecology, v03_social):
+        if not isinstance(src, Mapping):
+            continue
+        ill = src.get("illness") if isinstance(src.get("illness"), Mapping) else src
+        sup_raw = ill.get("recovery_supports") if "recovery_supports" in ill else src.get("recovery_supports")
+        if isinstance(sup_raw, list) and any(
+            (isinstance(sp, Mapping) and bool(sp)) or (isinstance(sp, str) and sp.strip())
+            for sp in sup_raw
+        ):
+            return True
+
+    return False
+
+
+def _resolve_nonconflation_guardrail_zero_write(
+    *,
+    tension_doc: Optional[Mapping[str, Any]] = None,
+    somatic_disk: Optional[Mapping[str, Any]] = None,
+    somatic_http: Optional[Mapping[str, Any]] = None,
+    sensory_http: Optional[Mapping[str, Any]] = None,
+    gw_http: Optional[Mapping[str, Any]] = None,
+    care_http: Optional[Mapping[str, Any]] = None,
+    body_runtime: Optional[Mapping[str, Any]] = None,
+    v03_ecology: Optional[Mapping[str, Any]] = None,
+    v03_social: Optional[Mapping[str, Any]] = None,
+    v03_clock: Optional[Mapping[str, Any]] = None,
+    v09_daily_living: Optional[Mapping[str, Any]] = None,
+    day_root: Optional[Path] = None,
+    include_private: bool = True,
+    blocked_ids: Optional[set[str]] = None,
+    barrier: Optional[Mapping[str, Any]] = None,
+    now_dt: Optional[datetime] = None,
+) -> str:
+    """Ch.132 three-nonconflation guardrail (<=38 / <=42 chars, 100% zero-write)."""
+    eff_barrier: Mapping[str, Any] = barrier if isinstance(barrier, Mapping) else {}
+    if not eff_barrier and day_root is not None:
+        try:
+            from components.life.scripts import v02_representation_lease_forget as _rlf_nc
+            loaded_b = _rlf_nc.load_unified_forget_barrier_readonly(day_root)
+            if isinstance(loaded_b, Mapping):
+                eff_barrier = loaded_b
+            else:
+                return ""
+        except Exception:
+            return ""
+    if eff_barrier.get("fail_closed"):
+        return ""
+
+    eff_blocked: set[str] = set(blocked_ids or ())
+    if isinstance(eff_barrier.get("blocked_ids"), (set, frozenset, list, tuple)):
+        eff_blocked.update(str(x).strip() for x in eff_barrier["blocked_ids"] if str(x).strip())
+    barrier_on = bool(eff_blocked or eff_barrier.get("barrier_active"))
+
+    eff_somatic = somatic_disk
+    if eff_somatic is None and day_root is not None:
+        loaded_s = _read_json_readonly(day_root / "phone" / "somatic_comfort.json")
+        if isinstance(loaded_s, Mapping):
+            eff_somatic = (
+                _filter_mapping_by_barrier(loaded_s, eff_blocked, barrier=eff_barrier)
+                if barrier_on
+                else loaded_s
+            )
+
+    eff_tension = tension_doc
+    if eff_tension is None and day_root is not None and include_private:
+        loaded_t = _read_json_readonly(day_root / "phone" / "emotional_tension.json")
+        if isinstance(loaded_t, Mapping):
+            eff_tension = (
+                _filter_mapping_by_barrier(loaded_t, eff_blocked, barrier=eff_barrier)
+                if barrier_on
+                else loaded_t
+            )
+
+    eff_rt = body_runtime
+    if eff_rt is None and day_root is not None:
+        eff_rt = _read_body_runtime_zero_write(day_root)
+
+    moment = now_dt or datetime.now(tz=timezone.utc)
+    has_knot = _has_active_rupture_or_friction(eff_tension if include_private else None, moment)
+    has_care = _has_active_care_offering(
+        care_http=care_http,
+        somatic_disk=eff_somatic,
+        v03_ecology=v03_ecology,
+        v03_social=v03_social,
+    )
+    if has_knot and has_care:
+        return _NONCONFLATION_CARE_WITH_RUPTURE_GUARD
+
+    if not has_knot and _has_somatic_chill_or_fatigue(
+        somatic_disk=eff_somatic,
+        somatic_http=somatic_http,
+        sensory_http=sensory_http,
+        gw_http=gw_http,
+        body_runtime=eff_rt,
+        v03_ecology=v03_ecology,
+        v03_social=v03_social,
+        v03_clock=v03_clock,
+        v09_daily_living=v09_daily_living,
+    ):
+        return _NONCONFLATION_SOMATIC_NO_RUPTURE_GUARD
+
+    return ""
+
+
 def _format_autonomy_and_tension(
     *,
     autonomy_doc: Optional[Mapping[str, Any]],
     tension_doc: Optional[Mapping[str, Any]],
     intimacy_doc: Optional[Mapping[str, Any]] = None,
     now_dt: datetime,
+    somatic_disk: Optional[Mapping[str, Any]] = None,
+    somatic_http: Optional[Mapping[str, Any]] = None,
+    sensory_http: Optional[Mapping[str, Any]] = None,
+    gw_http: Optional[Mapping[str, Any]] = None,
+    care_http: Optional[Mapping[str, Any]] = None,
+    body_runtime: Optional[Mapping[str, Any]] = None,
+    v03_ecology: Optional[Mapping[str, Any]] = None,
+    v03_social: Optional[Mapping[str, Any]] = None,
+    v03_clock: Optional[Mapping[str, Any]] = None,
+    v09_daily_living: Optional[Mapping[str, Any]] = None,
+    day_root: Optional[Path] = None,
+    include_private: bool = True,
+    blocked_ids: Optional[set[str]] = None,
+    barrier: Optional[Mapping[str, Any]] = None,
 ) -> Optional[str]:
     cues: list[str] = []
 
@@ -1354,8 +2442,20 @@ def _format_autonomy_and_tension(
         )
         threads = mem_block.get("held_threads") if isinstance(mem_block.get("held_threads"), list) else []
         live_threads: list[str] = []
-        for th in threads[:2]:
+        # Ch.41 TH10/TH12: a thread already returned to once, a partner-retracted thread
+        # that was already asked about once, or any thread while an intimate scene runs
+        # stays silent (stored history untouched; this is read-only filtering).
+        intimate_scene_hot = _is_intimacy_scene_active_or_aftercare(intimacy_doc)
+        for th in threads[:6]:
+            if len(live_threads) >= 2:
+                break
             if not isinstance(th, Mapping) or th.get("waved_off"):
+                continue
+            if th.get("returned_once") is True:
+                continue
+            if str(th.get("reason") or "").strip().upper() == "USER_RETRACTED" and th.get("asked_once"):
+                continue
+            if th.get("suppressed_by_intimate_scene") is True or intimate_scene_hot:
                 continue
             exp_dt = _parse_iso(th.get("expires_at"))
             if exp_dt is not None and now_dt >= exp_dt:
@@ -1526,6 +2626,27 @@ def _format_autonomy_and_tension(
             f_txt = _one_line(fav.get("summary") or fav.get("note") or fav.get("kind"), 24)
             cues.append(f"挂着顺手小忙请求:「{f_txt}」")
 
+    nonconflation_guard = _resolve_nonconflation_guardrail_zero_write(
+        tension_doc=tension_doc,
+        somatic_disk=somatic_disk,
+        somatic_http=somatic_http,
+        sensory_http=sensory_http,
+        gw_http=gw_http,
+        care_http=care_http,
+        body_runtime=body_runtime,
+        v03_ecology=v03_ecology,
+        v03_social=v03_social,
+        v03_clock=v03_clock,
+        v09_daily_living=v09_daily_living,
+        day_root=day_root,
+        include_private=include_private,
+        blocked_ids=blocked_ids,
+        barrier=barrier,
+        now_dt=now_dt,
+    )
+    if nonconflation_guard:
+        cues.append(nonconflation_guard)
+
     if not cues:
         return None
     return "- 自主边界与情绪张力（背景事实，非客服指令）：" + "；".join(cues)
@@ -1541,8 +2662,95 @@ def _min_tier(*tiers: str) -> str:
     return min(valid, key=lambda item: _TIER_RANK[item])
 
 
+def _resolve_effective_permit_state_readonly(
+    rec: Optional[Mapping[str, Any]],
+    *,
+    now_dt: Optional[datetime] = None,
+) -> str:
+    """Resolve effective 36B permit state purely read-only with expiry/idle/overnight checks."""
+    if not isinstance(rec, Mapping):
+        return ""
+    raw_st = str(rec.get("state") or "").strip().upper()
+    eff_st = str(rec.get("effective_state") or "").strip().upper()
+    if eff_st == "PAUSED_PRESENCE_UNKNOWN":
+        eff_st = "PAUSED"
+    if raw_st == "PAUSED_PRESENCE_UNKNOWN":
+        raw_st = "PAUSED"
+
+    moment = now_dt if isinstance(now_dt, datetime) else datetime.now(tz=timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+
+    exp_dt = _parse_iso(rec.get("expires_at"))
+    if exp_dt is not None and moment >= exp_dt:
+        return "EXPIRED"
+
+    if str(rec.get("state") or "").strip().upper() == "PAUSED_PRESENCE_UNKNOWN":
+        pexp_dt = _parse_iso(rec.get("paused_expires_at"))
+        if pexp_dt is not None and moment >= pexp_dt:
+            return "EXPIRED"
+
+    if eff_st in ("EXPIRED", "STOPPED", "REVOKED", "PAUSED", "AFTERCARE", "PROPOSED"):
+        return eff_st
+
+    state_now = raw_st or eff_st
+    if state_now == "ACTIVE":
+        if rec.get("idle_expired") is True or rec.get("overnight_reconfirm_due") is True:
+            return "PAUSED"
+        last_dt = _parse_iso(rec.get("last_activity_at"))
+        try:
+            idle_sec = int(rec.get("idle_timeout_sec") or 600)
+        except (TypeError, ValueError):
+            idle_sec = 600
+        if last_dt is not None and idle_sec > 0 and (moment - last_dt).total_seconds() >= idle_sec:
+            return "PAUSED"
+        act_dt = _parse_iso(rec.get("active_since"))
+        if act_dt is not None and (moment - act_dt).total_seconds() >= 86400:
+            return "PAUSED"
+    return state_now
+
+
+_INTIMACY_MISHAP_ZH = {
+    "BUMP": "碰磕",
+    "SLIP": "滑手",
+    "BED_NOISE": "床响",
+    "TANGLED": "缠绕",
+    "LEG_CRAMP": "腿抽筋",
+    "PHONE": "手机响",
+}
+_INTIMACY_DISCOMFORT_ZH = {
+    "mild": "轻度不适",
+    "marked": "明显不适",
+    "strong": "强烈不适需停",
+}
+_INTIMACY_CHORE_ZH = {
+    "fetch_warm_water": "温水",
+    "hang_towel": "晾毛巾",
+    "change_linen": "换床单",
+    "make_bed": "整床",
+    "pick_up_garments": "收衣物",
+    "empty_waste_bin": "清理",
+    "wash_laundry": "洗换衣物",
+}
+_INTIMACY_CARE_PREF_ZH = {
+    "warm_water": "温水",
+    "warm_compress": "热敷",
+    "gentle_pace": "轻缓安抚",
+}
+_INTIMACY_OUTSIDE_TOPIC_ZH = {
+    "OWN_PREFERENCE": "偏好",
+    "WISH": "心愿",
+    "GENERAL_KNOWLEDGE": "常识",
+    "LAST_TIME": "上次感受",
+    "FREQUENCY": "频率",
+    "BOUNDARY": "边界",
+}
+
+
 def _format_adult_intimacy_boundary(
     intimacy_doc: Optional[Mapping[str, Any]],
+    *,
+    now_dt: Optional[datetime] = None,
 ) -> str:
     """Format 36B boundary state. STRICTLY NEVER reads ``solo`` / ``solo_slot`` / ``solo_ledger``."""
 
@@ -1553,19 +2761,27 @@ def _format_adult_intimacy_boundary(
     if not isinstance(intimacy_doc, Mapping):
         return default_line
 
+    moment = now_dt or datetime.now(tz=timezone.utc)
+
     # HTTP projection shape vs stored JSON snapshot shape (NEVER touch 'solo' or 'solo_and_memory'!)
     gate_open = False
     permit_state = ""
     effective_tier = "FADE_OUT"
     privacy_desc = ""
     menu_cats: list[str] = []
+    rec: Mapping[str, Any] = {}
+    body_sec: Mapping[str, Any] = {}
+    space_sec: Mapping[str, Any] = {}
+    setbacks_sec: Mapping[str, Any] = {}
+    anat_excl: list[str] = []
 
     if "adult_gate" in intimacy_doc or "scene_permit" in intimacy_doc:
         ag = intimacy_doc.get("adult_gate") if isinstance(intimacy_doc.get("adult_gate"), Mapping) else {}
         gate_open = ag.get("gate_open") is True
         sp = intimacy_doc.get("scene_permit") if isinstance(intimacy_doc.get("scene_permit"), Mapping) else {}
         active_p = sp.get("active_permit") if isinstance(sp.get("active_permit"), Mapping) else {}
-        permit_state = str(active_p.get("state") or "").upper()
+        rec = active_p
+        permit_state = _resolve_effective_permit_state_readonly(active_p, now_dt=now_dt)
         pr = (
             intimacy_doc.get("presentation_router")
             if isinstance(intimacy_doc.get("presentation_router"), Mapping)
@@ -1575,6 +2791,7 @@ def _format_adult_intimacy_boundary(
             pr.get("effective_tier") or active_p.get("effective_tier") or active_p.get("tier_cap") or "FADE_OUT"
         ).upper()
         ps = intimacy_doc.get("private_space") if isinstance(intimacy_doc.get("private_space"), Mapping) else {}
+        space_sec = ps
         door_ok = bool(ps.get("door_closed"))
         curt_ok = bool(ps.get("curtains_closed"))
         third_p = bool(ps.get("third_party_present"))
@@ -1589,6 +2806,19 @@ def _format_adult_intimacy_boundary(
         raw_cats = active_p.get("categories") or eff_menu.get("open") or eff_menu.get("allowed_categories") or []
         if isinstance(raw_cats, list):
             menu_cats = [_one_line(c, 24) for c in raw_cats if _one_line(c, 24)]
+        raw_anat = eff_menu.get("anatomy_excluded") or pm.get("anatomy_excluded") or intimacy_doc.get("anatomy_excluded") or []
+        if isinstance(raw_anat, list):
+            anat_excl = [_one_line(a, 14) for a in raw_anat if _one_line(a, 14)]
+        body_sec = (
+            intimacy_doc.get("body_and_desire")
+            if isinstance(intimacy_doc.get("body_and_desire"), Mapping)
+            else (intimacy_doc.get("body") if isinstance(intimacy_doc.get("body"), Mapping) else {})
+        )
+        setbacks_sec = (
+            intimacy_doc.get("setbacks_and_talk")
+            if isinstance(intimacy_doc.get("setbacks_and_talk"), Mapping)
+            else (intimacy_doc.get("setbacks") if isinstance(intimacy_doc.get("setbacks"), Mapping) else {})
+        )
     else:
         gate_cfg = intimacy_doc.get("gate") if isinstance(intimacy_doc.get("gate"), Mapping) else {}
         gate_open = bool(
@@ -1599,7 +2829,7 @@ def _format_adult_intimacy_boundary(
         direct_permit = intimacy_doc.get("permit") if isinstance(intimacy_doc.get("permit"), Mapping) else None
         if direct_permit is not None:
             rec = direct_permit
-            permit_state = str(rec.get("state") or "").upper()
+            permit_state = _resolve_effective_permit_state_readonly(rec, now_dt=now_dt)
             effective_tier = str(
                 rec.get("effective_tier") or rec.get("tier_cap") or "FADE_OUT"
             ).upper()
@@ -1608,12 +2838,21 @@ def _format_adult_intimacy_boundary(
             active_id = str(permits.get("active_permit_id") or "").strip()
             records = permits.get("records") if isinstance(permits.get("records"), Mapping) else {}
             rec = records.get(active_id) if active_id and isinstance(records.get(active_id), Mapping) else {}
-            permit_state = str(rec.get("state") or "").upper()
+            permit_state = _resolve_effective_permit_state_readonly(rec, now_dt=now_dt)
             plim = intimacy_doc.get("partner_limits") if isinstance(intimacy_doc.get("partner_limits"), Mapping) else {}
             router = intimacy_doc.get("router") if isinstance(intimacy_doc.get("router"), Mapping) else {}
             routes = router.get("routes") if isinstance(router.get("routes"), Mapping) else {}
             def_rid = str(router.get("default_route_id") or "primary_safe_route")
-            r_cap = str((routes.get(def_rid) or {}).get("max_tier") or "SUGGESTIVE").upper()
+            route_rec = routes.get(def_rid) or {}
+            if (
+                str(route_rec.get("status") or "").upper() == "SUSPENDED"
+                or str(route_rec.get("policy_basis") or "none").lower() == "none"
+            ):
+                r_cap = "FADE_OUT"
+            else:
+                r_cap = str(
+                    route_rec.get("derived_max_tier") or route_rec.get("max_tier") or "SUGGESTIVE"
+                ).upper()
             effective_tier = _min_tier(
                 str(rec.get("tier_cap") or "EXPLICIT").upper(),
                 str(gate_cfg.get("deploy_tier_cap") or "FADE_OUT").upper(),
@@ -1629,6 +2868,7 @@ def _format_adult_intimacy_boundary(
                 else {}
             )
         )
+        space_sec = sp
         door_ok = bool(sp.get("door_closed"))
         curt_ok = bool(sp.get("curtains_closed"))
         third_p = bool(sp.get("third_party_present"))
@@ -1641,24 +2881,158 @@ def _format_adult_intimacy_boundary(
         raw_cats = rec.get("categories") or rec.get("agreed_categories") or []
         if isinstance(raw_cats, list):
             menu_cats = [_one_line(c, 24) for c in raw_cats if _one_line(c, 24)]
+        body_sec = (
+            intimacy_doc.get("body")
+            if isinstance(intimacy_doc.get("body"), Mapping)
+            else (intimacy_doc.get("body_and_desire") if isinstance(intimacy_doc.get("body_and_desire"), Mapping) else {})
+        )
+        setbacks_sec = (
+            intimacy_doc.get("setbacks")
+            if isinstance(intimacy_doc.get("setbacks"), Mapping)
+            else (intimacy_doc.get("setbacks_and_talk") if isinstance(intimacy_doc.get("setbacks_and_talk"), Mapping) else {})
+        )
+        raw_anat = intimacy_doc.get("anatomy_excluded") or body_sec.get("anatomy_excluded") or []
+        if isinstance(raw_anat, list):
+            anat_excl = [_one_line(a, 14) for a in raw_anat if _one_line(a, 14)]
+
+    # 36B-9: compact <=40-char anatomy exclusion / refractory / discomfort cue
+    parts_36b9: list[str] = []
+    if anat_excl:
+        parts_36b9.append("解剖排除:" + "/".join(anat_excl[:2]))
+    ref_until_dt = _parse_iso(body_sec.get("refractory_until"))
+    ref_beats = body_sec.get("refractory_beats_left")
+    refractory_on = bool(
+        body_sec.get("refractory_active") is True
+        or (ref_until_dt is not None and moment < ref_until_dt)
+        or (isinstance(ref_beats, int) and not isinstance(ref_beats, bool) and ref_beats > 0)
+    )
+    if refractory_on:
+        parts_36b9.append("不应期休整")
+    disc_key = str(body_sec.get("discomfort") or "none").strip().lower()
+    if disc_key in _INTIMACY_DISCOMFORT_ZH:
+        parts_36b9.append(_INTIMACY_DISCOMFORT_ZH[disc_key])
+    seg_36b9 = _truncate_section("身体制约:" + "·".join(parts_36b9), 40) if parts_36b9 else ""
+
+    # 36B-11: compact <=40-char mishap cues
+    raw_mishaps = setbacks_sec.get("active_mishap_cues")
+    if not isinstance(raw_mishaps, list):
+        raw_mishaps = setbacks_sec.get("mishap_cues") if isinstance(setbacks_sec.get("mishap_cues"), list) else []
+    mishap_lbls: list[str] = []
+    for mh in raw_mishaps:
+        mk = (
+            str(mh.get("mishap") or mh.get("kind") or "").strip().upper()
+            if isinstance(mh, Mapping)
+            else str(mh or "").strip().upper()
+        )
+        if not mk:
+            continue
+        mlbl = _INTIMACY_MISHAP_ZH.get(mk, _one_line(mk, 10))
+        if mlbl and mlbl not in mishap_lbls:
+            mishap_lbls.append(mlbl)
+    seg_mishap = (
+        _truncate_section("小插曲:" + "/".join(mishap_lbls[:2]) + "(自然停顿)", 40)
+        if mishap_lbls
+        else ""
+    )
+
+    # 36B-3: compact <=40-char AFTERCARE care needs
+    seg_aftercare = ""
+    if permit_state == "AFTERCARE":
+        care_needs: list[str] = []
+        for raw_cn_src in (rec.get("care_needs"), rec.get("aftercare_needs"), intimacy_doc.get("aftercare_needs")):
+            if isinstance(raw_cn_src, list):
+                for cn in raw_cn_src:
+                    cn_s = _one_line(cn, 10)
+                    if cn_s and cn_s not in care_needs:
+                        care_needs.append(cn_s)
+        raw_chores = space_sec.get("chores") if isinstance(space_sec.get("chores"), list) else []
+        for ch in raw_chores:
+            ch_lbl = _INTIMACY_CHORE_ZH.get(str(ch or "").strip().lower(), _one_line(ch, 8))
+            if ch_lbl and ch_lbl not in care_needs:
+                care_needs.append(ch_lbl)
+        cprefs = body_sec.get("care_preferences") if isinstance(body_sec.get("care_preferences"), Mapping) else {}
+        for ck, clbl in _INTIMACY_CARE_PREF_ZH.items():
+            if cprefs.get(ck) is True and clbl not in care_needs:
+                care_needs.append(clbl)
+        thirst_v = body_sec.get("thirst")
+        if isinstance(thirst_v, (int, float)) and not isinstance(thirst_v, bool) and thirst_v > 0 and "温水" not in care_needs:
+            care_needs.append("温水")
+        sore_v = body_sec.get("soreness")
+        if isinstance(sore_v, (int, float)) and not isinstance(sore_v, bool) and sore_v > 0 and "轻缓安抚" not in care_needs:
+            care_needs.append("轻缓安抚")
+        if not care_needs:
+            care_needs = ["温水", "轻缓安抚"]
+        seg_aftercare = _truncate_section("事后照料:" + "/".join(care_needs[:3]), 40)
+
+    # 36B-11: compact <=40-char outside-scene boundary talk (never opens a scene)
+    seg_outside = ""
+    lot = setbacks_sec.get("last_outside_talk")
+    if isinstance(lot, Mapping) and (lot.get("is_scene_invitation") is False or lot.get("topic")):
+        t_raw = str(lot.get("topic") or "BOUNDARY").strip().upper()
+        t_zh = _INTIMACY_OUTSIDE_TOPIC_ZH.get(t_raw, _one_line(lot.get("topic"), 10) or "边界")
+        seg_outside = _truncate_section(f"场外谈{t_zh}(非开场邀请)", 40)
 
     if not gate_open or permit_state != "ACTIVE":
-        state_zh = {"PAUSED": "已暂停", "AFTERCARE": "事后安抚期"}.get(permit_state, "")
+        state_zh = {"PAUSED": "已暂停", "AFTERCARE": "事后安抚期", "EXPIRED": "已过期"}.get(permit_state, "")
         extra_state = f"；当前场景状态={state_zh}" if state_zh else ""
+        extra_bits: list[str] = []
+        if seg_aftercare:
+            extra_bits.append(seg_aftercare)
+        if seg_outside:
+            extra_bits.append(seg_outside)
+        if seg_36b9 and (permit_state in ("PAUSED", "AFTERCARE") or gate_open):
+            extra_bits.append(seg_36b9)
+        if seg_mishap and permit_state == "PAUSED":
+            extra_bits.append(seg_mishap)
+        extra_tail = ("；" + "；".join(extra_bits)) if extra_bits else ""
         return (
             "- 36B成年亲密边界：当前处于日常非露骨边界"
-            f"（成年门未开或双向同意许可未激活{extra_state}；场外聊边界不自动开启场景）。"
+            f"（成年门未开或双向同意许可未激活{extra_state}{extra_tail}；场外聊边界不自动开启场景）。"
         )
 
     if effective_tier not in ("FADE_OUT", "SUGGESTIVE", "EXPLICIT"):
         effective_tier = "FADE_OUT"
     cats_text = "、".join(menu_cats[:6]) if menu_cats else "以当前双向许可限定范围为准"
+    active_extras = [s for s in (seg_36b9, seg_mishap) if s]
+    active_extra_tail = ("；" + "；".join(active_extras)) if active_extras else ""
     return (
         f"- 36B成年亲密边界（双向许可激活）：生效呈现尺度={effective_tier}；"
-        f"隐私环境={privacy_desc}；双方菜单交集=[{cats_text}]；"
+        f"隐私环境={privacy_desc}；双方菜单交集=[{cats_text}]{active_extra_tail}；"
         "实时硬规则：任一方说出停止词（如停下/不要了/红灯/stop）必须即刻无条件停下（可调 stop_scene），"
         "严禁伪装高潮或对伴侣表现打分。"
     )
+
+
+_FIRST_ROOM_DELTA_CUE_WORDS = (
+    "周年", "纪念日", "第一天", "首日", "刚搬来", "当初", "头一天",
+    "屋里", "房间", "变化", "以前", "刚来", "布置", "家具", "初居", "重逢",
+)
+_SEASON_YEAR_RE = re.compile(r"(20\d{2})")
+
+
+def _season_token_from_label(raw: Any) -> str:
+    txt = str(raw or "").strip().lower()
+    if not txt:
+        return ""
+    if "spring" in txt or "春" in txt:
+        return "spring"
+    if "summer" in txt or "夏" in txt:
+        return "summer"
+    if "autumn" in txt or "fall" in txt or "秋" in txt:
+        return "autumn"
+    if "winter" in txt or "冬" in txt:
+        return "winter"
+    return ""
+
+
+def _season_from_bjt_month(month: int) -> str:
+    if month in (3, 4, 5):
+        return "spring"
+    if month in (6, 7, 8):
+        return "summer"
+    if month in (9, 10, 11):
+        return "autumn"
+    return "winter"
 
 
 def _format_v02_micro_anchors(
@@ -1667,8 +3041,12 @@ def _format_v02_micro_anchors(
     reunion_doc: Optional[Mapping[str, Any]],
     habits_doc: Optional[Mapping[str, Any]],
     plans_doc: Optional[Mapping[str, Any]],
+    home_craft_doc: Optional[Mapping[str, Any]] = None,
+    now_dt: Optional[datetime] = None,
+    incoming_text: str = "",
 ) -> Optional[str]:
     anchors: list[str] = []
+    clean_in = strip_injected_turn_envelope(incoming_text if isinstance(incoming_text, str) else "")
 
     if isinstance(wardrobe_doc, Mapping):
         sel = (
@@ -1697,19 +3075,129 @@ def _format_v02_micro_anchors(
             anchors.append("已存重逢房间锚点")
 
     if isinstance(habits_doc, Mapping):
+        # Ch.92/96: accept legacy ``habits`` / ``habit_book.habits`` AND ``shared_habits`` (list or {"items": [...]})
         habits = habits_doc.get("habits")
         if not isinstance(habits, list) and isinstance(habits_doc.get("habit_book"), Mapping):
             habits = habits_doc["habit_book"].get("habits")
+        if not isinstance(habits, list):
+            raw_sh = habits_doc.get("shared_habits")
+            if isinstance(raw_sh, list):
+                habits = raw_sh
+            elif isinstance(raw_sh, Mapping) and isinstance(raw_sh.get("items"), list):
+                habits = raw_sh["items"]
         if isinstance(habits, list):
             active_h = [
-                _one_line(h.get("title"), 18)
+                _one_line(h.get("title") or h.get("habit_text"), 18)
                 for h in habits
                 if isinstance(h, Mapping)
                 and str(h.get("status") or "active").lower() not in ("retired", "dropped")
-                and h.get("title")
+                and (h.get("title") or h.get("habit_text"))
             ]
             if active_h:
                 anchors.append("共同习惯:「" + "」「".join(active_h[:2]) + "」")
+
+        # Ch.96: surface ``first_room`` delta on anniversary / room cues
+        fr = habits_doc.get("first_room")
+        if (
+            isinstance(fr, Mapping)
+            and fr.get("captured") is True
+            and clean_in
+            and any(cue in clean_in for cue in _FIRST_ROOM_DELTA_CUE_WORDS)
+        ):
+            comp = fr.get("comparison") if isinstance(fr.get("comparison"), Mapping) else fr
+            delta_bits: list[str] = []
+            new_items = [
+                _one_line(x, 12) for x in (comp.get("new_item_names") or fr.get("new_item_names") or [])
+                if _one_line(x, 12)
+            ]
+            new_plants = [
+                _one_line(x, 12) for x in (comp.get("new_plant_names") or fr.get("new_plant_names") or [])
+                if _one_line(x, 12)
+            ]
+            if new_items:
+                delta_bits.append("新添物件(" + "、".join(new_items[:2]) + ")")
+            if new_plants:
+                delta_bits.append("新添绿植(" + "、".join(new_plants[:2]) + ")")
+            item_d = comp.get("item_delta") if comp.get("item_delta") is not None else fr.get("item_delta")
+            furn_d = comp.get("furniture_delta") if comp.get("furniture_delta") is not None else fr.get("furniture_delta")
+            if not new_items and isinstance(item_d, int) and not isinstance(item_d, bool) and item_d != 0:
+                delta_bits.append(f"物件{item_d:+d}")
+            if isinstance(furn_d, int) and not isinstance(furn_d, bool) and furn_d != 0:
+                delta_bits.append(f"家具{furn_d:+d}")
+            if delta_bits:
+                anchors.append("初居变化:" + "/".join(delta_bits[:3]))
+            else:
+                base_loc = _one_line(
+                    (fr.get("baseline") or {}).get("location")
+                    if isinstance(fr.get("baseline"), Mapping)
+                    else fr.get("location"),
+                    12,
+                )
+                anchors.append(f"初居锚点:已留存首日屋景({base_loc})" if base_loc else "初居锚点:已留存首日屋景")
+
+        # Ch.96: wake 1 same-season ``seasonal_volumes`` volume on second-year season reunion
+        vols = habits_doc.get("seasonal_volumes")
+        if isinstance(vols, list) and vols and now_dt is not None:
+            now_bjt = now_dt.astimezone(timezone(timedelta(hours=8)))
+            cur_season = _season_from_bjt_month(now_bjt.month)
+            cur_year = now_bjt.year
+            best_vol: Optional[Mapping[str, Any]] = None
+            best_key = ""
+            for vol in vols:
+                if not isinstance(vol, Mapping):
+                    continue
+                s_lbl = str(vol.get("season_label") or "").strip()
+                if _season_token_from_label(s_lbl) != cur_season:
+                    continue
+                arch_dt = _parse_iso(vol.get("archived_at"))
+                vol_year: Optional[int] = None
+                if arch_dt is not None:
+                    vol_year = arch_dt.astimezone(timezone(timedelta(hours=8))).year
+                else:
+                    ym = _SEASON_YEAR_RE.search(s_lbl) or _SEASON_YEAR_RE.search(str(vol.get("volume_id") or ""))
+                    if ym:
+                        vol_year = int(ym.group(1))
+                if vol_year is None or vol_year >= cur_year:
+                    continue
+                sort_k = str(vol.get("archived_at") or s_lbl or "")
+                if best_vol is None or sort_k >= best_key:
+                    best_vol = vol
+                    best_key = sort_k
+            if best_vol is not None:
+                v_title = _one_line(best_vol.get("title_cn") or best_vol.get("title"), 20)
+                v_lbl = _one_line(best_vol.get("season_label"), 14)
+                if v_title:
+                    anchors.append(f"旧季重逢({v_lbl or cur_season}):《{v_title}》")
+
+    # Ch.92: surface pending unacknowledged ``special_day_keepsakes`` (never expires at midnight)
+    ks_rows: list[Mapping[str, Any]] = []
+    hc_src: Optional[Mapping[str, Any]] = None
+    if isinstance(home_craft_doc, Mapping):
+        hc_src = (
+            home_craft_doc["data"]
+            if isinstance(home_craft_doc.get("data"), Mapping)
+            and "special_day_keepsakes" not in home_craft_doc
+            else home_craft_doc
+        )
+    for src_doc in (hc_src, habits_doc):
+        if isinstance(src_doc, Mapping) and isinstance(src_doc.get("special_day_keepsakes"), list):
+            for krow in src_doc["special_day_keepsakes"]:
+                if isinstance(krow, Mapping):
+                    ks_rows.append(krow)
+    pending_ks = [
+        k for k in ks_rows
+        if k.get("acknowledged") is not True
+        and not k.get("acknowledged_at")
+        and str(k.get("status") or "").strip().lower() not in ("acknowledged", "opened", "dismissed", "archived")
+        and (k.get("title_cn") or k.get("title"))
+    ]
+    if pending_ks:
+        latest_k = pending_ks[-1]
+        k_title = _one_line(latest_k.get("title_cn") or latest_k.get("title"), 20)
+        k_occ = _one_line(latest_k.get("occasion_label_cn") or latest_k.get("occasion_kind"), 10)
+        if k_title:
+            occ_tag = f"({k_occ})" if k_occ else ""
+            anchors.append(f"特别日子留念待收{occ_tag}:「{k_title}」")
 
     if isinstance(plans_doc, Mapping):
         plans = plans_doc.get("plans")
@@ -1740,6 +3228,96 @@ _SUBJ_TIME_MAP = {
 }
 
 
+_RE_BRIDGE_ISO_DT = re.compile(
+    r"\b\d{4}[-/]\d{1,2}[-/]\d{1,2}[T\s]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?\b"
+)
+_RE_BRIDGE_ISO_DATE = re.compile(r"\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b")
+_RE_BRIDGE_ZH_EXACT_DATE = re.compile(r"(?:\d{2,4}年)?\d{1,2}月\d{1,2}[日号]")
+_RE_BRIDGE_CLOCK_TIME = re.compile(
+    r"(?:(?<![\d.])\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM|am|pm))?(?!\d)"
+    r"|(?:凌晨|早上|上午|中午|下午|傍晚|晚上|夜里)?\d{1,2}[点时](?:\d{1,2}分|半|整|一刻|三刻)?)"
+)
+_RE_BRIDGE_QUOTES = re.compile(
+    r'(?:"[^"\n]{1,400}"|“[^”\n]{1,400}”|「[^」\n]{1,400}」|『[^』\n]{1,400}』|«[^»\n]{1,400}»)'
+)
+
+
+def _scrub_bridge_fuzzy_recall_text(text: str, *, keep_gist_only: bool = False) -> str:
+    """Deterministic scrubber delegating to v02_recall_projection._scrub_spontaneous_fuzzy_text."""
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    already_wrapped = raw.startswith(("隐约记得", "大概记得", "大约在"))
+    eff_gist_only = bool(keep_gist_only and not already_wrapped)
+    try:
+        try:
+            from components.life.scripts import v02_recall_projection as _rp_mod
+        except ImportError:
+            import v02_recall_projection as _rp_mod  # type: ignore[no-redef]
+        scrub_fn = getattr(_rp_mod, "_scrub_spontaneous_fuzzy_text", None)
+        if callable(scrub_fn):
+            return str(scrub_fn(raw, keep_gist_only=eff_gist_only))
+    except Exception:
+        pass
+    cleaned = _RE_BRIDGE_QUOTES.sub(" ", raw)
+    cleaned = _RE_BRIDGE_ISO_DT.sub(" ", cleaned)
+    cleaned = _RE_BRIDGE_ISO_DATE.sub(" ", cleaned)
+    cleaned = _RE_BRIDGE_ZH_EXACT_DATE.sub(" ", cleaned)
+    cleaned = _RE_BRIDGE_CLOCK_TIME.sub(" ", cleaned)
+    for qch in ('"', "“", "”", "「", "」", "『", "』", "«", "»"):
+        cleaned = cleaned.replace(qch, " ")
+    cleaned = " ".join(cleaned.split()).strip(" ,，.。;；:：、-—~")
+    if eff_gist_only and cleaned:
+        return f"隐约记得有过与{cleaned[:48]}相关的大致印象（具体日期与原话已记不清）"
+    return cleaned
+
+
+def _bridge_fuzzy_period_label(occurred_dt: datetime) -> str:
+    local_day = occurred_dt.astimezone(timezone(timedelta(hours=8))).date()
+    part_of_month = (
+        "上旬" if local_day.day <= 10 else ("中旬" if local_day.day <= 20 else "下旬")
+    )
+    return f"{local_day.year}年{local_day.month}月{part_of_month}前后"
+
+
+def _recall_item_matches_archive_window(
+    item: Mapping[str, Any],
+    *,
+    consulted_archive_refs: Sequence[str],
+    consulted_archive_topics: Sequence[str],
+) -> bool:
+    refs_low = {str(r).strip().lower() for r in (consulted_archive_refs or ()) if str(r).strip()}
+    topics_low = [str(t).strip().lower() for t in (consulted_archive_topics or ()) if str(t).strip()]
+    if not refs_low and not topics_low:
+        return False
+    id_cands = {
+        str(item.get(k) or "").strip().lower()
+        for k in ("memory_id", "id", "episode_key", "archive_ref", "keepsake_ref", "source_ref")
+        if str(item.get(k) or "").strip()
+    }
+    raw_srefs = item.get("source_refs")
+    if isinstance(raw_srefs, Sequence) and not isinstance(raw_srefs, (str, bytes)):
+        for elem in raw_srefs:
+            if isinstance(elem, str) and elem.strip():
+                id_cands.add(elem.strip().lower())
+    if refs_low and (id_cands & refs_low):
+        return True
+    date_txt = str(item.get("exact_date") or item.get("occurred_at") or item.get("created_at") or "").strip().lower()
+    if refs_low and date_txt:
+        for r_tok in refs_low:
+            if len(r_tok) >= 4 and r_tok in date_txt:
+                return True
+    haystack = " ".join(
+        str(item.get(k) or "").strip().lower()
+        for k in ("topic", "title", "exact_detail", "projected_text", "gist_summary", "content")
+        if str(item.get(k) or "").strip()
+    )
+    for t_kw in topics_low:
+        if len(t_kw) >= 2 and t_kw in haystack:
+            return True
+    return False
+
+
 def _format_v02_v03_epistemic_and_clock_micro(
     *,
     v03_clock: Optional[Mapping[str, Any]],
@@ -1748,6 +3326,11 @@ def _format_v02_v03_epistemic_and_clock_micro(
     autonomy_doc: Optional[Mapping[str, Any]],
     common_ground_doc: Optional[Mapping[str, Any]],
     recall_doc: Optional[Mapping[str, Any]],
+    multiday_exact_recalls: Optional[Sequence[Mapping[str, Any]]] = None,
+    now_dt: Optional[datetime] = None,
+    consulted_archive_refs: Sequence[str] = (),
+    consulted_archive_topics: Sequence[str] = (),
+    archive_source_cn: str = "旧手账",
 ) -> Optional[str]:
     """Concise 1-sentence micro-summaries for subjective clock/dwell, SENT_PENDING_ACK!=READ, and PENDING_CLARIFICATION."""
     cues: list[str] = []
@@ -1849,10 +3432,28 @@ def _format_v02_v03_epistemic_and_clock_micro(
                 f"共同认知待确认（{pending_items[0]}）：看到物件位置变了或不在原位可自然确认一句，不脑补全知"
             )
 
-    # 4. v02_recall_projection real fuzzy RANGE/GIST cues & tombstone boundary
+    # 4a. Day 2-14 EXACT multi-day lived episodes (excluding already-shown today traces)
+    if multiday_exact_recalls:
+        exact_bits: list[str] = []
+        for rec in multiday_exact_recalls[:3]:
+            if not isinstance(rec, Mapping):
+                continue
+            raw_date = str(rec.get("exact_date") or rec.get("occurred_at") or "").strip()
+            mmdd = raw_date[5:10] if len(raw_date) >= 10 and raw_date[4] == "-" else ""
+            raw_sum = _one_line_clean(rec.get("summary") or rec.get("topic"), 32)
+            if not raw_sum:
+                continue
+            bit = f"{mmdd} {raw_sum}" if mmdd and mmdd not in raw_sum else raw_sum
+            if bit not in exact_bits:
+                exact_bits.append(bit)
+        if exact_bits:
+            cues.append("近几日亲历记忆：" + "；".join(exact_bits[:3]))
+
+    # 4. v02_recall_projection two-stage >14d fuzzy RANGE/GIST cues, archive-consult unlock & tombstone boundary
     if isinstance(recall_doc, Mapping):
         cc = recall_doc.get("clarity_counts") if isinstance(recall_doc.get("clarity_counts"), Mapping) else {}
         fuzzy_snippets: list[str] = []
+        archive_snippets: list[str] = []
         raw_items_pool: list[Mapping[str, Any]] = []
         for pool_key in ("direct_recall_items", "surfaceable_memories", "items"):
             raw_pool = recall_doc.get(pool_key)
@@ -1861,9 +3462,29 @@ def _format_v02_v03_epistemic_and_clock_micro(
                 if raw_items_pool:
                     break
         if not raw_items_pool and isinstance(recall_doc.get("memories"), Mapping):
-            raw_items_pool.extend(
-                v for v in recall_doc["memories"].values() if isinstance(v, Mapping)
-            )
+            for mem_k, mem_v in sorted(recall_doc["memories"].items()):
+                if isinstance(mem_v, Mapping):
+                    row_copy = dict(mem_v)
+                    row_copy.setdefault("memory_id", str(mem_k))
+                    raw_items_pool.append(row_copy)
+
+        eff_now_dt = now_dt or datetime.now(tz=timezone.utc)
+        eff_now_iso = eff_now_dt.isoformat()
+        clean_src_cn = _one_line(archive_source_cn or "旧手账", 12) or "旧手账"
+        has_window_query = bool(
+            any(str(r).strip() for r in (consulted_archive_refs or ()))
+            or any(str(t).strip() for t in (consulted_archive_topics or ()))
+        )
+        rp_project_fn = None
+        try:
+            try:
+                from components.life.scripts import v02_recall_projection as _rp_item_mod
+            except ImportError:
+                import v02_recall_projection as _rp_item_mod  # type: ignore[no-redef]
+            rp_project_fn = getattr(_rp_item_mod, "project_memory_item", None)
+        except Exception:
+            rp_project_fn = None
+
         for item in raw_items_pool:
             if (
                 item.get("deleted")
@@ -1874,21 +3495,124 @@ def _format_v02_v03_epistemic_and_clock_micro(
             ):
                 continue
             lvl = str(item.get("clarity") or item.get("clarity_level") or item.get("level") or "").strip().upper()
-            if lvl not in ("RANGE", "GIST"):
+            if lvl == "UNAVAILABLE":
                 continue
-            snippet = _one_line(
-                item.get("projected_text") or item.get("gist_summary") or item.get("topic"),
-                38,
+
+            occ_dt = _parse_iso(
+                item.get("occurred_at")
+                or item.get("exact_date")
+                or item.get("created_at")
+                or item.get("valid_from")
             )
-            if snippet and snippet not in fuzzy_snippets:
+            raw_elapsed = item.get("elapsed_days")
+            if isinstance(raw_elapsed, (int, float)) and not isinstance(raw_elapsed, bool):
+                elapsed_days: Optional[float] = float(raw_elapsed)
+            elif occ_dt is not None:
+                elapsed_days = max(0.0, (eff_now_dt - occ_dt).total_seconds() / 86400.0)
+            else:
+                elapsed_days = None
+
+            item_pre_checked = bool(
+                item.get("reconstructed_from_archive") is True
+                or str(item.get("attribution_mode") or "").strip().upper() == "CHECKED_RECORD_NOT_SPONTANEOUS_MEMORY"
+            )
+            item_window_hit = (
+                _recall_item_matches_archive_window(
+                    item,
+                    consulted_archive_refs=consulted_archive_refs,
+                    consulted_archive_topics=consulted_archive_topics,
+                )
+                if has_window_query
+                else False
+            )
+            is_archive_unlocked = item_window_hit or (item_pre_checked and not has_window_query)
+
+            if is_archive_unlocked and (elapsed_days is None or elapsed_days > 14.0 or item_pre_checked):
+                prov_cn = _one_line(item.get("archive_provenance_cn"), 18) or f"刚翻过{clean_src_cn}"
+                if not prov_cn.startswith("刚翻过"):
+                    prov_cn = f"刚翻过{clean_src_cn}"
+                raw_exact = str(
+                    item.get("projected_text")
+                    or item.get("exact_detail")
+                    or item.get("content")
+                    or item.get("gist_summary")
+                    or item.get("topic")
+                    or ""
+                ).strip()
+                if raw_exact:
+                    if raw_exact.startswith("[刚翻过") or raw_exact.startswith("刚翻过"):
+                        arch_snip = _one_line_clean(raw_exact, 54)
+                    else:
+                        arch_snip = _one_line_clean(f"[{prov_cn}] {raw_exact}", 54)
+                    if arch_snip and arch_snip not in archive_snippets and len(archive_snippets) < 2:
+                        archive_snippets.append(arch_snip)
+                continue
+
+            # Spontaneous recall without archive consult: <=14d EXACT belongs to multiday_exact_recalls;
+            # any >14d memory MUST be downgraded to fuzzy RANGE/GIST with exact dates/quotes scrubbed.
+            if elapsed_days is not None and elapsed_days <= 14.0 and lvl in ("EXACT", ""):
+                continue
+            if lvl == "EXACT" and elapsed_days is None:
+                continue
+
+            projected_view: Mapping[str, Any] = item
+            if callable(rp_project_fn) and (
+                lvl not in ("RANGE", "GIST")
+                or (not item.get("projected_text") and occ_dt is not None)
+            ):
+                try:
+                    proj_cand = rp_project_fn(item, now_iso=eff_now_iso, consulted_archive=False)
+                    if isinstance(proj_cand, Mapping):
+                        projected_view = proj_cand
+                        lvl = str(projected_view.get("clarity") or lvl).strip().upper()
+                except Exception:
+                    projected_view = item
+
+            if lvl not in ("RANGE", "GIST"):
+                if elapsed_days is not None and elapsed_days > 14.0:
+                    lvl = "RANGE" if elapsed_days <= 365.0 else "GIST"
+                else:
+                    continue
+
+            raw_candidate = str(
+                projected_view.get("projected_text")
+                or projected_view.get("gist_summary")
+                or item.get("gist_summary")
+                or item.get("exact_detail")
+                or item.get("topic")
+                or ""
+            ).strip()
+            scrubbed = _scrub_bridge_fuzzy_recall_text(
+                raw_candidate,
+                keep_gist_only=(lvl == "GIST"),
+            )
+            if lvl == "RANGE" and scrubbed and not any(
+                tok in scrubbed for tok in ("大约在", "大概记得", "上旬", "中旬", "下旬")
+            ):
+                fdr = projected_view.get("fuzzy_date_range") or item.get("fuzzy_date_range")
+                p_lbl = (
+                    str(fdr.get("period_label") or "").strip()
+                    if isinstance(fdr, Mapping)
+                    else ""
+                )
+                if not p_lbl and occ_dt is not None:
+                    p_lbl = _bridge_fuzzy_period_label(occ_dt)
+                if p_lbl:
+                    scrubbed = f"大约在{p_lbl}：{scrubbed}"
+
+            snippet = _one_line_clean(scrubbed, 42)
+            if snippet and snippet not in fuzzy_snippets and len(fuzzy_snippets) < 2:
                 fuzzy_snippets.append(snippet)
-            if len(fuzzy_snippets) >= 2:
+            if len(fuzzy_snippets) >= 2 and len(archive_snippets) >= 2:
                 break
+
+        if archive_snippets:
+            cues.append("查档核对记忆：" + "；".join(archive_snippets[:2]))
         if fuzzy_snippets:
             cues.append(
                 "久远日常记忆（大概印象，不伪造逐字原话）：" + "；".join(fuzzy_snippets[:2])
             )
-        elif int(cc.get("GIST") or 0) > 0 or int(cc.get("RANGE") or 0) > 0:
+        elif not archive_snippets and (int(cc.get("GIST") or 0) > 0 or int(cc.get("RANGE") or 0) > 0):
             cues.append("久远日常记忆以大概印象与区间回忆为准，不伪造逐字原话")
         ts_cnt = int(cc.get("TOMBSTONED") or recall_doc.get("tombstone_count") or 0)
         if ts_cnt == 0:
@@ -2157,11 +3881,15 @@ def _format_high_priority_interactive(
     moment = now_dt or datetime.now(tz=timezone.utc)
     cues: list[str] = []
 
-    # 1. Active temporary_game (never truncated off by v04 bits[:5])
+    # 1. Active temporary_game (never truncated off by v04 bits[:5]; respect 15m expires_at offline)
     if isinstance(v04_ep, Mapping):
         tg = v04_ep.get("temporary_game") if isinstance(v04_ep.get("temporary_game"), Mapping) else {}
         tg_st = str(tg.get("status") or tg.get("state") or "").strip().lower()
         tg_active = tg.get("active") is True or tg_st in ("active", "playing", "running")
+        if tg_active and tg.get("expires_at"):
+            tg_exp = _parse_iso(tg.get("expires_at"))
+            if tg_exp is not None and moment >= tg_exp:
+                tg_active = False
         if tg_active:
             g_kind = _one_line(tg.get("game_kind") or tg.get("mode") or tg.get("rule_summary") or tg.get("rule") or tg.get("title") or "十分钟小游戏", 20)
             prop_lbl = _one_line(tg.get("prop_label"), 18)
@@ -2477,6 +4205,184 @@ def _extract_v04_temp_label(
     return "", False
 
 
+_PRIVATE_OR_CASUAL_WRITING_MARKERS: tuple[str, ...] = (
+    "个人故事",
+    "写故事",
+    "讲个故事",
+    "写小说",
+    "小说",
+    "随笔",
+    "散文",
+    "写日记",
+    "私密日记",
+    "个人创作",
+    "写首诗",
+    "日常闲聊",
+)
+_WORLD_CLAIM_REPORTED_INTENT_WORDS: tuple[str, ...] = (
+    "核实传闻",
+    "传闻核实",
+    "外部传闻",
+    "核实消息",
+    "求证传闻",
+    "查证传闻",
+    "核对传闻",
+    "消息核实",
+    "报道核实",
+    "核实一下听说",
+    "查证消息",
+)
+_WORK_NOTE_INTENT_WORDS: tuple[str, ...] = (
+    "整理纪要",
+    "会议纪要",
+    "工作纪要",
+    "工作笔记",
+    "方案说明",
+    "工作说明",
+    "改稿",
+    "修改稿件",
+    "审稿",
+    "先说结论",
+    "汇报",
+    "工作总结",
+    "提纲",
+)
+
+
+def _infer_active_preference_scope(incoming_text: str, active_channel: str = "") -> str:
+    """Ch.133 pure deterministic zero-LLM scope classifier for scoped_preferences.
+
+    Casual chat, personal stories, novels, essays, and diaries default strictly to
+    ``"casual_or_private"`` (zero scoped_preferences injected).  Only explicit work
+    channel or clear work-note / draft-revision / briefing intent returns ``"work_note"``
+    (or ``"world_claim_reported"`` for external rumor verification).
+    """
+    clean = strip_injected_turn_envelope(
+        incoming_text if isinstance(incoming_text, str) else ""
+    ).strip()
+    ch = str(active_channel or "").strip().lower()
+
+    if ch == "world_claim_reported":
+        return "world_claim_reported"
+    if ch in ("casual", "casual_chat", "private_story", "diary", "casual_or_private"):
+        return "casual_or_private"
+
+    if clean and any(kw in clean for kw in _WORLD_CLAIM_REPORTED_INTENT_WORDS):
+        if ch not in ("work", "work_note") and any(
+            mk in clean for mk in _PRIVATE_OR_CASUAL_WRITING_MARKERS
+        ):
+            return "casual_or_private"
+        return "world_claim_reported"
+
+    if ch in ("work", "work_note", "workbench", "workbench_collab"):
+        return "work_note"
+
+    if not clean:
+        return "casual_or_private"
+    if any(mk in clean for mk in _PRIVATE_OR_CASUAL_WRITING_MARKERS):
+        return "casual_or_private"
+    if any(kw in clean for kw in _WORK_NOTE_INTENT_WORDS):
+        return "work_note"
+    return "casual_or_private"
+
+
+def _read_scoped_preferences_for_active_scope_zero_write(
+    *,
+    active_scope: str,
+    day_root: Optional[Path],
+    v04_ep: Optional[Mapping[str, Any]],
+    blocked_ids: Optional[set[str]] = None,
+    barrier: Optional[Mapping[str, Any]] = None,
+) -> list[Mapping[str, Any]]:
+    """Zero-write scoped_preferences reader gated by active scene scope and Forget Barrier."""
+    if active_scope not in ("work_note", "world_claim_reported"):
+        return []
+
+    eff_barrier: Mapping[str, Any] = barrier if isinstance(barrier, Mapping) else {}
+    if not eff_barrier and day_root is not None:
+        try:
+            from components.life.scripts import v02_representation_lease_forget as _rlf_sp
+            loaded_b = _rlf_sp.load_unified_forget_barrier_readonly(day_root)
+            if isinstance(loaded_b, Mapping):
+                eff_barrier = loaded_b
+            else:
+                return []
+        except Exception:
+            return []
+    if eff_barrier.get("fail_closed"):
+        return []
+
+    eff_blocked: set[str] = set(blocked_ids or ())
+    if isinstance(eff_barrier.get("blocked_ids"), (set, frozenset, list, tuple)):
+        eff_blocked.update(str(x).strip() for x in eff_barrier["blocked_ids"] if str(x).strip())
+    barrier_on = bool(eff_blocked or eff_barrier.get("barrier_active"))
+
+    allowed_scopes = (
+        frozenset({"work_note", "work_revision", "partner_explanation"})
+        if active_scope == "work_note"
+        else frozenset({"world_claim_reported"})
+    )
+
+    raw_rows: list[Mapping[str, Any]] = []
+    used_scene_reader = False
+    if day_root is not None:
+        epl_mod: Any = None
+        try:
+            from components.life.scripts import v04_elastic_play_learning as epl_mod  # type: ignore[no-redef]
+        except Exception:
+            try:
+                import v04_elastic_play_learning as epl_mod  # type: ignore[no-redef]
+            except Exception:
+                epl_mod = None
+        reader = (
+            getattr(epl_mod, "read_scoped_preferences_for_scene_zero_write", None)
+            if epl_mod is not None
+            else None
+        )
+        if callable(reader):
+            try:
+                res = reader(day_root, active_scene_scope=active_scope)
+                used_scene_reader = True
+                if isinstance(res, list):
+                    raw_rows.extend(r for r in res if isinstance(r, Mapping))
+                if not raw_rows and active_scope == "work_note":
+                    for compat_sc in ("work_revision", "partner_explanation"):
+                        res_c = reader(day_root, active_scene_scope=compat_sc)
+                        if isinstance(res_c, list):
+                            raw_rows.extend(r for r in res_c if isinstance(r, Mapping))
+            except Exception:
+                used_scene_reader = False
+                raw_rows = []
+
+    has_disk_ep = bool(day_root is not None and (day_root / "phone" / "v04_elastic_play.json").is_file())
+    if (not used_scene_reader or (not raw_rows and not has_disk_ep)) and isinstance(v04_ep, Mapping):
+        prefs = v04_ep.get("scoped_preferences")
+        if isinstance(prefs, Mapping):
+            prefs = list(prefs.values())
+        if isinstance(prefs, list):
+            raw_rows.extend(r for r in prefs if isinstance(r, Mapping))
+
+    matched: list[Mapping[str, Any]] = []
+    for pr in raw_rows:
+        if not isinstance(pr, Mapping):
+            continue
+        if str(pr.get("status") or "active").strip().lower() in (
+            "revoked",
+            "expired",
+            "inactive",
+            "deleted",
+            "tombstoned",
+        ):
+            continue
+        sc = str(pr.get("locked_scope") or pr.get("scope") or pr.get("domain") or "").strip().lower()
+        if sc not in allowed_scopes:
+            continue
+        if barrier_on and _entry_hits_forget_barrier(pr, eff_blocked, barrier=eff_barrier):
+            continue
+        matched.append(pr)
+    return matched
+
+
 def _format_v04_neighborhood_and_elastic(
     *,
     v04_nb: Optional[Mapping[str, Any]],
@@ -2484,6 +4390,11 @@ def _format_v04_neighborhood_and_elastic(
     now_dt: Optional[datetime] = None,
     incoming_text: str = "",
     include_private: bool = False,
+    active_channel: str = "",
+    day_root: Optional[Path] = None,
+    blocked_ids: Optional[set[str]] = None,
+    barrier: Optional[Mapping[str, Any]] = None,
+    npc_present: bool = False,
 ) -> Optional[str]:
     """Compact spoiler-safe v0.4 neighborhood & elastic-play hints (never leaks prepared_waiting).
 
@@ -2789,10 +4700,19 @@ def _format_v04_neighborhood_and_elastic(
                 bits.append("店主近况:" + "；".join(shop_bits[:3]))
 
     if isinstance(v04_ep, Mapping):
+        moment_v04 = now_dt or datetime.now(tz=timezone.utc)
+        clean_in_v04 = strip_injected_turn_envelope(
+            incoming_text if isinstance(incoming_text, str) else ""
+        )
         # Ch.53 §二: an active fantasy frame is shared play only -- state the physical
-        # boundary plainly so the scene never rewrites the real room.
+        # boundary plainly so the scene never rewrites the real room (respect 15m TTL offline).
         tg = v04_ep.get("temporary_game") if isinstance(v04_ep.get("temporary_game"), Mapping) else {}
-        if tg.get("active") is True:
+        tg_live = tg.get("active") is True
+        if tg_live and tg.get("expires_at"):
+            tg_exp_v04 = _parse_iso(tg.get("expires_at"))
+            if tg_exp_v04 is not None and moment_v04 >= tg_exp_v04:
+                tg_live = False
+        if tg_live:
             fict_role = _one_line(tg.get("fictional_role_cn"), 20)
             if fict_role:
                 prop_lbl = _one_line(tg.get("prop_label") or tg.get("game_kind"), 16) or "道具"
@@ -2803,8 +4723,17 @@ def _format_v04_neighborhood_and_elastic(
         dd_txt = _one_line(dd.get("direction") or dd.get("theme") or dd.get("title") or dd.get("summary"), 22)
         if dd_txt and dd_st not in ("none", "cleared", "dropped", "expired", "abandoned"):
             bits.append(f"今日弹性方向:「{dd_txt}」(非硬排班)")
+        # Ch.49: active offline_gap_notice / interrupt_note (0 chars when idle)
+        if dd_st not in ("cleared", "dropped", "expired", "abandoned"):
+            offline_gap = _one_line(dd.get("offline_gap_notice"), 34)
+            if offline_gap:
+                bits.append(f"离线断点:{offline_gap}")
+            intr_note = _one_line(dd.get("interrupt_note"), 24)
+            if intr_note:
+                bits.append(f"中途暂搁:{intr_note}")
 
-        # Latest shared_notebook entry
+        # Ch.78 + Ch.49: Latest shared_notebook entry / outline card / concurrent branch;
+        # silence when untouched >14d unless referenced by incoming_text.
         snb = v04_ep.get("shared_notebook")
         nb_entries: list[Any] = []
         if isinstance(snb, Mapping):
@@ -2814,28 +4743,146 @@ def _format_v04_neighborhood_and_elastic(
                 nb_entries = [snb["latest_entry"]]
         elif isinstance(snb, list):
             nb_entries = snb
-        if nb_entries:
-            last_nb = nb_entries[-1]
-            if isinstance(last_nb, Mapping):
-                nb_txt = _one_line(last_nb.get("text") or last_nb.get("body") or last_nb.get("content") or last_nb.get("title"), 26)
-                if nb_txt:
-                    bits.append(f"共享小本子:「{nb_txt}」")
-            elif isinstance(last_nb, str) and last_nb.strip():
-                bits.append(f"共享小本子:「{_one_line(last_nb, 26)}」")
+        last_nb = nb_entries[-1] if nb_entries else None
+        outline_card: Optional[Mapping[str, Any]] = None
+        if isinstance(snb, Mapping) and isinstance(snb.get("outline_card"), Mapping):
+            outline_card = snb["outline_card"]
+        elif isinstance(last_nb, Mapping) and any(
+            last_nb.get(k) for k in ("premise_cn", "settled_points", "open_slot_cn", "divergent_notes")
+        ):
+            outline_card = last_nb
+        has_branch = bool(isinstance(snb, Mapping) and snb.get("has_concurrent_branch") is True)
 
-        prefs = v04_ep.get("scoped_preferences")
-        if isinstance(prefs, Mapping):
-            prefs = list(prefs.values())
-        if isinstance(prefs, list):
+        nb_latest_dt: Optional[datetime] = None
+        for ts_cand in (
+            snb.get("updated_at") if isinstance(snb, Mapping) else None,
+            outline_card.get("updated_at") if isinstance(outline_card, Mapping) else None,
+            (last_nb.get("updated_at") or last_nb.get("created_at")) if isinstance(last_nb, Mapping) else None,
+        ):
+            parsed_ts = _parse_iso(ts_cand)
+            if parsed_ts is not None and (nb_latest_dt is None or parsed_ts > nb_latest_dt):
+                nb_latest_dt = parsed_ts
+
+        nb_stale = bool(
+            nb_latest_dt is not None
+            and (moment_v04 - nb_latest_dt).total_seconds() > 14 * 86400
+        )
+        nb_referenced = False
+        if nb_stale and clean_in_v04:
+            if any(
+                kw in clean_in_v04
+                for kw in ("小本子", "共享小本子", "合写", "共写", "大纲", "大纲卡", "分枝", "分支", "笔记")
+            ):
+                nb_referenced = True
+            else:
+                ref_texts: list[str] = []
+                if isinstance(last_nb, Mapping):
+                    ref_texts.append(str(last_nb.get("text") or last_nb.get("title") or ""))
+                elif isinstance(last_nb, str):
+                    ref_texts.append(last_nb)
+                if isinstance(outline_card, Mapping):
+                    ref_texts.append(str(outline_card.get("premise_cn") or ""))
+                    ref_texts.append(str(outline_card.get("open_slot_cn") or ""))
+                for rtxt in ref_texts:
+                    for tok in re.findall(r"[\u4e00-\u9fff]{2,}|[a-zA-Z0-9_-]{3,}", rtxt):
+                        if tok in clean_in_v04:
+                            nb_referenced = True
+                            break
+                    if nb_referenced:
+                        break
+
+        if not nb_stale or nb_referenced:
+            branch_tag = "(有并行分枝)" if has_branch else ""
+            if isinstance(outline_card, Mapping):
+                card_parts: list[str] = []
+                prem = _one_line(outline_card.get("premise_cn"), 18)
+                if prem:
+                    card_parts.append(f"前提:{prem}")
+                pts = [
+                    _one_line(p, 12) for p in (outline_card.get("settled_points") or [])
+                    if _one_line(p, 12)
+                ]
+                if pts:
+                    card_parts.append(f"已定({len(pts)}):{pts[0]}")
+                oslot = _one_line(outline_card.get("open_slot_cn"), 16)
+                if oslot:
+                    card_parts.append(f"留白:{oslot}")
+                dnotes = [
+                    n for n in (outline_card.get("divergent_notes") or [])
+                    if isinstance(n, (Mapping, str))
+                ]
+                if dnotes:
+                    card_parts.append(f"分歧注{len(dnotes)}条")
+                if card_parts:
+                    bits.append(f"共享小本子大纲卡:{'/'.join(card_parts[:3])}{branch_tag}")
+                elif last_nb is not None:
+                    nb_txt = _one_line(
+                        last_nb.get("text") or last_nb.get("body") or last_nb.get("content") or last_nb.get("title")
+                        if isinstance(last_nb, Mapping)
+                        else last_nb,
+                        26,
+                    )
+                    if nb_txt:
+                        bits.append(f"共享小本子:「{nb_txt}」{branch_tag}")
+            elif last_nb is not None:
+                if isinstance(last_nb, Mapping):
+                    nb_txt = _one_line(last_nb.get("text") or last_nb.get("body") or last_nb.get("content") or last_nb.get("title"), 26)
+                    if nb_txt:
+                        bits.append(f"共享小本子:「{nb_txt}」{branch_tag}")
+                elif isinstance(last_nb, str) and last_nb.strip():
+                    bits.append(f"共享小本子:「{_one_line(last_nb, 26)}」{branch_tag}")
+            elif has_branch:
+                bits.append("共享小本子:有并行分枝待并看")
+
+        # Ch.115: open / torn tiebreaker_lots (0 chars when empty/idle)
+        lots_raw = v04_ep.get("tiebreaker_lots")
+        if isinstance(lots_raw, list) and lots_raw:
+            lot_rows = [row for row in lots_raw if isinstance(row, Mapping)]
+            if lot_rows:
+                last_lot = lot_rows[-1]
+                if last_lot.get("torn_for_true_heart") is True:
+                    true_c = _one_line(
+                        last_lot.get("true_heart_choice") or last_lot.get("picked_option"), 18
+                    )
+                    if true_c:
+                        bits.append(f"抽签已撕票改选:「{true_c}」(零亏欠)")
+                else:
+                    picked_c = _one_line(last_lot.get("picked_option"), 16)
+                    opt_a = _one_line(last_lot.get("option_a"), 12)
+                    opt_b = _one_line(last_lot.get("option_b"), 12)
+                    if picked_c:
+                        pair_tag = f"({opt_a}/{opt_b})" if (opt_a and opt_b) else ""
+                        bits.append(f"抽签结果:「{picked_c}」{pair_tag}(可随心撕票)")
+
+        active_pref_scope = _infer_active_preference_scope(
+            incoming_text, active_channel=active_channel
+        )
+        if active_pref_scope in ("work_note", "world_claim_reported"):
+            scoped_rows = _read_scoped_preferences_for_active_scope_zero_write(
+                active_scope=active_pref_scope,
+                day_root=day_root,
+                v04_ep=v04_ep,
+                blocked_ids=blocked_ids,
+                barrier=barrier,
+            )
             p_bits: list[str] = []
-            for pr in prefs:
-                if isinstance(pr, Mapping) and str(pr.get("status") or "active").lower() not in ("revoked", "expired"):
-                    sc = _one_line(pr.get("scope") or pr.get("domain"), 12)
-                    st_val = _one_line(pr.get("preference") or pr.get("style") or pr.get("mode") or pr.get("instruction"), 14)
-                    if sc and st_val:
-                        p_bits.append(f"{sc}:{st_val}")
+            for pr in scoped_rows:
+                st_val = _one_line(
+                    pr.get("instruction")
+                    or pr.get("preference")
+                    or pr.get("style")
+                    or pr.get("mode"),
+                    28,
+                )
+                if st_val and st_val not in p_bits:
+                    p_bits.append(st_val)
             if p_bits:
-                bits.append("局部偏好(" + "/".join(p_bits[:2]) + ")")
+                scope_guard_lbl = (
+                    "仅限工作说明,闲聊与个人创作不套用"
+                    if active_pref_scope == "work_note"
+                    else "仅限外部传闻核实,闲聊与个人创作不套用"
+                )
+                bits.append(f"局部偏好({scope_guard_lbl}):" + "/".join(p_bits[:2]))
 
         exps = v04_ep.get("experiments")
         if isinstance(exps, list):
@@ -2844,9 +4891,58 @@ def _format_v04_neighborhood_and_elastic(
                     ex_st = str(ex.get("status") or "").strip().lower()
                     if ex_st in ("proposed", "active", "trying", "running"):
                         ex_t = _one_line(ex.get("title") or ex.get("proposal"), 16)
-                        if ex_t:
-                            bits.append(f"共同小试验:「{ex_t}」({ex_st})")
+                        orig_s = _one_line_clean(
+                            ex.get("original_snippet")
+                            or ex.get("original")
+                            or ex.get("before_snippet"),
+                            22,
+                        )
+                        cand_s = _one_line_clean(
+                            ex.get("candidate_snippet")
+                            or ex.get("trial_snippet")
+                            or ex.get("after_snippet")
+                            or ex.get("alt_snippet"),
+                            22,
+                        )
+                        if orig_s and cand_s:
+                            lbl_part = f"「{ex_t}」" if ex_t else ""
+                            bits.append(f"共同小试验:{lbl_part}[原版:{orig_s} | 试看:{cand_s}]")
                             break
+                        if ex_t:
+                            snip_tail = (
+                                f"[原版:{orig_s}]"
+                                if orig_s
+                                else (f"[试看:{cand_s}]" if cand_s else f"({ex_st})")
+                            )
+                            bits.append(f"共同小试验:「{ex_t}」{snip_tail}")
+                            break
+
+        # Ch.133 private_two_phrasings: strictly subject-only, barrier-safe, never when NPC present
+        if (
+            include_private
+            and not npc_present
+            and not (isinstance(barrier, Mapping) and barrier.get("fail_closed"))
+            and v04_ep.get("private_two_phrasings_withheld") is not True
+        ):
+            raw_phrasings = v04_ep.get("private_two_phrasings")
+            if isinstance(raw_phrasings, list):
+                eff_blk = set(blocked_ids or ())
+                for phr in raw_phrasings:
+                    if not isinstance(phr, Mapping):
+                        continue
+                    if _entry_hits_forget_barrier(phr, eff_blk, barrier=barrier):
+                        continue
+                    pa = _one_line_clean(phr.get("phrasing_a"), 18)
+                    pb = _one_line_clean(phr.get("phrasing_b"), 18)
+                    if not pa and not pb:
+                        continue
+                    ctx_n = _one_line_clean(phr.get("context_note"), 12)
+                    ctx_pref = f"{ctx_n}:" if ctx_n else ""
+                    if pa and pb:
+                        bits.append(f"私下两版措辞({ctx_pref}甲「{pa}」/乙「{pb}」)")
+                    else:
+                        bits.append(f"私下措辞揣摩({ctx_pref}「{pa or pb}」)")
+                    break
 
         surps = v04_ep.get("prepared_surprises")
         if isinstance(surps, Mapping):
@@ -2932,6 +5028,7 @@ def _format_v04_project_reentry_micro(
     now_dt: datetime,
     blocked_ids: Optional[set[str]] = None,
     barrier: Optional[Mapping[str, Any]] = None,
+    suppress_indoor_posture: bool = False,
 ) -> Optional[str]:
     """Ch.45 §三/§六: room + body first, optional active project, scoped failures only.
 
@@ -2996,12 +5093,16 @@ def _format_v04_project_reentry_micro(
             window = somatic.get("window") if isinstance(somatic.get("window"), Mapping) else {}
             window_state = str(window.get("state") or somatic.get("window_state") or "").strip().lower()
             comfort_parts: list[str] = []
-            if zone == "window_side":
-                comfort_parts.append("在窗边")
-            elif zone == "desk_side":
-                comfort_parts.append("在桌边")
-            if window_state in ("open", "ajar"):
-                comfort_parts.append("窗扇开着一点" if window_state == "open" else "窗扇半掩")
+            if suppress_indoor_posture:
+                # Away from home or quietly asleep: an indoor posture claim would be false.
+                comfort_parts = []
+            else:
+                if zone == "window_side":
+                    comfort_parts.append("在窗边")
+                elif zone == "desk_side":
+                    comfort_parts.append("在桌边")
+                if window_state in ("open", "ajar"):
+                    comfort_parts.append("窗扇开着一点" if window_state == "open" else "窗扇半掩")
             if comfort_parts:
                 comfort_note = "；".join(comfort_parts)
 
@@ -3246,6 +5347,7 @@ def _entry_hits_forget_barrier(
         "derivation_id",
         "cue_id",
         "trace_id",
+        "catalog_item_id",
         "item_id",
         "entry_id",
         "memory_id",
@@ -3261,6 +5363,7 @@ def _entry_hits_forget_barrier(
         "desire_id",
         "dream_id",
         "notice_id",
+        "followup_id",
         "proposal_id",
         "postcard_id",
         "concern_ref",
@@ -3270,6 +5373,8 @@ def _entry_hits_forget_barrier(
         "encounter_id",
         "outbound_id",
         "event_id",
+        "regular_id",
+        "visit_id",
         "turn_id",
         "focus_ref",
         "episode_key",
@@ -3290,6 +5395,18 @@ def _entry_hits_forget_barrier(
         "origin_ref",
         "ref",
         "id",
+        "keeper_id",
+        "keeper_regular_id",
+        "keeper_witness_id",
+        "keeper_name_cn",
+        "witness_id",
+        "heirloom_id",
+        "intervention_id",
+        "echo_id",
+        "territory_id",
+        "milestone_id",
+        "season_id",
+        "sheet_id",
     ):
         v = item.get(k)
         if isinstance(v, str) and _id_hits_forget_barrier(
@@ -3304,6 +5421,8 @@ def _entry_hits_forget_barrier(
         "source_ids",
         "episode_ids",
         "durable_claim_ids",
+        "witness_regular_ids",
+        "witness_regular_names_cn",
     ):
         seq = item.get(lk)
         if isinstance(seq, Sequence) and not isinstance(seq, (str, bytes)):
@@ -3893,6 +6012,16 @@ def _format_v02_skill_drift_and_ecology(
 
     # 2. Personality Drift & Model Recheck
     if isinstance(drift_doc, Mapping):
+        # Ch.24: carrier-continuity line whenever active_model.pending_recheck is True
+        active_mod = drift_doc.get("active_model")
+        if (
+            isinstance(active_mod, Mapping) and active_mod.get("pending_recheck") is True
+        ) or drift_doc.get("pending_recheck") is True:
+            bits.insert(
+                0,
+                "刚切换底层模型:保持原有说话分寸与偏好，不把模型生涩算作关系疏远",
+            )
+
         for pack in reversed(drift_doc.get("recheck_packs") or []):
             if not isinstance(pack, Mapping):
                 continue
@@ -4210,6 +6339,1219 @@ def _extract_v05_margin_note_text(entry: Any) -> str:
     return ""
 
 
+_V05_CATALOG_VENUE_SHORT_ZH: dict[str, str] = {
+    "bookstore": "旧书铺",
+    "old_bookshop": "旧书铺",
+    "bookshop": "旧书铺",
+    "cafe": "茶点铺",
+    "bakery_corner": "面包铺",
+    "bakery": "面包铺",
+    "tea_shop": "茶点铺",
+    "home_goods_store": "杂货亭",
+    "convenience_store": "杂货亭",
+    "post_office": "杂货亭",
+    "craft_corner": "手作坊",
+    "porch_market": "露台集",
+    "coin_laundromat": "烘衣房",
+    "hillside_overlook": "眺望台",
+    "river_pier": "渡口",
+    "blank_grove": "空坪",
+}
+
+_V05_NEIGHBOR_HEARSAY_CUES: tuple[tuple[str, str], ...] = (
+    ("老周", "街坊老周"),
+    ("周叔", "旧书铺周叔"),
+    ("林姨", "面包铺林姨"),
+    ("小陈", "烘衣房小陈"),
+    ("苏姐", "巷口苏姐"),
+    ("何叔", "渡口何叔"),
+)
+
+
+def _format_hearsay_provenance_bit(raw_source: Any, raw_body: Any) -> str:
+    """Format one unverified hearsay cue (<= 55 chars) with explicit provenance prefix."""
+    body = _one_line(raw_body, 140)
+    if not body:
+        return ""
+    inferred_src = ""
+    claim = body
+    if body.startswith("听") and len(body) > 3:
+        head_window = body[:22]
+        for sep in ("说的：", "说的:", "说：", "说:"):
+            if sep in head_window:
+                idx = body.find(sep)
+                inferred_src = body[1:idx].strip()
+                claim = body[idx + len(sep) :].strip()
+                break
+    src_txt = _one_line_clean(raw_source, 10) or _one_line_clean(inferred_src, 10)
+    if not src_txt:
+        for needle, label in _V05_NEIGHBOR_HEARSAY_CUES:
+            if needle in claim:
+                src_txt = label
+                break
+    src_txt = src_txt or "街坊"
+    for suffix in ("(未核实)", "（未核实）", "(待实地核实)", "（待实地核实）", "(未核实传闻)", "（未核实传闻）"):
+        if claim.endswith(suffix):
+            claim = claim[: -len(suffix)].rstrip(" ，,。；;")
+    if claim.startswith("听说") and len(claim) > 2:
+        claim = claim[2:].lstrip("：: ，,")
+    claim = claim.strip()
+    if not claim:
+        return ""
+    prefix = f"听{src_txt}说的:"
+    tail_tag = "(未核实)"
+    max_claim_len = max(6, 55 - len(prefix) - len(tail_tag))
+    clean_claim = _one_line_clean(claim, max_claim_len)
+    if not clean_claim:
+        return ""
+    rendered = f"{prefix}{clean_claim}{tail_tag}"
+    return rendered[:55]
+
+
+def _is_hearsay_already_verified(entry: Mapping[str, Any]) -> bool:
+    if (
+        entry.get("verified") is True
+        or entry.get("verified_in_person") is True
+        or entry.get("verified_firsthand") is True
+    ):
+        return True
+    ep = str(entry.get("epistemic_status") or "").strip().lower()
+    return ep in ("verified", "verified_firsthand", "firsthand", "refuted", "confirmed")
+
+
+def _collect_v05_town_catalog_and_heresay_bits(
+    day_root: Optional[Path | str],
+    *,
+    now_iso: Optional[str] = None,
+) -> list[str]:
+    """Pure 100% zero-write collector for catalog/events (<=75), third-space/courtesy (<=55) & hearsay (<=55)."""
+    if day_root is None or not str(day_root).strip():
+        return []
+    try:
+        raw_root = Path(str(day_root).strip()).expanduser()
+        if raw_root.is_symlink() or not raw_root.is_dir():
+            return []
+    except OSError:
+        return []
+
+    resolved_root = raw_root
+    try:
+        from components.world.scripts import instance_paths as _ip
+        resolved_root = _ip.resolve_instance_paths(raw_root).day_root
+    except Exception:
+        try:
+            import instance_paths as _ip  # type: ignore[no-redef]
+            resolved_root = _ip.resolve_instance_paths(raw_root).day_root
+        except Exception:
+            resolved_root = raw_root
+
+    try:
+        if resolved_root.is_symlink() or not resolved_root.is_dir():
+            return []
+    except OSError:
+        return []
+
+    def _is_reg_file(p: Path) -> bool:
+        try:
+            return not p.is_symlink() and p.is_file() and not p.parent.is_symlink()
+        except OSError:
+            return False
+
+    active_root = (
+        raw_root
+        if (
+            _is_reg_file(raw_root / "world" / "dynamic_content_catalog.json")
+            or _is_reg_file(raw_root / "world" / "v05_living_town.json")
+            or _is_reg_file(raw_root / "governance" / "v02_representation_lease_forget_state.json")
+        )
+        else resolved_root
+    )
+
+    try:
+        from components.life.scripts import v02_representation_lease_forget as _rlf
+    except Exception:
+        try:
+            import v02_representation_lease_forget as _rlf  # type: ignore[no-redef]
+        except Exception:
+            return []
+
+    try:
+        barrier = _rlf.load_unified_forget_barrier_readonly(active_root)
+        if not isinstance(barrier, Mapping) or bool(barrier.get("fail_closed")):
+            return []
+        if resolved_root != active_root:
+            barrier_res = _rlf.load_unified_forget_barrier_readonly(resolved_root)
+            if not isinstance(barrier_res, Mapping) or bool(barrier_res.get("fail_closed")):
+                return []
+    except Exception:
+        return []
+
+    blocked_ids: set[str] = set(barrier.get("blocked_ids") or ())
+
+    def _blocked(item_or_id: Any, *extra_ids: Any) -> bool:
+        for ex in extra_ids:
+            if isinstance(ex, str) and ex.strip():
+                if _id_hits_forget_barrier(ex.strip(), blocked_ids, barrier=barrier, rlf_mod=_rlf):
+                    return True
+        if isinstance(item_or_id, str):
+            return _id_hits_forget_barrier(item_or_id, blocked_ids, barrier=barrier, rlf_mod=_rlf)
+        if isinstance(item_or_id, Mapping):
+            if _entry_hits_forget_barrier(item_or_id, blocked_ids, barrier=barrier):
+                return True
+            for id_k in (
+                "catalog_item_id",
+                "item_id",
+                "event_id",
+                "store_id",
+                "venue_id",
+                "regular_id",
+                "spot_id",
+                "favor_id",
+                "visit_id",
+                "notice_id",
+                "followup_id",
+                "featured_catalog_item_id",
+            ):
+                val = item_or_id.get(id_k)
+                if isinstance(val, str) and val.strip():
+                    if _id_hits_forget_barrier(val.strip(), blocked_ids, barrier=barrier, rlf_mod=_rlf):
+                        return True
+        return False
+
+    tz_bjt = timezone(timedelta(hours=8))
+    parsed_now = _parse_iso(now_iso) if isinstance(now_iso, str) and now_iso.strip() else None
+    eff_now_dt = parsed_now.astimezone(tz_bjt) if parsed_now is not None else datetime.now(tz_bjt)
+    eff_now_iso = (
+        now_iso.strip()
+        if isinstance(now_iso, str) and now_iso.strip()
+        else eff_now_dt.isoformat(timespec="seconds")
+    )
+    today_date_iso = eff_now_dt.strftime("%Y-%m-%d")
+
+    out_bits: list[str] = []
+
+    # 1. Dynamic content catalog: <= 2 in-stock items or 1 today event (<= 75 chars, with early-closing hint)
+    cat_file = active_root / "world" / "dynamic_content_catalog.json"
+    if _is_reg_file(cat_file):
+        cat_items: list[Mapping[str, Any]] = []
+        cat_events: list[Mapping[str, Any]] = []
+        snap_loaded = False
+        try:
+            try:
+                from components.world.scripts import world_content_catalog as _wcc
+            except ImportError:
+                import world_content_catalog as _wcc  # type: ignore[no-redef]
+            snap_cat = _wcc.read_dynamic_catalog_zero_write(
+                active_root, include_out_of_stock=False, now_iso=eff_now_iso
+            )
+            if isinstance(snap_cat, Mapping):
+                if snap_cat.get("barrier_fail_closed"):
+                    return []
+                if snap_cat.get("exists"):
+                    snap_loaded = True
+                    cat_items = [x for x in (snap_cat.get("items") or []) if isinstance(x, Mapping)]
+                    cat_events = [x for x in (snap_cat.get("events") or []) if isinstance(x, Mapping)]
+        except Exception:
+            snap_loaded = False
+
+        if not snap_loaded:
+            raw_cat = _read_json_readonly(cat_file)
+            if isinstance(raw_cat, Mapping) and not _blocked(raw_cat):
+                raw_it_sec = raw_cat.get("items")
+                if isinstance(raw_it_sec, Mapping):
+                    cat_items = [v for v in raw_it_sec.values() if isinstance(v, Mapping)]
+                elif isinstance(raw_it_sec, list):
+                    cat_items = [v for v in raw_it_sec if isinstance(v, Mapping)]
+                raw_ev_sec = raw_cat.get("events")
+                if isinstance(raw_ev_sec, Mapping):
+                    cat_events = [v for v in raw_ev_sec.values() if isinstance(v, Mapping)]
+                elif isinstance(raw_ev_sec, list):
+                    cat_events = [v for v in raw_ev_sec if isinstance(v, Mapping)]
+
+        valid_stock_items: list[tuple[str, int, str]] = []
+        for idx_i, it in enumerate(cat_items):
+            if _blocked(it):
+                continue
+            raw_stock = it.get("stock_remaining") if it.get("stock_remaining") is not None else it.get("stock")
+            if isinstance(raw_stock, bool) or not isinstance(raw_stock, (int, float)) or int(raw_stock) <= 0:
+                continue
+            if parsed_now is not None:
+                av_from = _parse_iso(it.get("available_from"))
+                if av_from is not None and eff_now_dt < av_from:
+                    continue
+                av_until = _parse_iso(it.get("available_until"))
+                if av_until is not None and eff_now_dt > av_until:
+                    continue
+            i_name = _one_line_clean(it.get("name_cn") or it.get("name") or it.get("title_cn"), 11)
+            if not i_name:
+                continue
+            st_raw = str(it.get("store_id") or "").strip()
+            st_zh = _V05_CATALOG_VENUE_SHORT_ZH.get(st_raw, "")
+            label_i = f"{st_zh}「{i_name}」" if st_zh and st_zh not in i_name else f"「{i_name}」"
+            sort_ts = str(it.get("updated_at") or it.get("registered_at") or "")
+            valid_stock_items.append((sort_ts, idx_i, label_i))
+
+        valid_stock_items.sort(key=lambda row: (row[0], row[1]), reverse=True)
+        picked_items: list[str] = []
+        for _ts, _idx, lbl in valid_stock_items:
+            if lbl not in picked_items:
+                picked_items.append(lbl)
+            if len(picked_items) >= 2:
+                break
+
+        early_closing_cue = ""
+        early_closing_with_reason = ""
+        activity_cue = ""
+        for ev in cat_events:
+            if _blocked(ev):
+                continue
+            tpl = str(ev.get("template_id") or ev.get("event_kind") or ev.get("kind") or "").strip().lower()
+            v_raw = str(ev.get("venue_id") or ev.get("store_id") or "").strip()
+            v_zh = _V05_CATALOG_VENUE_SHORT_ZH.get(v_raw, _one_line_clean(v_raw, 6) or "铺面")
+            if tpl == "early_closing" or ev.get("closed_from_hhmm"):
+                ev_date = str(ev.get("date_iso") or "").strip()[:10]
+                if parsed_now is not None and ev_date and ev_date != today_date_iso:
+                    continue
+                hhmm = _one_line_clean(ev.get("closed_from_hhmm") or ev.get("start_at"), 5)
+                reason_cn = _one_line_clean(ev.get("reason_notice_cn") or ev.get("description_cn"), 10)
+                early_closing_cue = f"{v_zh}{hhmm}提前打烊" if hhmm else f"{v_zh}今日提前打烊"
+                early_closing_with_reason = (
+                    f"{early_closing_cue}({reason_cn})" if reason_cn else early_closing_cue
+                )
+            else:
+                if parsed_now is not None:
+                    ev_end = _parse_iso(ev.get("end_at"))
+                    if ev_end is not None and eff_now_dt > ev_end:
+                        continue
+                    ev_start = _parse_iso(ev.get("start_at"))
+                    if ev_start is not None and ev_start.astimezone(tz_bjt).strftime("%Y-%m-%d") > today_date_iso:
+                        continue
+                ev_title = _one_line_clean(ev.get("title_cn") or ev.get("description_cn"), 13)
+                if ev_title:
+                    activity_cue = (
+                        f"今日活动:{v_zh}{ev_title}"
+                        if v_zh and v_zh not in ev_title
+                        else f"今日活动:{ev_title}"
+                    )
+
+        cat_parts: list[str] = []
+        if picked_items:
+            cat_parts.append("在架新品:" + "、".join(picked_items[:2]))
+        if activity_cue:
+            if not picked_items:
+                cat_parts.append(activity_cue)
+            else:
+                probe_all = "，".join(
+                    cat_parts + [activity_cue] + ([early_closing_cue] if early_closing_cue else [])
+                )
+                if len(probe_all) <= 75:
+                    cat_parts.append(activity_cue)
+                elif len(picked_items) == 2:
+                    probe_one = "，".join(
+                        [f"在架新品:{picked_items[0]}", activity_cue]
+                        + ([early_closing_cue] if early_closing_cue else [])
+                    )
+                    if len(probe_one) <= 75:
+                        cat_parts = [f"在架新品:{picked_items[0]}", activity_cue]
+        if early_closing_cue:
+            if not cat_parts and len(early_closing_with_reason) <= 75:
+                cat_parts.append(early_closing_with_reason)
+            else:
+                if cat_parts and len("，".join(cat_parts + [early_closing_cue])) > 75:
+                    avail = max(10, 75 - len(early_closing_cue) - 1)
+                    cat_parts = [_one_line_clean("，".join(cat_parts), avail)]
+                cat_parts.append(early_closing_cue)
+
+        if cat_parts:
+            out_bits.append(_one_line_clean("，".join(cat_parts), 75))
+
+    # 2. Third space / non-monetary regular privilege from v05_living_town.json (<= 55 chars)
+    lt_file = active_root / "world" / "v05_living_town.json"
+    raw_lt: Optional[dict[str, Any]] = _read_json_readonly(lt_file) if _is_reg_file(lt_file) else None
+    lt_proj: Optional[Mapping[str, Any]] = None
+    if isinstance(raw_lt, Mapping) and raw_lt.get("state_exists") is not False and not _blocked(raw_lt):
+        try:
+            try:
+                from components.world.scripts import v05_living_town_engine as _lt_eng
+            except ImportError:
+                import v05_living_town_engine as _lt_eng  # type: ignore[no-redef]
+            reader_3sp = getattr(_lt_eng, "read_third_spaces_and_acquaintances_zero_write", None)
+            if callable(reader_3sp):
+                cand_proj = reader_3sp(active_root, now_iso=eff_now_iso)
+                if isinstance(cand_proj, Mapping):
+                    if cand_proj.get("barrier_fail_closed") or cand_proj.get("forget_barrier_fail_closed"):
+                        return []
+                    lt_proj = cand_proj
+        except Exception:
+            lt_proj = None
+
+        privilege_or_space_bit = ""
+
+        # 2a) Prefer earned/explicit acquaintance courtesy (non-monetary privilege)
+        raw_regs = raw_lt.get("regulars") if isinstance(raw_lt.get("regulars"), Mapping) else {}
+        raw_acqs_list = raw_lt.get("acquaintances") if isinstance(raw_lt.get("acquaintances"), list) else []
+        raw_ef = raw_lt.get("economy_and_favors") if isinstance(raw_lt.get("economy_and_favors"), Mapping) else {}
+
+        if isinstance(lt_proj, Mapping) and isinstance(lt_proj.get("acquaintances"), list):
+            for acq in lt_proj["acquaintances"]:
+                if not isinstance(acq, Mapping) or _blocked(acq, acq.get("regular_id")):
+                    continue
+                rid = str(acq.get("regular_id") or "").strip()
+                raw_reg_row = raw_regs.get(rid) if isinstance(raw_regs.get(rid), Mapping) else {}
+                if isinstance(raw_reg_row, Mapping) and _blocked(raw_reg_row, rid):
+                    continue
+                has_explicit_priv = bool(
+                    int(acq.get("favor_count") or 0) > 0
+                    or (isinstance(raw_reg_row, Mapping) and (
+                        raw_reg_row.get("unlocked_courtesy_cn")
+                        or raw_reg_row.get("favor_logs")
+                        or raw_reg_row.get("favors")
+                        or raw_reg_row.get("privilege_hints_cn")
+                        or raw_reg_row.get("familiarity_notes")
+                    ))
+                    or any(
+                        isinstance(x, Mapping) and str(x.get("regular_id") or "") == rid
+                        for x in raw_acqs_list
+                    )
+                )
+                if not has_explicit_priv:
+                    continue
+                a_name = _one_line_clean(acq.get("name_cn") or rid, 10)
+                for h_raw in acq.get("privilege_hints_cn") or ():
+                    if not isinstance(h_raw, str) or not h_raw.strip() or _blocked(h_raw):
+                        continue
+                    h_clean = _one_line_clean(h_raw, 36)
+                    if h_clean:
+                        prefix_a = f"熟脸特权:{a_name}·" if a_name and a_name not in h_clean else "熟脸特权:"
+                        privilege_or_space_bit = _one_line_clean(
+                            prefix_a + _one_line_clean(h_raw, max(10, 55 - len(prefix_a))), 55
+                        )
+                        break
+                if privilege_or_space_bit:
+                    break
+
+        if not privilege_or_space_bit:
+            # Check raw regulars / acquaintances / recent_favors directly
+            cand_reg_rows: list[tuple[str, Mapping[str, Any]]] = []
+            for r_id, r_doc in raw_regs.items():
+                if isinstance(r_doc, Mapping):
+                    cand_reg_rows.append((str(r_id), r_doc))
+            for idx_a, a_doc in enumerate(raw_acqs_list):
+                if isinstance(a_doc, Mapping):
+                    cand_reg_rows.append((str(a_doc.get("regular_id") or f"acq_{idx_a}"), a_doc))
+            for r_id, r_doc in cand_reg_rows:
+                if _blocked(r_doc, r_id):
+                    continue
+                r_name = _one_line_clean(r_doc.get("name_cn"), 10)
+                priv_candidates: list[Any] = []
+                if r_doc.get("unlocked_courtesy_cn"):
+                    priv_candidates.append(r_doc.get("unlocked_courtesy_cn"))
+                for seq_k in ("privilege_hints_cn", "favor_logs", "favors"):
+                    seq_v = r_doc.get(seq_k)
+                    if isinstance(seq_v, list):
+                        priv_candidates.extend(reversed(seq_v))
+                for pc in priv_candidates:
+                    if isinstance(pc, Mapping):
+                        if _blocked(pc):
+                            continue
+                        pc_txt = pc.get("courtesy_cn") or pc.get("note_cn") or pc.get("description_cn")
+                    else:
+                        pc_txt = pc
+                    if isinstance(pc_txt, str) and pc_txt.strip() and not _blocked(pc_txt):
+                        prefix_r = f"熟脸特权:{r_name}·" if r_name and r_name not in pc_txt else "熟脸特权:"
+                        privilege_or_space_bit = _one_line_clean(
+                            prefix_r + _one_line_clean(pc_txt, max(10, 55 - len(prefix_r))), 55
+                        )
+                        break
+                if privilege_or_space_bit:
+                    break
+
+        if not privilege_or_space_bit and isinstance(raw_ef.get("recent_favors"), list):
+            for fav in reversed(raw_ef["recent_favors"]):
+                if not isinstance(fav, Mapping) or _blocked(fav, fav.get("favor_id"), fav.get("regular_id")):
+                    continue
+                f_txt = fav.get("courtesy_cn") or fav.get("note_cn") or fav.get("favor_label_cn")
+                f_name = _one_line_clean(fav.get("regular_name_cn"), 10)
+                if isinstance(f_txt, str) and f_txt.strip() and not _blocked(f_txt):
+                    prefix_f = f"熟脸特权:{f_name}·" if f_name and f_name not in f_txt else "熟脸特权:"
+                    privilege_or_space_bit = _one_line_clean(
+                        prefix_f + _one_line_clean(f_txt, max(10, 55 - len(prefix_f))), 55
+                    )
+                    break
+
+        # 2b) Third space cue (visited third space first, then weather-matched open third space)
+        if not privilege_or_space_bit:
+            raw_ts = raw_lt.get("third_spaces") if isinstance(raw_lt.get("third_spaces"), Mapping) else {}
+            if isinstance(raw_ts.get("recent_third_space_visits"), list):
+                for vis in reversed(raw_ts["recent_third_space_visits"]):
+                    if not isinstance(vis, Mapping) or _blocked(vis, vis.get("visit_id"), vis.get("spot_id")):
+                        continue
+                    sp_name = _one_line_clean(
+                        vis.get("spot_name_cn")
+                        or _V05_CATALOG_VENUE_SHORT_ZH.get(str(vis.get("spot_id") or ""), ""),
+                        10,
+                    )
+                    v_note = _one_line_clean(vis.get("note_cn") or vis.get("ambiance_cn"), 36)
+                    if sp_name and v_note:
+                        prefix_v = f"第三空间:{sp_name}·" if sp_name not in v_note else "第三空间:"
+                        privilege_or_space_bit = _one_line_clean(
+                            prefix_v + _one_line_clean(v_note, max(10, 55 - len(prefix_v))), 55
+                        )
+                        break
+
+        if not privilege_or_space_bit and isinstance(lt_proj, Mapping):
+            ts_proj = lt_proj.get("third_spaces") if isinstance(lt_proj.get("third_spaces"), Mapping) else {}
+            weather_now = str(lt_proj.get("weather") or "clear").strip().lower()
+            spot_order = (
+                ("coin_laundromat", "river_pier", "blank_grove", "hillside_overlook")
+                if weather_now in ("rain", "heavy_rain", "shower", "drizzle", "humid_plum_rain", "snow")
+                else ("hillside_overlook", "coin_laundromat", "river_pier", "blank_grove")
+            )
+            chosen_sp: Optional[Mapping[str, Any]] = None
+            for sp_id in spot_order:
+                sp_doc = ts_proj.get(sp_id)
+                if not isinstance(sp_doc, Mapping) or _blocked(sp_doc, sp_id):
+                    continue
+                if int(sp_doc.get("visit_count") or 0) > 0:
+                    chosen_sp = sp_doc
+                    break
+            if chosen_sp is None:
+                for sp_id in spot_order:
+                    sp_doc = ts_proj.get(sp_id)
+                    if isinstance(sp_doc, Mapping) and sp_doc.get("open_now", True) and not _blocked(sp_doc, sp_id):
+                        chosen_sp = sp_doc
+                        break
+            if isinstance(chosen_sp, Mapping):
+                sp_name = _one_line_clean(chosen_sp.get("name_cn") or chosen_sp.get("spot_id"), 10)
+                w_hint = _one_line_clean(chosen_sp.get("weather_hint_cn") or chosen_sp.get("ambiance_cn"), 38)
+                if sp_name and w_hint:
+                    prefix_s = f"第三空间:{sp_name}·"
+                    privilege_or_space_bit = _one_line_clean(
+                        prefix_s + _one_line_clean(w_hint, max(10, 55 - len(prefix_s))), 55
+                    )
+
+        if not privilege_or_space_bit and isinstance(raw_lt.get("third_spaces"), Mapping):
+            raw_ts_map = raw_lt["third_spaces"]
+            for sp_id in ("coin_laundromat", "hillside_overlook", "river_pier", "blank_grove"):
+                sp_doc = raw_ts_map.get(sp_id)
+                if not isinstance(sp_doc, Mapping) or _blocked(sp_doc, sp_id):
+                    continue
+                sp_name = _one_line_clean(
+                    sp_doc.get("name_cn") or _V05_CATALOG_VENUE_SHORT_ZH.get(sp_id, sp_id), 10
+                )
+                sp_hint = _one_line_clean(
+                    sp_doc.get("weather_hint_cn") or sp_doc.get("ambiance_cn") or sp_doc.get("note_cn"), 38
+                )
+                if sp_name and sp_hint:
+                    prefix_s = f"第三空间:{sp_name}·"
+                    privilege_or_space_bit = _one_line_clean(
+                        prefix_s + _one_line_clean(sp_hint, max(10, 55 - len(prefix_s))), 55
+                    )
+                    break
+
+        if privilege_or_space_bit:
+            out_bits.append(_one_line_clean(privilege_or_space_bit, 55))
+
+    # 3. Unverified neighborhood hearsay with explicit provenance prefix (<= 55 chars)
+    hearsay_bit = ""
+    if isinstance(raw_lt, Mapping) and raw_lt.get("state_exists") is not False and not _blocked(raw_lt):
+        for hs_key in ("hearsay_notes", "chalkboard_hearsay", "gossip", "hearsay", "rumors"):
+            hs_list = raw_lt.get(hs_key)
+            if not isinstance(hs_list, list):
+                continue
+            for hs_entry in reversed(hs_list):
+                if isinstance(hs_entry, Mapping):
+                    if _is_hearsay_already_verified(hs_entry):
+                        continue
+                    if _blocked(hs_entry, hs_entry.get("note_id"), hs_entry.get("id")):
+                        continue
+                    raw_src = (
+                        hs_entry.get("hearsay_source_cn")
+                        or hs_entry.get("source_cn")
+                        or hs_entry.get("speaker_cn")
+                        or hs_entry.get("hearsay_from")
+                        or hs_entry.get("source_name")
+                    )
+                    raw_txt = (
+                        hs_entry.get("text_cn")
+                        or hs_entry.get("note_cn")
+                        or hs_entry.get("rumor_cn")
+                        or hs_entry.get("claim_cn")
+                        or hs_entry.get("summary_cn")
+                    )
+                    cand_hs = _format_hearsay_provenance_bit(raw_src, raw_txt)
+                    if cand_hs:
+                        hearsay_bit = cand_hs
+                        break
+                elif isinstance(hs_entry, str) and hs_entry.strip() and not _blocked(hs_entry):
+                    cand_hs = _format_hearsay_provenance_bit(None, hs_entry)
+                    if cand_hs:
+                        hearsay_bit = cand_hs
+                        break
+            if hearsay_bit:
+                break
+
+        if not hearsay_bit and isinstance(raw_lt.get("bulletin_followups"), list):
+            for notice in reversed(raw_lt["bulletin_followups"]):
+                if not isinstance(notice, Mapping) or _blocked(notice, notice.get("notice_id")):
+                    continue
+                n_title = _one_line_clean(notice.get("title_cn"), 18)
+                fus = notice.get("followups")
+                if not isinstance(fus, list):
+                    continue
+                for fu in reversed(fus):
+                    if not isinstance(fu, Mapping):
+                        continue
+                    fu_id = str(fu.get("followup_id") or "").strip()
+                    if fu_id == "fu_starter_1":
+                        continue
+                    if _is_hearsay_already_verified(fu) or _blocked(fu, fu_id):
+                        continue
+                    a_side = str(fu.get("author_side") or "town").strip().lower()
+                    if a_side == "subject":
+                        continue
+                    fu_txt = _one_line(fu.get("followup_cn") or fu.get("text_cn"), 80)
+                    if not fu_txt:
+                        continue
+                    merged_body = f"{n_title}，{fu_txt}" if (n_title and n_title not in fu_txt) else fu_txt
+                    raw_src = (
+                        fu.get("hearsay_source_cn")
+                        or fu.get("source_cn")
+                        or notice.get("hearsay_source_cn")
+                        or ("同行伴侣" if a_side == "partner" else None)
+                    )
+                    cand_hs = _format_hearsay_provenance_bit(raw_src, merged_body)
+                    if cand_hs:
+                        hearsay_bit = cand_hs
+                        break
+                if hearsay_bit:
+                    break
+
+    if not hearsay_bit:
+        nb_file = active_root / "world" / "v04_neighborhood_state.json"
+        nb_doc = _read_json_readonly(nb_file) if _is_reg_file(nb_file) else None
+        if isinstance(nb_doc, Mapping) and not _blocked(nb_doc):
+            nb_hs_list = nb_doc.get("npc_errands_and_hearsay")
+            if isinstance(nb_hs_list, list):
+                for nh in reversed(nb_hs_list):
+                    if not isinstance(nh, Mapping):
+                        continue
+                    if str(nh.get("kind") or "hearsay").strip().lower() != "hearsay":
+                        continue
+                    if _is_hearsay_already_verified(nh) or _blocked(nh, nh.get("entry_id"), nh.get("id"), nh.get("npc_id")):
+                        continue
+                    raw_src = (
+                        nh.get("hearsay_source_cn")
+                        or nh.get("hearsay_from")
+                        or nh.get("npc_label_cn")
+                        or nh.get("source_name")
+                    )
+                    raw_txt = nh.get("text_cn") or nh.get("summary_cn") or nh.get("note_cn") or nh.get("claim_cn")
+                    cand_hs = _format_hearsay_provenance_bit(raw_src, raw_txt)
+                    if cand_hs:
+                        hearsay_bit = cand_hs
+                        break
+
+            if not hearsay_bit and int(nb_doc.get("revision") or 0) > 0:
+                pub = nb_doc.get("public_life") if isinstance(nb_doc.get("public_life"), Mapping) else {}
+                bs = pub.get("bookstore") if isinstance(pub.get("bookstore"), Mapping) else {}
+                sl = bs.get("shopkeeper_life") if isinstance(bs.get("shopkeeper_life"), Mapping) else {}
+                cr = pub.get("cafe_resident") if isinstance(pub.get("cafe_resident"), Mapping) else {}
+                for rumor_src_list in (sl.get("heard_rumors"), cr.get("heard_rumors")):
+                    if not isinstance(rumor_src_list, list):
+                        continue
+                    for rm in reversed(rumor_src_list):
+                        if not isinstance(rm, Mapping):
+                            continue
+                        if rm.get("verified_firsthand") is not False and _is_hearsay_already_verified(rm):
+                            continue
+                        if rm.get("verified_firsthand") is True:
+                            continue
+                        if _blocked(rm, rm.get("rumor_id"), rm.get("id")):
+                            continue
+                        cand_hs = _format_hearsay_provenance_bit(
+                            rm.get("source_name") or rm.get("hearsay_source_cn"),
+                            rm.get("claim_cn") or rm.get("text_cn"),
+                        )
+                        if cand_hs:
+                            hearsay_bit = cand_hs
+                            break
+                    if hearsay_bit:
+                        break
+
+    if not hearsay_bit:
+        for enc_rel in (
+            ("phone", "v03_encounters.json"),
+            ("state", "v03_epistemic_encounters.json"),
+        ):
+            enc_file = active_root.joinpath(*enc_rel)
+            if not _is_reg_file(enc_file):
+                continue
+            enc_doc = _read_json_readonly(enc_file)
+            if not isinstance(enc_doc, Mapping) or _blocked(enc_doc):
+                continue
+            for row in reversed(list(enc_doc.get("npc_errands_and_hearsay") or enc_doc.get("npc_entries") or [])):
+                if not isinstance(row, Mapping):
+                    continue
+                if str(row.get("kind") or "").strip().lower() != "hearsay":
+                    continue
+                if _is_hearsay_already_verified(row) or _blocked(row, row.get("entry_id"), row.get("npc_id")):
+                    continue
+                cand_hs = _format_hearsay_provenance_bit(
+                    row.get("hearsay_source_cn") or row.get("npc_label_cn"),
+                    row.get("summary_cn") or row.get("text_cn"),
+                )
+                if cand_hs:
+                    hearsay_bit = cand_hs
+                    break
+            if hearsay_bit:
+                break
+
+    if hearsay_bit:
+        out_bits.append(hearsay_bit[:55])
+
+    return out_bits
+
+
+def _format_v05_town_catalog_and_heresay_snippet(
+    day_root: Optional[Path | str],
+    *,
+    now_iso: Optional[str] = None,
+) -> str:
+    """Return 100% zero-write town catalog/activity (<=75), third-space/courtesy (<=55) & hearsay (<=55) snippet."""
+    bits = _collect_v05_town_catalog_and_heresay_bits(day_root, now_iso=now_iso)
+    if not bits:
+        return ""
+    return "；".join(bits)
+
+
+_format_v05_town_catalog_and_hearsay_snippet = _format_v05_town_catalog_and_heresay_snippet
+
+
+def _collect_active_inquiry_cues_zero_write(
+    day_root: Optional[Path | str] = None,
+    *,
+    agency_doc: Optional[Mapping[str, Any]] = None,
+    include_private: bool = True,
+    now_iso: Optional[str] = None,
+    blocked_ids: Optional[set[str]] = None,
+    barrier: Optional[Mapping[str, Any]] = None,
+) -> list[str]:
+    """Wave 34A zero-write active OPEN/INVESTIGATING inquiry cues (<= 2 items, <= 48 chars/item)."""
+    eff_barrier: Mapping[str, Any] = barrier if isinstance(barrier, Mapping) else {}
+    eff_blocked: set[str] = set(blocked_ids or ())
+    rlf_mod: Any = None
+    try:
+        try:
+            from components.life.scripts import v02_representation_lease_forget as rlf_mod  # type: ignore[no-redef]
+        except ImportError:
+            import v02_representation_lease_forget as rlf_mod  # type: ignore[no-redef]
+    except Exception:
+        rlf_mod = None
+
+    resolved_root: Optional[Path] = None
+    if day_root is not None and str(day_root).strip():
+        try:
+            cand_root = Path(str(day_root).strip()).expanduser()
+            if not cand_root.is_symlink() and cand_root.is_dir():
+                resolved_root = cand_root
+                try:
+                    from components.world.scripts import instance_paths as _ip
+                    ip_root = _ip.resolve_instance_paths(cand_root).day_root
+                    if not ip_root.is_symlink() and ip_root.is_dir() and (
+                        (ip_root / "state" / "v02_agency_depth_state.json").is_file()
+                        and not (cand_root / "state" / "v02_agency_depth_state.json").is_file()
+                    ):
+                        resolved_root = ip_root
+                except Exception:
+                    pass
+        except OSError:
+            resolved_root = None
+
+    if not eff_barrier and resolved_root is not None and rlf_mod is not None:
+        try:
+            loaded_b = rlf_mod.load_unified_forget_barrier_readonly(resolved_root)
+            if isinstance(loaded_b, Mapping):
+                eff_barrier = loaded_b
+        except Exception:
+            return []
+
+    if eff_barrier.get("fail_closed"):
+        return []
+    if isinstance(eff_barrier.get("blocked_ids"), (set, frozenset, list, tuple)):
+        eff_blocked.update(str(x).strip() for x in eff_barrier["blocked_ids"] if str(x).strip())
+
+    inquiries_raw: list[Any] = []
+    loaded_from_engine = False
+    if resolved_root is not None:
+        ad_state_path = resolved_root / "state" / "v02_agency_depth_state.json"
+        try:
+            has_ad_file = not ad_state_path.is_symlink() and ad_state_path.is_file()
+        except OSError:
+            has_ad_file = False
+        if has_ad_file:
+            try:
+                try:
+                    from components.life.scripts import v02_agency_depth_engine as _ade
+                except ImportError:
+                    import v02_agency_depth_engine as _ade  # type: ignore[no-redef]
+                proj_ad = _ade.project_v02_agency_depth(
+                    resolved_root,
+                    has_subject_capability=bool(include_private),
+                    now_iso=now_iso,
+                )
+                if isinstance(proj_ad, Mapping) and isinstance(proj_ad.get("inquiries"), list):
+                    inquiries_raw = list(proj_ad["inquiries"])
+                    loaded_from_engine = True
+            except Exception:
+                loaded_from_engine = False
+            if not loaded_from_engine:
+                raw_ad_disk = _read_json_readonly(ad_state_path)
+                if isinstance(raw_ad_disk, Mapping) and isinstance(raw_ad_disk.get("inquiries"), list):
+                    inquiries_raw = list(raw_ad_disk["inquiries"])
+
+    if not inquiries_raw and isinstance(agency_doc, Mapping) and isinstance(agency_doc.get("inquiries"), list):
+        inquiries_raw = list(agency_doc["inquiries"])
+
+    cues: list[str] = []
+    for inq in inquiries_raw:
+        if not isinstance(inq, Mapping):
+            continue
+        st = str(inq.get("status") or "").strip().upper()
+        if st not in ("OPEN", "INVESTIGATING"):
+            continue
+        if not include_private and not bool(inq.get("shared", False)):
+            continue
+        if _entry_hits_forget_barrier(inq, eff_blocked, barrier=eff_barrier):
+            continue
+        inq_id = str(inq.get("inquiry_id") or "").strip()
+        if inq_id and _id_hits_forget_barrier(inq_id, eff_blocked, barrier=eff_barrier, rlf_mod=rlf_mod):
+            continue
+
+        raw_notes = inq.get("evidence_notes")
+        if isinstance(raw_notes, list):
+            valid_notes = [
+                n
+                for n in raw_notes
+                if isinstance(n, Mapping) and not _entry_hits_forget_barrier(n, eff_blocked, barrier=eff_barrier)
+            ]
+            clue_n = len(valid_notes)
+        elif isinstance(inq.get("evidence_count"), int) and not isinstance(inq.get("evidence_count"), bool):
+            clue_n = max(0, int(inq["evidence_count"]))
+        else:
+            clue_n = 0
+
+        prefix = "正在琢磨:「"
+        suffix = f"」(已攒{clue_n}条线索)"
+        max_q_chars = max(4, 48 - len(prefix) - len(suffix))
+        q_clean = _one_line_clean(inq.get("question"), max_q_chars)
+        if not q_clean:
+            continue
+        formatted = f"{prefix}{q_clean}{suffix}"[:48]
+        if formatted not in cues:
+            cues.append(formatted)
+        if len(cues) >= 2:
+            break
+    return cues
+
+
+_V05_WEATHER_SHORT_ZH: dict[str, str] = {
+    "clear": "晴朗",
+    "sunny": "晴朗",
+    "partly_cloudy": "多云",
+    "cloudy": "阴天",
+    "overcast": "阴天",
+    "rain": "阴雨",
+    "rainy": "阴雨",
+    "drizzle": "小雨",
+    "shower": "阵雨",
+    "heavy_rain": "大雨",
+    "downpour": "大雨",
+    "humid_plum_rain": "梅雨",
+    "sea_gale": "海风骤雨",
+    "storm": "风雨",
+    "typhoon": "台风",
+    "thunder_blackout": "雷雨",
+    "fog": "晨雾",
+    "mist": "薄雾",
+    "coastal_mist": "海雾",
+    "sea_fog": "海雾",
+    "snow": "下雪",
+}
+
+
+_V06_ACT_SHORT_ZH: dict[str, str] = {
+    "act_1_spark_and_temptation": "第一幕",
+    "act_2_keeper_obsession_and_rivalry": "第二幕",
+    "act_3_bottleneck_and_crumpled_drafts": "第三幕",
+    "act_4_secret_exploration_and_territory": "第四幕",
+    "act_5_culmination_and_new_season": "第五幕",
+}
+
+_V06_RECOVERY_SHORT_ZH: dict[str, str] = {
+    "clear": "顺畅",
+    "stuck": "卡壳",
+    "breathing_space": "缓气留白",
+    "breakthrough": "豁然突破",
+}
+
+_V06_INTERVENTION_SHORT_ZH: dict[str, str] = {
+    "encourage": "温和打气",
+    "co_work": "并肩静坐",
+    "gentle_tease": "轻巧打趣",
+    "sponsor_supply": "茶点补给",
+    "respect_space": "留出空间",
+}
+
+
+def _format_desire_mainline_and_witness_bits(
+    desire_mainline_doc: Optional[Mapping[str, Any]],
+    *,
+    town_doc: Optional[Mapping[str, Any]] = None,
+    home_craft_doc: Optional[Mapping[str, Any]] = None,
+    include_private: bool = True,
+    blocked_ids: Optional[set[str]] = None,
+    barrier: Optional[Mapping[str, Any]] = None,
+) -> tuple[list[str], list[str]]:
+    """Return ``(compact_bits, mainline_surfaced_texts)`` with 0 disk writes and strict redaction."""
+    eff_barrier = barrier if isinstance(barrier, Mapping) else {}
+    if eff_barrier.get("fail_closed"):
+        return [], []
+    eff_blocked = blocked_ids or set()
+    bits: list[str] = []
+    surfaced_texts: list[str] = []
+
+    ml_doc: Optional[Mapping[str, Any]] = desire_mainline_doc
+    if isinstance(ml_doc, Mapping):
+        try:
+            from components.life.scripts import v06_desire_mainline_engine as _ml_filt
+            ml_doc = _ml_filt.filter_desire_mainline_by_barrier(
+                ml_doc,
+                eff_barrier,
+                has_subject_capability=bool(include_private),
+            )
+        except Exception:
+            pass
+
+    if isinstance(ml_doc, Mapping) and ml_doc.get("state_exists") is not False:
+        cur_season = ml_doc.get("current_season") if isinstance(ml_doc.get("current_season"), Mapping) else None
+        ml_status_low = str(ml_doc.get("status") or "").strip().lower()
+        cur_status_low = str(cur_season.get("status") or "").strip().lower() if cur_season is not None else ""
+        is_culminated = (
+            ml_status_low == "culminated"
+            or cur_status_low == "culminated"
+            or (cur_season is not None and bool(cur_season.get("season_completed", False)))
+        )
+        is_active = bool(ml_doc.get("active")) and cur_season is not None and not is_culminated
+        if cur_season is not None and not (
+            not include_private and cur_season.get("shared") is False
+        ) and not _entry_hits_forget_barrier(cur_season, eff_blocked, barrier=eff_barrier):
+            drawer = cur_season.get("open_drawer") if isinstance(cur_season.get("open_drawer"), Mapping) else {}
+            for lyr in ("long_aspiration", "mid_itch", "micro_craving"):
+                d_slot = drawer.get(lyr)
+                if isinstance(d_slot, Mapping):
+                    if not include_private and d_slot.get("shared") is False:
+                        continue
+                    if _entry_hits_forget_barrier(d_slot, eff_blocked, barrier=eff_barrier):
+                        continue
+                    d_txt = str(d_slot.get("text") or "").strip()
+                    if d_txt and not _id_hits_forget_barrier(d_txt, eff_blocked, barrier=eff_barrier):
+                        surfaced_texts.append(d_txt)
+            if is_active:
+                s_idx = max(1, int(cur_season.get("season_index") or ml_doc.get("season_index") or 1))
+                act_key = str(cur_season.get("current_act") or "act_1_spark_and_temptation")
+                act_zh = _V06_ACT_SHORT_ZH.get(act_key, "进行中")
+                s_title_raw = _one_line(cur_season.get("title_cn"), 16)
+                s_title = (
+                    ""
+                    if s_title_raw and _id_hits_forget_barrier(s_title_raw, eff_blocked, barrier=eff_barrier)
+                    else s_title_raw
+                )
+                t_ledger = cur_season.get("temptation_ledger") if isinstance(cur_season.get("temptation_ledger"), Mapping) else {}
+                k_link = cur_season.get("keeper_link") if isinstance(cur_season.get("keeper_link"), Mapping) else {}
+                b_neck = cur_season.get("bottleneck_state") if isinstance(cur_season.get("bottleneck_state"), Mapping) else {}
+                terr = cur_season.get("territory") if isinstance(cur_season.get("territory"), Mapping) else {}
+                twist = cur_season.get("eleventh_hour_twist") if isinstance(cur_season.get("eleventh_hour_twist"), Mapping) else {}
+
+                stage_tail = ""
+                if act_key == "act_1_spark_and_temptation":
+                    saved_j = int(t_ledger.get("saved_reserve_jpy") or 0)
+                    target_j = int(t_ledger.get("target_reserve_jpy") or 0)
+                    credit_j = int(t_ledger.get("sponsor_credit_jpy") or 0)
+                    stage_tail = f"心愿罐{saved_j}/{target_j}日元"
+                    if credit_j > 0:
+                        stage_tail += f"(补给{credit_j})"
+                elif act_key == "act_2_keeper_obsession_and_rivalry":
+                    k_id_str = str(k_link.get("keeper_id") or "").strip()
+                    k_reg_str = str(k_link.get("keeper_regular_id") or "").strip()
+                    k_name_raw = str(k_link.get("keeper_name_cn") or "").strip()
+                    k_blocked = (
+                        not k_link
+                        or _entry_hits_forget_barrier(k_link, eff_blocked, barrier=eff_barrier)
+                        or any(
+                            cand_k and _id_hits_forget_barrier(cand_k, eff_blocked, barrier=eff_barrier)
+                            for cand_k in (k_id_str, k_reg_str, k_name_raw)
+                        )
+                    )
+                    if not k_blocked:
+                        k_name = _one_line(k_name_raw or k_id_str or k_reg_str, 10)
+                        k_steps = int(k_link.get("progress_steps") or 0)
+                        if k_name:
+                            stage_tail = f"切磋{k_name}({k_steps}步)"
+                elif act_key == "act_3_bottleneck_and_crumpled_drafts":
+                    c_cnt = int(b_neck.get("crumpled_draft_count") or 0)
+                    r_st = _V06_RECOVERY_SHORT_ZH.get(str(b_neck.get("recovery_stage") or "clear"), "调适")
+                    stage_tail = f"废稿{c_cnt}张·{r_st}"
+                elif act_key == "act_4_secret_exploration_and_territory":
+                    t_mode = str(terr.get("territory_mode") or "private_nook")
+                    c_shared = bool(terr.get("corner_shared", False))
+                    if include_private and terr.get("private_corner_secret_cn"):
+                        stage_tail = f"秘密角:{_one_line(terr.get('private_corner_secret_cn'), 14)}"
+                    elif t_mode == "invited_peek" and terr.get("invited_peek_note_cn"):
+                        stage_tail = f"半掩角:{_one_line(terr.get('invited_peek_note_cn'), 14)}"
+                    elif t_mode == "shared_open" and terr.get("shared_territory_note_cn"):
+                        stage_tail = f"共享角:{_one_line(terr.get('shared_territory_note_cn'), 14)}"
+                    elif t_mode == "private_nook" and not c_shared:
+                        stage_tail = "独处角落保留边界"
+                elif act_key == "act_5_culmination_and_new_season":
+                    h_seed = cur_season.get("heirloom_seed") if isinstance(cur_season.get("heirloom_seed"), Mapping) else None
+                    if (
+                        h_seed
+                        and not _entry_hits_forget_barrier(h_seed, eff_blocked, barrier=eff_barrier)
+                        and (include_private or h_seed.get("shared") is not False)
+                        and h_seed.get("title_cn")
+                    ):
+                        stage_tail = f"留物「{_one_line(h_seed.get('title_cn'), 12)}」"
+                    elif twist.get("triggered") and not twist.get("resolved"):
+                        stage_tail = f"波折:{_one_line(twist.get('description_cn'), 14)}"
+                    else:
+                        stage_tail = "筹备圆满留物"
+
+                head_seg = f"心愿主线(第{s_idx}季·{act_zh}):{s_title}" if s_title else f"心愿主线(第{s_idx}季·{act_zh})"
+                if stage_tail:
+                    head_seg += f"·{stage_tail}"
+                bits.append(head_seg)
+
+                intvs = cur_season.get("partner_interventions")
+                if isinstance(intvs, list) and intvs:
+                    for cand_i in reversed(intvs):
+                        if isinstance(cand_i, Mapping) and not _entry_hits_forget_barrier(cand_i, eff_blocked, barrier=eff_barrier):
+                            imode = _V06_INTERVENTION_SHORT_ZH.get(str(cand_i.get("mode") or ""), "")
+                            if imode:
+                                bits.append(f"心愿互动:{imode}")
+                            break
+
+        if not is_active:
+            echoes = ml_doc.get("carried_echoes")
+            if isinstance(echoes, list) and echoes:
+                for ec in reversed(echoes):
+                    if not isinstance(ec, Mapping):
+                        continue
+                    if not include_private and ec.get("shared") is False:
+                        continue
+                    if _entry_hits_forget_barrier(ec, eff_blocked, barrier=eff_barrier):
+                        continue
+                    ec_txt = _one_line(ec.get("echo_cn"), 22)
+                    if ec_txt and not _id_hits_forget_barrier(ec_txt, eff_blocked, barrier=eff_barrier):
+                        bits.append(f"跨季回响:{ec_txt}")
+                        break
+
+    # Wave 60 Home-Craft witnesses (zero-write, strict private_nook / unshared crumpled redaction)
+    if isinstance(home_craft_doc, Mapping) and home_craft_doc.get("state_exists") is not False:
+        hc_w = (
+            home_craft_doc.get("data")
+            if isinstance(home_craft_doc.get("data"), Mapping)
+            and "subject_creative_corner" not in home_craft_doc
+            and "subject_crumpled_sheets" not in home_craft_doc
+            and "act5_commemorative_heirlooms" not in home_craft_doc
+            else home_craft_doc
+        )
+        if isinstance(hc_w, Mapping):
+            scs = hc_w.get("subject_crumpled_sheets")
+            if isinstance(scs, Mapping):
+                has_entry_list = isinstance(scs.get("entries"), list) or isinstance(scs.get("items"), list)
+                raw_sheets = (
+                    scs.get("entries")
+                    if isinstance(scs.get("entries"), list)
+                    else (scs.get("items") if isinstance(scs.get("items"), list) else [])
+                )
+                valid_sheets = [
+                    sh for sh in raw_sheets
+                    if isinstance(sh, Mapping) and not _entry_hits_forget_barrier(sh, eff_blocked, barrier=eff_barrier)
+                ]
+                count_today = int(scs.get("count_today") or 0)
+                total_count = int(scs.get("total_count") or 0)
+                legacy_active = int(scs.get("active_count") or 0)
+                active_sheets = (
+                    count_today
+                    if count_today > 0
+                    else (
+                        total_count
+                        if total_count > 0
+                        else (legacy_active if legacy_active > 0 else len(valid_sheets))
+                    )
+                )
+                if has_entry_list and (eff_blocked or eff_barrier.get("barrier_active")):
+                    if not valid_sheets:
+                        active_sheets = 0
+                    elif active_sheets > len(valid_sheets):
+                        active_sheets = len(valid_sheets)
+                if active_sheets > 0:
+                    note_revealed = ""
+                    for sh in reversed(valid_sheets):
+                        if include_private:
+                            cand_n = _one_line(sh.get("private_note_cn") or sh.get("project_label_cn"), 14)
+                        elif bool(sh.get("shared")) and not bool(sh.get("private_redacted")):
+                            cand_n = _one_line(sh.get("private_note_cn") or sh.get("project_label_cn"), 14)
+                        else:
+                            cand_n = ""
+                        if cand_n and not _id_hits_forget_barrier(cand_n, eff_blocked, barrier=eff_barrier):
+                            note_revealed = cand_n
+                            break
+                    if note_revealed:
+                        bits.append(f"手作废稿({active_sheets}团):{note_revealed}")
+                    else:
+                        bits.append(f"手作废稿{active_sheets}团(未展字迹)")
+
+            scc = hc_w.get("subject_creative_corner")
+            if isinstance(scc, Mapping) and (scc.get("unlocked") or scc.get("corner_title_cn")):
+                if not _entry_hits_forget_barrier(scc, eff_blocked, barrier=eff_barrier):
+                    c_title = _one_line(scc.get("corner_title_cn"), 12)
+                    vis_m = str(scc.get("visibility_mode") or "private_nook")
+                    c_sh = bool(scc.get("shared", False))
+                    if include_private and scc.get("private_interior_note_cn"):
+                        bits.append(f"创作角「{c_title or '角落'}」:{_one_line(scc.get('private_interior_note_cn'), 14)}")
+                    elif vis_m == "invited_peek" and scc.get("invited_peek_hint_cn"):
+                        bits.append(f"创作角半掩「{c_title or '角落'}」:{_one_line(scc.get('invited_peek_hint_cn'), 14)}")
+                    elif (vis_m == "shared_open" or c_sh) and scc.get("public_exterior_cn"):
+                        bits.append(f"共享创作角「{c_title or '角落'}」:{_one_line(scc.get('public_exterior_cn'), 14)}")
+                    elif c_title:
+                        bits.append(f"创作角「{c_title}」(独处保留)")
+
+            ssl = hc_w.get("shared_sanctuary_layout")
+            if isinstance(ssl, Mapping) and ssl.get("layout_name_cn"):
+                if not _entry_hits_forget_barrier(ssl, eff_blocked, barrier=eff_barrier):
+                    bits.append(f"共居布局:「{_one_line(ssl.get('layout_name_cn'), 14)}」")
+
+            heirlooms = hc_w.get("act5_commemorative_heirlooms")
+            if isinstance(heirlooms, list) and heirlooms:
+                for hm in reversed(heirlooms):
+                    if isinstance(hm, Mapping) and not _entry_hits_forget_barrier(hm, eff_blocked, barrier=eff_barrier):
+                        hm_t = _one_line(hm.get("title_cn"), 14)
+                        if hm_t:
+                            bits.append(f"纪念留物:「{hm_t}」")
+                            break
+
+    # Wave 60 Living-Town witnesses (zero-write, strict private_nook redaction)
+    if isinstance(town_doc, Mapping) and town_doc.get("state_exists"):
+        dw = town_doc.get("desire_witnesses")
+        if isinstance(dw, Mapping) and not dw.get("barrier_fail_closed"):
+            pms = dw.get("plaza_milestones") if isinstance(dw.get("plaza_milestones"), list) else []
+            kcs = dw.get("keeper_challenges") if isinstance(dw.get("keeper_challenges"), list) else []
+            sgws = dw.get("secret_grove_witnesses") if isinstance(dw.get("secret_grove_witnesses"), list) else []
+            added_town_w = False
+            for pm0 in reversed(pms):
+                if isinstance(pm0, Mapping) and not _entry_hits_forget_barrier(pm0, eff_blocked, barrier=eff_barrier):
+                    pm_t = _one_line(pm0.get("milestone_title_cn"), 14)
+                    if pm_t and not _id_hits_forget_barrier(pm_t, eff_blocked, barrier=eff_barrier):
+                        bits.append(f"广场见证:「{pm_t}」")
+                        added_town_w = True
+                        break
+            if not added_town_w:
+                for sg0 in reversed(sgws):
+                    if isinstance(sg0, Mapping) and not _entry_hits_forget_barrier(sg0, eff_blocked, barrier=eff_barrier):
+                        if not include_private and str(sg0.get("territory_mode") or "") == "private_nook" and not bool(sg0.get("shared")):
+                            bits.append("林地微光见证(独处保留)")
+                            added_town_w = True
+                            break
+                        sg_n = _one_line(sg0.get("note_cn") or sg0.get("glint_kind"), 14)
+                        if sg_n and not _id_hits_forget_barrier(sg_n, eff_blocked, barrier=eff_barrier):
+                            bits.append(f"林地见证:{sg_n}")
+                            added_town_w = True
+                            break
+            if not added_town_w:
+                for kc0 in reversed(kcs):
+                    if isinstance(kc0, Mapping) and not _entry_hits_forget_barrier(kc0, eff_blocked, barrier=eff_barrier):
+                        kc_n = _one_line(kc0.get("note_cn") or kc0.get("regular_id"), 14)
+                        if kc_n and not _id_hits_forget_barrier(kc_n, eff_blocked, barrier=eff_barrier):
+                            bits.append(f"切磋见证:{kc_n}")
+                            break
+
+    return bits, surfaced_texts
+
+
+def project_desire_mainline_context_zero_write(
+    day_root: Optional[Path | str],
+    *,
+    include_private: bool = True,
+    now_iso: Optional[str] = None,
+    barrier: Optional[Mapping[str, Any]] = None,
+) -> str:
+    """100% zero-write compact plain-Chinese projection of active desire_mainline & witnesses."""
+    if day_root is None:
+        return ""
+    root_p = Path(day_root)
+    try:
+        if root_p.is_symlink() or not root_p.is_dir():
+            return ""
+    except OSError:
+        return ""
+    eff_barrier = barrier
+    if eff_barrier is None:
+        try:
+            from components.life.scripts import v02_representation_lease_forget as _rlf_ml
+            eff_barrier = _rlf_ml.load_unified_forget_barrier_readonly(root_p)
+        except Exception:
+            eff_barrier = {}
+    if isinstance(eff_barrier, Mapping) and eff_barrier.get("fail_closed"):
+        return ""
+    ml_doc: Optional[Mapping[str, Any]] = None
+    ml_file = root_p / "life" / "v06_desire_mainline.json"
+    try:
+        if not (root_p / "life").is_symlink() and not ml_file.is_symlink() and ml_file.is_file():
+            from components.life.scripts import v06_desire_mainline_engine as _ml_mod
+            ml_doc = _ml_mod.project_desire_mainline_zero_write(
+                root_p,
+                has_subject_capability=bool(include_private),
+                now_iso=now_iso,
+                barrier=eff_barrier,
+            )
+    except Exception:
+        ml_doc = None
+    hc_doc: Optional[Mapping[str, Any]] = None
+    hc_file = root_p / "world" / "v05_home_craft.json"
+    try:
+        if not (root_p / "world").is_symlink() and not hc_file.is_symlink() and hc_file.is_file():
+            from components.world.scripts import v05_home_craft_engine as _hc_mod
+            hc_doc = _hc_mod.read_home_craft_snapshot(
+                root_p,
+                now_iso=now_iso,
+                include_subject_private=bool(include_private),
+            )
+    except Exception:
+        hc_doc = None
+    lt_doc: Optional[Mapping[str, Any]] = None
+    lt_file = root_p / "world" / "v05_living_town.json"
+    try:
+        if not (root_p / "world").is_symlink() and not lt_file.is_symlink() and lt_file.is_file():
+            from components.world.scripts import v05_living_town_engine as _lt_mod
+            lt_doc = _lt_mod.read_living_town_snapshot(
+                root_p,
+                now_iso=now_iso,
+                include_private_nook=bool(include_private),
+            )
+    except Exception:
+        lt_doc = None
+    bits, _ = _format_desire_mainline_and_witness_bits(
+        ml_doc,
+        town_doc=lt_doc,
+        home_craft_doc=hc_doc,
+        include_private=bool(include_private),
+        barrier=eff_barrier,
+    )
+    return "；".join(bits)
+
+
 def _format_v05_living_town_and_spark(
     town_doc: Optional[Mapping[str, Any]],
     spark_doc: Optional[Mapping[str, Any]],
@@ -4219,20 +7561,92 @@ def _format_v05_living_town_and_spark(
     season_cue: str = "",
     now_dt: Optional[datetime] = None,
     skip_desire_texts: Optional[Sequence[str]] = None,
+    catalog_heresay_snippet: str = "",
+    agency_doc: Optional[Mapping[str, Any]] = None,
+    day_root: Optional[Path | str] = None,
+    now_iso: Optional[str] = None,
+    blocked_ids: Optional[set[str]] = None,
+    barrier: Optional[Mapping[str, Any]] = None,
+    livelihood_doc: Optional[Mapping[str, Any]] = None,
+    world_director_doc: Optional[Mapping[str, Any]] = None,
+    desire_mainline_doc: Optional[Mapping[str, Any]] = None,
 ) -> Optional[str]:
-    """Format compact 0.5 living-town (dual map/scent/bookbox), home-craft & inner-spark cues."""
+    """Format compact 0.5 living-town (dual map/scent/bookbox), home-craft, livelihood, inquiry & inner-spark cues."""
     bits: list[str] = []
+    eff_ml_doc = desire_mainline_doc
+    if eff_ml_doc is None and isinstance(spark_doc, Mapping) and isinstance(spark_doc.get("desire_mainline"), Mapping):
+        eff_ml_doc = spark_doc.get("desire_mainline")
+    ml_bits, ml_surfaced = _format_desire_mainline_and_witness_bits(
+        eff_ml_doc,
+        town_doc=town_doc,
+        home_craft_doc=home_craft_doc,
+        include_private=include_private,
+        blocked_ids=blocked_ids,
+        barrier=barrier,
+    )
+    eff_skip_desire_texts: list[str] = list(skip_desire_texts or ()) + ml_surfaced
     clean_season_cue = _one_line(season_cue, 60)
     if clean_season_cue:
         bits.append(clean_season_cue)
+    for mb in ml_bits:
+        if mb and mb not in bits:
+            bits.append(mb)
     if isinstance(town_doc, Mapping) and town_doc.get("state_exists"):
         pp = town_doc.get("partner_presence") if isinstance(town_doc.get("partner_presence"), Mapping) else {}
         p_status = str(pp.get("status") or "home").strip()
+        p_state = str(pp.get("presence_state") or "").strip()
         p_loc = _one_line(pp.get("location_name_cn") or pp.get("location_id"), 16)
-        if p_status == "walking_together":
-            bits.append(f"正与伴侣同行({p_loc or '镇上'})")
+        raw_cw = town_doc.get("co_walking")
+        is_co_walking = bool(
+            p_status == "walking_together"
+            or p_state == "co_walking"
+            or bool(pp.get("dual_walk"))
+            or (isinstance(raw_cw, Mapping) and bool(raw_cw.get("active")))
+            or raw_cw is True
+        )
+        if is_co_walking:
+            bits.append(f"正与伴侣同行·并肩漫步({p_loc or '镇上'})")
         elif p_status == "in_town" and p_loc:
             bits.append(f"伴侣此刻在{p_loc}")
+        # Ch.127 partner_carry_slot & homecoming aroma
+        raw_carry = pp.get("partner_carry_slot")
+        if not isinstance(raw_carry, list):
+            bag_raw = town_doc.get("partner_carry_bag")
+            raw_carry = (
+                bag_raw.get("items")
+                if isinstance(bag_raw, Mapping) and isinstance(bag_raw.get("items"), list)
+                else (town_doc.get("partner_carry_slot") if isinstance(town_doc.get("partner_carry_slot"), list) else [])
+            )
+        carry_labels: list[str] = []
+        for c_it in raw_carry[:2]:
+            if isinstance(c_it, Mapping):
+                if barrier and _entry_hits_forget_barrier(c_it, blocked_ids or set(), barrier=barrier):
+                    continue
+                c_lbl = _one_line(c_it.get("display_cn") or c_it.get("item_label_cn"), 14)
+                if c_lbl:
+                    carry_labels.append(c_lbl)
+        if carry_labels:
+            bits.append(f"伴侣顺手拎着:{'、'.join(carry_labels)}")
+
+        drop_notes = pp.get("home_drop_notes")
+        if not isinstance(drop_notes, list) or not drop_notes:
+            drop_notes = town_doc.get("home_delivery_notes") if isinstance(town_doc.get("home_delivery_notes"), list) else []
+        if drop_notes:
+            for d_row in reversed(drop_notes):
+                if not isinstance(d_row, Mapping):
+                    continue
+                if barrier and _entry_hits_forget_barrier(d_row, blocked_ids or set(), barrier=barrier):
+                    continue
+                d_disp = _one_line(d_row.get("display_cn") or d_row.get("item_label_cn"), 14)
+                d_zone = _one_line(d_row.get("target_zone_cn") or "餐桌", 8)
+                d_aroma = _one_line(d_row.get("aroma_warmth_note_cn"), 26)
+                if d_disp:
+                    bits.append(f"归家纸袋余香:{d_disp}搁在{d_zone}")
+                    break
+                if d_aroma:
+                    bits.append(f"归家纸袋余香:{d_aroma}")
+                    break
+
         reunion = town_doc.get("umbrella_reunion") if isinstance(town_doc.get("umbrella_reunion"), Mapping) else {}
         if reunion.get("triggered"):
             bits.append("雨天半路撞伞汇合")
@@ -4315,9 +7729,18 @@ def _format_v05_living_town_and_spark(
             if best_book_cue:
                 bits.append(best_book_cue)
 
-    if isinstance(spark_doc, Mapping) and spark_doc.get("state_exists"):
-        desires = spark_doc.get("desires") if isinstance(spark_doc.get("desires"), Mapping) else {}
-        desire_rows = desires.get("items") if isinstance(desires.get("items"), list) else (desires.get("active") or [])
+    if isinstance(spark_doc, Mapping) and spark_doc.get("state_exists") is not False:
+        raw_desires = spark_doc.get("desires")
+        if isinstance(raw_desires, Mapping):
+            desire_rows = (
+                raw_desires.get("items")
+                if isinstance(raw_desires.get("items"), list)
+                else (raw_desires.get("active") or [])
+            )
+        elif isinstance(raw_desires, list):
+            desire_rows = raw_desires
+        else:
+            desire_rows = []
         active_desires = [
             d for d in desire_rows
             if isinstance(d, Mapping)
@@ -4327,28 +7750,102 @@ def _format_v05_living_town_and_spark(
         if active_desires:
             chosen_desire = None
             for cand_d in reversed(active_desires):
-                cand_txt = str(cand_d.get("text") or "").strip()
-                if cand_txt and not _desire_matches_surfaced(cand_txt, skip_desire_texts):
+                cand_txt = str(cand_d.get("text") or cand_d.get("title_cn") or "").strip()
+                if cand_txt and not _desire_matches_surfaced(cand_txt, eff_skip_desire_texts):
                     chosen_desire = cand_d
                     break
             if chosen_desire is not None:
-                bits.append(f"眼下念想:{_one_line_clean(chosen_desire.get('text'), 28)}")
+                d_txt = chosen_desire.get("text") or chosen_desire.get("title_cn")
+                bits.append(f"眼下念想:{_one_line_clean(d_txt, 28)}")
         sw = spark_doc.get("sleep_wake_state") if isinstance(spark_doc.get("sleep_wake_state"), Mapping) else {}
-        md = sw.get("morning_dream") if isinstance(sw.get("morning_dream"), Mapping) else None
-        if md and md.get("status") != "faded_by_noon" and md.get("fragment_cn"):
-            if include_private or md.get("shared_with_partner"):
-                bits.append(f"晨梦余韵:{_one_line(md.get('fragment_cn'), 24)}")
+        md = (
+            sw.get("morning_dream")
+            if isinstance(sw.get("morning_dream"), Mapping)
+            else (
+                spark_doc.get("morning_dream")
+                if isinstance(spark_doc.get("morning_dream"), Mapping)
+                else (
+                    spark_doc.get("morning_dream_echo")
+                    if isinstance(spark_doc.get("morning_dream_echo"), Mapping)
+                    else None
+                )
+            )
+        )
+        if md and md.get("status") != "faded_by_noon" and not md.get("faded"):
+            dream_txt = (
+                md.get("fragment_cn")
+                or md.get("echo_cn")
+                or md.get("mood_tag_cn")
+            )
+            if dream_txt:
+                kept_dream = bool(md.get("kept_in_notebook"))
+                fades_h = (
+                    int(md.get("fades_after_hour"))
+                    if isinstance(md.get("fades_after_hour"), int) and not isinstance(md.get("fades_after_hour"), bool)
+                    else 12
+                )
+                pre_noon_ok = True
+                if not kept_dream and now_dt is not None:
+                    local_bjt = now_dt.astimezone(timezone(timedelta(hours=8)))
+                    d_date = str(md.get("date_key") or "").strip()[:10]
+                    if (d_date and d_date != local_bjt.strftime("%Y-%m-%d")) or local_bjt.hour >= fades_h:
+                        pre_noon_ok = False
+                is_shared_dream = bool(md.get("shared_with_partner") or md.get("shared"))
+                if pre_noon_ok and (include_private or is_shared_dream):
+                    bits.append(f"晨梦余韵:{_one_line(dream_txt, 24)}")
         wf = spark_doc.get("window_frost") if isinstance(spark_doc.get("window_frost"), Mapping) else None
         if wf and not wf.get("melted") and wf.get("text"):
             bits.append(f"雾窗字迹:{_one_line(wf.get('text'), 16)}")
-        for bk in (spark_doc.get("foreshadow_books") or []):
+        raw_fbooks = spark_doc.get("foreshadow_books")
+        fbook_iter = (
+            list(raw_fbooks.values())
+            if isinstance(raw_fbooks, Mapping)
+            else (raw_fbooks if isinstance(raw_fbooks, list) else [])
+        )
+        for bk in fbook_iter:
             if not isinstance(bk, Mapping):
                 continue
             rev = [n for n in (bk.get("revealed_notes") or []) if isinstance(n, Mapping)]
             if rev:
                 latest_n = rev[-1]
-                bits.append(f"翻到书页折条:{_one_line(latest_n.get('note_text'), 18)}")
+                # Ch.109/113: include book_title, target_page, and aged leaf state_cn (note_text == "" safe!)
+                b_title = _one_line(bk.get("book_title") or latest_n.get("book_title"), 16)
+                raw_pg = latest_n.get("target_page")
+                if raw_pg is None:
+                    raw_pg = latest_n.get("page")
+                pg_str = (
+                    f"第{raw_pg}页"
+                    if isinstance(raw_pg, int) and not isinstance(raw_pg, bool) and raw_pg > 0
+                    else ""
+                )
+                leaf_state = _one_line(latest_n.get("state_cn"), 16)
+                note_txt = _one_line(latest_n.get("note_text"), 18)
+                loc_part = f"《{b_title}》{pg_str}" if b_title else pg_str
+                detail_parts: list[str] = []
+                if leaf_state:
+                    detail_parts.append(leaf_state)
+                if note_txt:
+                    detail_parts.append(f"「{note_txt}」")
+                detail_str = "·".join(detail_parts)
+                if loc_part and detail_str:
+                    bits.append(f"翻到书页折条:{loc_part}·{detail_str}")
+                elif loc_part:
+                    bits.append(f"翻到书页折条:{loc_part}")
+                elif detail_str:
+                    bits.append(f"翻到书页折条:{detail_str}")
                 break
+
+    inquiry_cues = _collect_active_inquiry_cues_zero_write(
+        day_root,
+        agency_doc=agency_doc,
+        include_private=include_private,
+        now_iso=now_iso or (now_dt.isoformat() if now_dt is not None else None),
+        blocked_ids=blocked_ids,
+        barrier=barrier,
+    )
+    for inq_cue in inquiry_cues[:2]:
+        if inq_cue and inq_cue not in bits:
+            bits.append(inq_cue)
 
     if isinstance(home_craft_doc, Mapping) and home_craft_doc.get("state_exists") is not False:
         hc_view: Mapping[str, Any] = home_craft_doc
@@ -4489,9 +7986,217 @@ def _format_v05_living_town_and_spark(
                             else:
                                 bits.append("桌角废纸篓刚多了一团揉掉的废稿(对方没留字,顺口温和宽慰半句即可)")
 
+            # Ch.100: Active co-listening (playing pocket_tapes, FM brass_knob_desk_radio, or music_box; 0 chars when off)
+            co_l = hc_view.get("co_listening") if isinstance(hc_view.get("co_listening"), Mapping) else {}
+            moa = (
+                hc_view.get("micro_optics_and_acoustics")
+                if isinstance(hc_view.get("micro_optics_and_acoustics"), Mapping)
+                else {}
+            )
+            listen_bits: list[str] = []
+
+            # 1) Playing pocket tape deck / pocket_tapes
+            deck = (
+                co_l.get("pocket_tape_deck")
+                if isinstance(co_l.get("pocket_tape_deck"), Mapping)
+                else (
+                    hc_view.get("pocket_tape_deck")
+                    if isinstance(hc_view.get("pocket_tape_deck"), Mapping)
+                    else {}
+                )
+            )
+            raw_tapes = hc_view.get("pocket_tapes") if isinstance(hc_view.get("pocket_tapes"), list) else []
+            if deck.get("playing") is True and deck.get("audible") is not False:
+                t_title = _one_line(deck.get("title_cn") or deck.get("title"), 16)
+                if not t_title and deck.get("active_tape_id"):
+                    atid = str(deck.get("active_tape_id"))
+                    for trow in raw_tapes:
+                        if isinstance(trow, Mapping) and str(trow.get("tape_id") or "") == atid:
+                            t_title = _one_line(trow.get("title_cn") or trow.get("title"), 16)
+                            break
+                listen_bits.append(f"口袋磁带「{t_title or '盒式磁带'}」")
+            else:
+                for trow in reversed(raw_tapes):
+                    if not isinstance(trow, Mapping):
+                        continue
+                    if not include_private and trow.get("shared") is False:
+                        continue
+                    if trow.get("playing") is True or str(trow.get("status") or "").strip().lower() == "playing":
+                        t_title = _one_line(trow.get("title_cn") or trow.get("title"), 16)
+                        if t_title:
+                            listen_bits.append(f"口袋磁带「{t_title}」")
+                            break
+
+            # 2) Playing FM brass_knob_desk_radio station (0 chars when off or silenced by blackout)
+            radio = (
+                co_l.get("desk_radio")
+                if isinstance(co_l.get("desk_radio"), Mapping)
+                else (
+                    moa.get("brass_knob_desk_radio")
+                    if isinstance(moa.get("brass_knob_desk_radio"), Mapping)
+                    else (
+                        hc_view.get("brass_knob_desk_radio")
+                        if isinstance(hc_view.get("brass_knob_desk_radio"), Mapping)
+                        else {}
+                    )
+                )
+            )
+            if (
+                radio
+                and radio.get("silenced_by_blackout") is not True
+                and (
+                    radio.get("effective_playing") is True
+                    or (radio.get("powered_on") is True and radio.get("audible") is not False)
+                )
+            ):
+                st_lbl = _one_line(radio.get("fm_station_label_cn") or radio.get("fm_station_id"), 14)
+                freq = radio.get("fm_freq_mhz")
+                freq_s = f"({freq}MHz)" if isinstance(freq, (int, float)) and not isinstance(freq, bool) else ""
+                listen_bits.append(f"台式收音机FM:{st_lbl or '调频放送'}{freq_s}")
+
+            # 3) Active music_box track (0 chars when off/empty)
+            mb_direct = hc_view.get("music_box") if isinstance(hc_view.get("music_box"), Mapping) else None
+            mb_cand: Optional[Mapping[str, Any]] = None
+            if mb_direct is not None:
+                if mb_direct.get("playing") is True or mb_direct.get("active") is True:
+                    mb_cand = mb_direct
+            if mb_cand is None:
+                raw_latest_mb = co_l.get("latest_music_box_track")
+                if isinstance(raw_latest_mb, Mapping):
+                    mb_cand = raw_latest_mb
+                elif isinstance(hc_view.get("music_box_tracks"), list) and hc_view["music_box_tracks"]:
+                    last_mb = hc_view["music_box_tracks"][-1]
+                    if isinstance(last_mb, Mapping):
+                        mb_cand = last_mb
+            if (
+                isinstance(mb_cand, Mapping)
+                and mb_cand.get("playing") is not False
+                and str(mb_cand.get("status") or "").strip().lower() not in ("off", "stopped", "paused")
+                and (include_private or mb_cand.get("shared") is not False)
+            ):
+                mb_title = _one_line(mb_cand.get("title_cn") or mb_cand.get("title"), 16)
+                if mb_title:
+                    listen_bits.append(f"八音盒「{mb_title}」")
+
+            if listen_bits:
+                bits.append("同屋共听:" + "、".join(listen_bits[:2]))
+
+    # Ch.124/126 chalkboard cross-out + weather clue (compact, placed after core cues)
+    eff_wd = (
+        world_director_doc
+        if isinstance(world_director_doc, Mapping) and world_director_doc.get("state_exists")
+        else (
+            town_doc.get("world_director")
+            if isinstance(town_doc, Mapping)
+            and town_doc.get("state_exists")
+            and isinstance(town_doc.get("world_director"), Mapping)
+            else None
+        )
+    )
+    if (isinstance(town_doc, Mapping) and town_doc.get("state_exists")) or (
+        isinstance(eff_wd, Mapping) and eff_wd.get("state_exists")
+    ):
+        cf_map = (
+            town_doc.get("chalkboard_and_favors")
+            if isinstance(town_doc, Mapping) and isinstance(town_doc.get("chalkboard_and_favors"), Mapping)
+            else {}
+        )
+        raw_crossed = ""
+        if isinstance(town_doc, Mapping):
+            raw_crossed = _one_line(
+                town_doc.get("chalkboard_crossed_out") or cf_map.get("chalkboard_crossed_out"),
+                18,
+            )
+        wc_map = (
+            town_doc.get("world_context")
+            if isinstance(town_doc, Mapping) and isinstance(town_doc.get("world_context"), Mapping)
+            else {}
+        )
+        wd_sheet = (
+            eff_wd.get("daily_sheet")
+            if isinstance(eff_wd, Mapping) and isinstance(eff_wd.get("daily_sheet"), Mapping)
+            else {}
+        )
+        if (
+            not raw_crossed
+            and isinstance(eff_wd, Mapping)
+            and eff_wd.get("state_exists")
+            and not eff_wd.get("barrier_fail_closed")
+        ):
+            blocked_items = wd_sheet.get("blocked_menu_items")
+            if not isinstance(blocked_items, list) or not blocked_items:
+                wv_blk = eff_wd.get("weather_veto") if isinstance(eff_wd.get("weather_veto"), Mapping) else {}
+                blocked_items = wv_blk.get("blocked_menu_items")
+            if isinstance(blocked_items, list) and blocked_items:
+                raw_crossed = _one_line(blocked_items[0], 18)
+        raw_w = str(wc_map.get("weather") or wd_sheet.get("weather") or "").strip().lower()
+        w_zh = _V05_WEATHER_SHORT_ZH.get(raw_w, "")
+        veto_on = bool(
+            isinstance(eff_wd, Mapping)
+            and isinstance(eff_wd.get("weather_veto"), Mapping)
+            and eff_wd["weather_veto"].get("active")
+        )
+        if raw_crossed:
+            if not _id_hits_forget_barrier(raw_crossed, blocked_ids or set(), barrier=barrier):
+                if veto_on or w_zh in ("阴雨", "小雨", "阵雨", "大雨", "梅雨", "海风骤雨", "风雨", "台风", "雷雨", "晨雾", "海雾"):
+                    bits.append(f"黑板划掉:{raw_crossed}({w_zh or '雨雾'}转室内热食)")
+                elif w_zh:
+                    bits.append(f"黑板划掉:{raw_crossed}({w_zh})")
+                else:
+                    bits.append(f"黑板划掉:{raw_crossed}")
+        elif isinstance(eff_wd, Mapping) and eff_wd.get("state_exists") and not eff_wd.get("barrier_fail_closed"):
+            chalk_ls = wd_sheet.get("chalkboard_lines") if isinstance(wd_sheet.get("chalkboard_lines"), list) else []
+            if chalk_ls:
+                c0 = _one_line(chalk_ls[0], 22)
+                if c0 and not _id_hits_forget_barrier(c0, blocked_ids or set(), barrier=barrier):
+                    bits.append(f"黑板:{c0}({w_zh})" if w_zh else f"黑板:{c0}")
+
+    # Ch.129 gentle livelihood receipt (read-only, zero deadline pressure, zero RPG coin framing)
+    if (
+        isinstance(livelihood_doc, Mapping)
+        and livelihood_doc.get("state_exists")
+        and not livelihood_doc.get("barrier_fail_closed")
+    ):
+        r_rows = [r for r in (livelihood_doc.get("royalty_payouts") or []) if isinstance(r, Mapping)]
+        c_rows = [c for c in (livelihood_doc.get("consignments") or []) if isinstance(c, Mapping)]
+        t_rows = [t for t in (livelihood_doc.get("trade_ins") or []) if isinstance(t, Mapping)]
+        k_rows = [
+            k for k in (livelihood_doc.get("town_courtesies") or [])
+            if isinstance(k, Mapping) and str(k.get("effective_status") or k.get("status") or "") == "active"
+        ]
+        liv_cue = ""
+        liv_row: Optional[Mapping[str, Any]] = None
+        if r_rows:
+            liv_row = r_rows[-1]
+            r_lbl = _one_line(liv_row.get("booklet_title_cn") or liv_row.get("booklet_id") or "手稿小册", 14)
+            liv_cue = f"温和生计:稿费信封({r_lbl})"
+        elif c_rows:
+            liv_row = c_rows[-1]
+            c_lbl = _one_line(liv_row.get("title_cn") or liv_row.get("greeting_cn") or "明信片", 14)
+            liv_cue = f"温和生计:书店寄卖木盒({c_lbl})"
+        elif t_rows:
+            liv_row = t_rows[-1]
+            t_lbl = _one_line(liv_row.get("title_cn") or liv_row.get("item_id") or "旧物", 14)
+            liv_cue = f"温和生计:旧物置换回音({t_lbl})"
+        elif k_rows:
+            liv_row = k_rows[-1]
+            k_lbl = _one_line(liv_row.get("label_cn") or liv_row.get("courtesy_kind") or "邻里心意", 14)
+            liv_cue = f"温和生计:街坊心意({k_lbl})"
+        if liv_cue and not (
+            (liv_row is not None and _entry_hits_forget_barrier(liv_row, blocked_ids or set(), barrier=barrier))
+            or _id_hits_forget_barrier(liv_cue, blocked_ids or set(), barrier=barrier)
+        ):
+            bits.append(liv_cue)
+
+    if catalog_heresay_snippet:
+        for seg in catalog_heresay_snippet.split("；"):
+            clean_seg = seg.strip()
+            if clean_seg and clean_seg not in bits:
+                bits.append(clean_seg)
+
     if not bits:
         return None
-    return _truncate_section("- 0.5小镇与心火线索：" + "；".join(bits[:10]), 380)
+    return _truncate_section("- 0.5小镇与心火线索：" + "；".join(bits[:14]), 400)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -4504,6 +8209,17 @@ def _truncate_section(text: str, max_len: int) -> str:
         return text
     if max_len <= 4:
         return text[:max_len]
+    if _BOOKLET_OPEN_FENCE in text:
+        close_suffix = "\n" + _BOOKLET_CLOSE_FENCE
+        open_idx = text.find(_BOOKLET_OPEN_FENCE)
+        min_fenced_len = open_idx + len(_BOOKLET_OPEN_FENCE) + len(close_suffix) + 2
+        if max_len >= min_fenced_len:
+            head_budget = max_len - len(close_suffix) - 1
+            candidate = text[:head_budget] + "…"
+            if _BOOKLET_CLOSE_FENCE not in candidate[open_idx:]:
+                return candidate + close_suffix
+        elif open_idx > 4 and open_idx <= max_len:
+            return text[: open_idx - 1].rstrip("；:; ") + "…"
     return text[: max_len - 1] + "…"
 
 
@@ -4948,7 +8664,7 @@ def _v08_matter_staging_corner_cue(
     from the desktop layer when present, otherwise the ``zones`` / ``objects`` view.
     A partner projection can never infer a private item from the corner's size, since
     only objects it may see are counted.  Zero or one ordinary thing is a calm corner
-    and emits exactly ``""`` so the quiet-silence gate and the 1800-char ceiling hold.
+    and emits exactly ``""`` so the quiet-silence gate and the 2800-char ceiling hold.
     """
 
     if not isinstance(space, Mapping):
@@ -5156,6 +8872,23 @@ def _format_v08_living_traces_micro(
     return ("- 屋里动态：" + "；".join(parts))[:160]
 
 
+_OPTIONAL_BODY_MODULE_IDS: tuple[str, ...] = (
+    "migraine_sensitivity",
+    "sleep_sensitivity",
+    "seasonal_allergies",
+    "thermoregulation_sensitivity",
+)
+_PARTNER_CARE_KIND_ZH: dict[str, str] = {
+    "warm_water": "递温水",
+    "warm_compress": "备热敷",
+    "blanket": "添薄毯",
+    "quiet_company": "安静陪着",
+    "rest": "让先歇着",
+    "tea": "泡热茶",
+    "dim_light": "调暗灯光",
+}
+
+
 def _format_v08_composable_body_micro(
     doc: Optional[Mapping[str, Any]],
     *,
@@ -5164,10 +8897,10 @@ def _format_v08_composable_body_micro(
     """One concise private body-care cue, never longer than 120 characters.
 
     Only rendered when the subject view is permitted (``include_private``) and a real
-    body pack is enabled *and* actively expressing a current feeling / need / garment
-    state (``menstrual_cycle.current_feeling_cn`` or
-    ``nocturnal_emission.pending_garment_care``).  A disabled or quiet pack emits
-    ``""`` so no context token is ever wasted.
+    body pack / optional sensitivity module is enabled *and* actively expressing a
+    current feeling / supply need / garment care / care hint.  A disabled or quiet
+    pack emits ``""`` so no context token is ever wasted.  Ch.132: active body
+    discomfort explicitly carries ``非情绪迁怒``.
     """
 
     if not include_private or not isinstance(doc, Mapping):
@@ -5177,8 +8910,8 @@ def _format_v08_composable_body_micro(
         direct = doc.get(name)
         if isinstance(direct, Mapping):
             return direct
-        # A projection carries ``body_packs``; the raw on-disk state carries ``packs``.
-        for container in ("body_packs", "packs"):
+        # A projection carries ``body_packs`` / ``optional_modules``; raw disk state carries ``packs``.
+        for container in ("optional_modules", "body_packs", "packs"):
             packs = doc.get(container)
             if isinstance(packs, Mapping) and isinstance(packs.get(name), Mapping):
                 return packs[name]
@@ -5188,14 +8921,39 @@ def _format_v08_composable_body_micro(
         return bool(pack) and pack.get("enabled") is not False
 
     parts: list[str] = []
+    feelings: list[str] = []
     cycle = _pack("menstrual_cycle")
-    feeling = ""
     if _enabled(cycle):
-        feeling = _one_line(
-            cycle.get("current_feeling_cn") or cycle.get("feeling_cn"), 40
+        c_feel = _one_line(
+            cycle.get("current_feeling_cn") or cycle.get("feeling_cn"), 30
         )
-    if feeling:
-        parts.append("当下体感：" + feeling)
+        if c_feel:
+            feelings.append(c_feel)
+
+    # Ch.51: optional 4 sensitivity modules' active feelings
+    for mod_id in _OPTIONAL_BODY_MODULE_IDS:
+        mod = _pack(mod_id)
+        if not _enabled(mod):
+            continue
+        if mod.get("active") is False:
+            continue
+        m_feel = _one_line(mod.get("current_feeling_cn") or mod.get("feeling_cn"), 24)
+        if m_feel and m_feel not in feelings:
+            feelings.append(m_feel)
+
+    if feelings:
+        parts.append("当下体感：" + "；".join(feelings[:2]))
+
+    # Ch.51: needs_supply_change (cycle active supply need)
+    needs_supply = bool(
+        (_enabled(cycle) and cycle.get("needs_supply_change") is True)
+        or (
+            not (cycle and cycle.get("enabled") is False)
+            and doc.get("needs_supply_change") is True
+        )
+    )
+    if needs_supply:
+        parts.append("需备换用品")
 
     nocturnal = _pack("nocturnal_emission")
     pending = nocturnal.get("pending_garment_care") is True if nocturnal else False
@@ -5204,14 +8962,51 @@ def _format_v08_composable_body_micro(
     if pending:
         label = _one_line(
             nocturnal.get("garment_label_cn")
+            or nocturnal.get("garment_care_note_cn")
             or nocturnal.get("garment_note_cn")
+            or doc.get("garment_care_note_cn")
             or doc.get("garment_note_cn"),
-            30,
+            26,
         )
         parts.append("衣物留意：" + (label or "夜里沾到的衣物先搁着，得空再处理"))
 
+    # Ch.51: shared_care_hint / recent_partner_care
+    raw_hint = doc.get("shared_care_hint")
+    hint_txt = ""
+    if isinstance(raw_hint, Mapping):
+        hint_txt = _one_line(raw_hint.get("text_cn") or raw_hint.get("hint_cn"), 18)
+    elif isinstance(raw_hint, str):
+        hint_txt = _one_line(raw_hint, 18)
+    if hint_txt:
+        parts.append("已告近况：" + hint_txt)
+
+    raw_care = doc.get("recent_partner_care")
+    if not isinstance(raw_care, list):
+        raw_care = doc.get("partner_care_log") if isinstance(doc.get("partner_care_log"), list) else []
+    if raw_care:
+        last_care = raw_care[-1]
+        care_txt = ""
+        if isinstance(last_care, Mapping):
+            care_txt = _one_line(last_care.get("note_cn") or last_care.get("text_cn"), 16)
+            if not care_txt:
+                ck = str(last_care.get("care_kind") or last_care.get("kind") or "").strip().lower()
+                care_txt = _PARTNER_CARE_KIND_ZH.get(ck, _one_line(ck, 14))
+        elif isinstance(last_care, str):
+            care_txt = _one_line(last_care, 16)
+        if care_txt:
+            parts.append("伴侣照料：" + care_txt)
+
     if not parts:
         return ""
+
+    # Ch.132: whenever active body discomfort is surfaced, preserve ``非情绪迁怒`` inside <= 120 chars
+    if feelings:
+        suffix = "；非情绪迁怒"
+        prefix = "- 身体照料：" + "；".join(parts)
+        max_prefix = 120 - len(suffix)
+        if len(prefix) > max_prefix:
+            prefix = _truncate_section(prefix, max_prefix)
+        return prefix + suffix
     return _truncate_section("- 身体照料：" + "；".join(parts), 120)
 
 
@@ -5227,14 +9022,32 @@ _V08_TRACE_CUE_WORDS = (
 )
 _V08_ENC_CUE_WORDS = ("书", "页", "卡片", "读", "递", "听说", "邻", "铺")
 _V08_BODY_CUE_WORDS = ("冷", "热", "累", "睡", "病", "疼", "发烧", "饿", "渴", "穿", "身体")
-_V08_ANCHOR_CUE_WORDS = ("约", "衣服", "出门", "重逢", "习惯")
+_V08_ANCHOR_CUE_WORDS = (
+    "约", "衣服", "出门", "重逢", "习惯", "周年", "纪念日", "第一天", "首日", "初居", "屋里", "变化", "留念", "生日",
+)
 _V05_TOWN_CUE_WORDS = (
     "镇上", "小镇", "街上", "天气", "下雨", "刮风", "风大", "晴天", "阴天",
     "街坊", "邻居", "茶馆", "书店", "摊子", "集市", "心愿", "梦",
+    "新品", "上新", "在架", "活动", "打烊", "烘衣房", "望远镜", "渡口",
+    "姜汤", "留书", "传闻", "听说", "琢磨", "线索", "疑问", "弄懂",
 )
 _V08_MEMORY_CUE_WORDS = (
     "记忆", "想起", "记得", "以前", "从前", "那时", "当初", "旧事", "回忆",
     "说法", "话", "写法", "作品", "稿",
+)
+#: 0.3 Ch.36B economy/kitchen cues: money talk, budget, gifts, cooking and shared meals.
+_V03_ECON_KITCHEN_CUE_WORDS = (
+    "花钱", "预算", "钱包", "存钱", "兼职", "礼物", "资助",
+    "做饭", "做菜", "热汤", "冰箱", "食材", "吃饭", "厨房", "泡茶", "咖啡",
+)
+#: 0.3 Ch.36B desk/hand/co-presence cues: sitting together, touch, shared time.
+_V03_DESK_CO_PRESENCE_CUE_WORDS = (
+    "书桌", "共处", "坐旁边", "一起", "牵手", "拥抱", "靠", "手",
+)
+#: 0.3 Ch.39-44 cues: rupture/repair, boundaries, plans and check-in warmth.
+_V03_CH39_44_CUE_WORDS = (
+    "吵架", "道歉", "别扭", "冷战", "话题", "回头再聊", "想你", "最近怎么样",
+    "低落", "难过", "帮忙", "帮个忙", "日程", "计划", "停一下", "边界", "先不了",
 )
 
 
@@ -5543,27 +9356,45 @@ def _format_v08_emergent_echoes_micro(
         )
         matched_memory = True
         break
-    if not matched_memory and reinterpretations and _incoming_touches(
-        clean_incoming, _V08_MEMORY_CUE_WORDS
-    ):
-        row = reinterpretations[-1]
-        title = _one_line(row.get("episode_title_cn"), 18)
-        fact = _one_line(row.get("original_fact_cn"), 24)
-        view = _one_line(
-            row.get("view_cn") or row.get("reinterpretation_cn") or row.get("current_view_cn"), 32
-        )
-        parts.append(
-            "旧事新解：%s（原事：%s -> 今看：%s）%s"
-            % (
-                title or "旧事",
-                fact or "…",
-                view or "…",
-                _v08_partial_reinterpretation_note(row),
+    if not matched_memory and reinterpretations:
+        if doc.get("from_situational_matcher") is True:
+            row = reinterpretations[0]
+            title = _one_line(row.get("episode_title_cn"), 18)
+            fact = _one_line(row.get("original_fact_cn"), 24)
+            view = _one_line(
+                row.get("view_cn") or row.get("reinterpretation_cn") or row.get("current_view_cn"), 32
             )
-        )
+            parts.append(
+                "旧事新解：%s（原事：%s -> 今看：%s）%s"
+                % (
+                    title or "旧事",
+                    fact or "…",
+                    view or "…",
+                    _v08_partial_reinterpretation_note(row),
+                )
+            )
+        elif not doc.get("suppress_unmatched_fallback") and _incoming_touches(
+            clean_incoming, _V08_MEMORY_CUE_WORDS
+        ):
+            row = reinterpretations[-1]
+            title = _one_line(row.get("episode_title_cn"), 18)
+            fact = _one_line(row.get("original_fact_cn"), 24)
+            view = _one_line(
+                row.get("view_cn") or row.get("reinterpretation_cn") or row.get("current_view_cn"), 32
+            )
+            parts.append(
+                "旧事新解：%s（原事：%s -> 今看：%s）%s"
+                % (
+                    title or "旧事",
+                    fact or "…",
+                    view or "…",
+                    _v08_partial_reinterpretation_note(row),
+                )
+            )
 
     # 4) Divergent notices: both sides' readings of one thing, only when today touches it.
     notices = [row for row in (doc.get("divergent_notices") or []) if isinstance(row, Mapping)]
+    matched_notice = False
     for row in notices:
         title = _one_line(row.get("target_title_cn"), 18)
         ref = _one_line(row.get("target_ref"), 40)
@@ -5582,7 +9413,22 @@ def _format_v08_emergent_echoes_micro(
                 partner_notice or "对方还没有明确看法",
             )
         )
+        matched_notice = True
         break
+    if not matched_notice and doc.get("from_situational_matcher") is True and notices:
+        row = notices[0]
+        title = _one_line(row.get("target_title_cn"), 18)
+        ref = _one_line(row.get("target_ref"), 40)
+        subject_notice = _one_line(row.get("subject_notice_cn"), 30)
+        partner_notice = _one_line(row.get("partner_notice_cn"), 30)
+        parts.append(
+            "各自看法：%s（各是一方视角，不是共识；自己：%s；对方：%s）"
+            % (
+                title or ref or "这件事",
+                subject_notice or "还没有自己的明确看法",
+                partner_notice or "对方还没有明确看法",
+            )
+        )
 
     # 5) Day directions: a direction is only a leaning for the day -- never an accomplished
     #    fact.  Ambient (not keyword-gated); private directions are withheld entirely under a
@@ -5715,6 +9561,60 @@ _V09_AGENCY_WORLD_CUE_WORDS: tuple[str, ...] = (
     "票根",
     "小盒",
 )
+
+_V09_DAILY_LIVING_CUE_WORDS: tuple[str, ...] = (
+    "吃饭",
+    "早饭",
+    "午饭",
+    "晚饭",
+    "饿",
+    "睡觉",
+    "困",
+    "午休",
+    "补觉",
+    "起床",
+    "上课",
+    "课表",
+    "作业",
+    "自习",
+    "学习",
+    "下课",
+    "上班",
+    "下班",
+    "加班",
+    "值班",
+    "夜班",
+    "排班",
+    "开会",
+    "工作",
+    "赶稿",
+    "兼职",
+    "散步",
+    "看展",
+    "健身",
+    "买菜",
+    "日程",
+    "安排",
+    # 更丰富的 24h 日常作息面（图书馆/社团/洗澡/做饭/带伞/天气/穿搭/手账/出门）：
+    "图书馆",
+    "社团",
+    "洗澡",
+    "做饭",
+    "带伞",
+    "天气",
+    "穿搭",
+    "手账",
+    "出门",
+    "回家",
+)
+
+#: 只与天气/穿搭相关的弱提示词：只有当渲染行本身提到天气线索时才允许提升排位，
+#: 免得一句泛泛的「今天天气不错」把一条正在上课的作息行推到最前。
+_V09_DAILY_LIVING_WEATHER_CUE_WORDS: frozenset[str] = frozenset({
+    "天气",
+    "穿搭",
+    "带伞",
+})
 
 _V09_VENUE_LABEL_ZH: dict[str, str] = {
     "bookstore": "旧书铺",
@@ -5876,6 +9776,274 @@ def _read_v09_living_agency_and_world_zero_write(
     ):
         return None
     return combined
+
+
+def _read_v09_daily_living_zero_write(
+    root_path: Optional[Path],
+    *,
+    now_iso: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Read the v0.9 daily-living projection strictly zero-write (``None`` when absent)."""
+
+    if root_path is None:
+        return None
+    try:
+        base_root = Path(root_path)
+        if base_root.is_symlink() or not base_root.is_dir():
+            return None
+    except OSError:
+        return None
+
+    resolved_root = base_root
+    try:
+        from components.world.scripts import instance_paths as _ip
+        resolved_root = _ip.resolve_instance_paths(base_root).day_root
+    except Exception:
+        try:
+            import instance_paths as _ip  # type: ignore[no-redef]
+            resolved_root = _ip.resolve_instance_paths(base_root).day_root
+        except Exception:
+            resolved_root = base_root
+
+    state_file = resolved_root / "life" / "v09_daily_living_state.json"
+    try:
+        if not (state_file.is_file() and not state_file.is_symlink()):
+            return None
+    except OSError:
+        return None
+
+    try:
+        from components.life.scripts import v09_daily_living_routine as _routine
+    except Exception:
+        try:
+            import v09_daily_living_routine as _routine  # type: ignore[no-redef]
+        except Exception:
+            return None
+
+    try:
+        projection = _routine.read_daily_living_projection(resolved_root, now_iso=now_iso)
+    except Exception:
+        return None
+    return dict(projection) if isinstance(projection, Mapping) else None
+
+
+def _format_v09_daily_living_line(doc: Optional[Mapping[str, Any]]) -> str:
+    """Format one bounded ``<= 250`` char present-tense daily-living line (calm -> ``""``)."""
+
+    if not isinstance(doc, Mapping) or not doc.get("state_exists"):
+        return ""
+    activity = doc.get("current_activity")
+    if not isinstance(activity, Mapping):
+        return ""
+
+    kind = str(activity.get("kind") or "")
+    prim = str(activity.get("primitive") or "")
+    location_cn = _one_line_clean(activity.get("location_cn"), 16) or "屋里"
+    title_cn = _one_line_clean(activity.get("title_cn") or activity.get("label_cn"), 20)
+    label_cn = _one_line_clean(activity.get("label_cn") or title_cn, 16) or "自在生活"
+    course_title = _one_line_clean(activity.get("course_title"), 40)
+    started_hm = _one_line_clean(activity.get("started_hm"), 8)
+    ends_hm = _one_line_clean(activity.get("ends_hm"), 8)
+    dish_cn = _one_line_clean(activity.get("dish_cn"), 20)
+
+    if kind == "in_class":
+        core = f"正在{location_cn}上《{course_title}》" if course_title else f"正在{location_cn}上课"
+    elif kind == "eating" or prim == "eating":
+        core = f"正在{location_cn}吃饭" if label_cn == "吃饭" else f"正在{location_cn}吃{label_cn}"
+    elif kind == "sleeping" or prim == "sleeping":
+        core = f"正在{location_cn}{label_cn if '补觉' in label_cn else '睡觉'}"
+    elif kind == "afternoon_nap" or prim == "napping":
+        core = f"正在{location_cn}小憩" if "小憩" in label_cn else f"正在{location_cn}午休"
+    elif kind == "studying":
+        core = f"正在{location_cn}自习"
+    elif kind == "cooking_prep" or prim == "meal_prep":
+        core = f"正在{location_cn}{label_cn or '准备晚饭'}"
+    elif kind == "evening_shower":
+        core = f"正在{location_cn}洗热水澡"
+    elif kind == "library_study":
+        core = f"在{location_cn}自习"
+    elif kind == "club_activity":
+        core = f"在{location_cn}参加社团活动"
+    elif kind == "errand_outing":
+        core = f"在{location_cn}跑腿采购"
+    elif kind in ("morning_wash", "evening_wash") or prim == "washing":
+        core = f"正在{location_cn}{label_cn}"
+    elif title_cn:
+        core = f"在{location_cn}：{title_cn}" if location_cn and location_cn not in title_cn else title_cn
+    else:
+        core = f"在{location_cn}{label_cn}"
+
+    if (kind in ("eating", "cooking_prep") or prim in ("eating", "meal_prep")) and dish_cn:
+        core = f"{core}（{dish_cn}）"
+
+    time_suffix = f"（{started_hm}-{ends_hm}）" if started_hm and ends_hm else ""
+
+    vitals = doc.get("vitals")
+    vitality = ""
+    if isinstance(vitals, Mapping):
+        fullness_cn = _one_line_clean(vitals.get("fullness_cn"), 12)
+        sleepiness_cn = _one_line_clean(vitals.get("sleepiness_cn"), 12)
+        if fullness_cn and sleepiness_cn:
+            if sleepiness_cn == "清醒":
+                vitality = f"；{fullness_cn}、精力{sleepiness_cn}"
+            else:
+                vitality = f"；{fullness_cn}、{sleepiness_cn}"
+        elif fullness_cn:
+            vitality = f"；{fullness_cn}"
+
+    hint = _v09_daily_living_tiny_hint(doc)
+    line = f"- 此刻作息：{core}{time_suffix}{vitality}{hint}"
+
+    nxt = doc.get("next_activity")
+    if isinstance(nxt, Mapping):
+        mins = int(nxt.get("minutes_until") or 0)
+        nxt_kind = str(nxt.get("kind") or "")
+        nxt_prim = str(nxt.get("primitive") or "")
+        nxt_label = _one_line_clean(
+            nxt.get("course_title") or nxt.get("title_cn") or nxt.get("label_cn"), 16
+        )
+        nxt_start = _one_line_clean(nxt.get("start_hm"), 8)
+        if (
+            0 < mins <= 30
+            and (
+                bool(nxt.get("away_from_home"))
+                or nxt_prim in ("engaged_away", "casual_away", "meal_prep", "eating", "washing", "sleeping")
+                or nxt_kind in (
+                    "in_class", "cooking_prep", "eating", "evening_shower",
+                    "sleeping", "library_study", "club_activity", "errand_outing",
+                )
+            )
+            and nxt_label
+            and nxt_start
+        ):
+            extra = f"；快到{nxt_label}（{nxt_start}）"
+            if len(line) + len(extra) <= 250:
+                line = f"{line}{extra}"
+
+    # Bounded lived-memory traces from settled slots (today first, otherwise yesterday).
+    # Older projection dicts simply omit these keys and stay valid.
+    today_snippets: list[str] = []
+    prior_snippets: list[str] = []
+
+    def _collect_into(target: list[str], raw: Any, *, skip: Sequence[str] = ()) -> None:
+        if not isinstance(raw, (list, tuple)):
+            return
+        for item in raw:
+            if not isinstance(item, str):
+                continue
+            cleaned = _one_line_clean(item, 36)
+            if not cleaned or cleaned in target or _desire_matches_surfaced(cleaned, skip):
+                continue
+            target.append(cleaned)
+            if len(target) >= 2:
+                return
+
+    today_summary = doc.get("today_settled_summary")
+    if isinstance(today_summary, Mapping):
+        _collect_into(today_snippets, today_summary.get("traces"))
+    _collect_into(prior_snippets, doc.get("yesterday_traces"), skip=today_snippets)
+
+    arcs_doc = doc.get("life_arcs")
+    if isinstance(arcs_doc, Mapping):
+        active_arcs = [a for a in (arcs_doc.get("active") or []) if isinstance(a, Mapping)]
+        chosen_arc = next((a for a in active_arcs if str(a.get("role") or "") == "main"), None) or (
+            active_arcs[0] if active_arcs else None
+        )
+        if isinstance(chosen_arc, Mapping):
+            arc_title = _one_line_clean(chosen_arc.get("title_cn"), 14)
+            if arc_title:
+                done_n = int(chosen_arc.get("done_steps") or 0)
+                tot_n = max(1, int(chosen_arc.get("total_steps") or 3))
+                arc_extra = f"；主线：{arc_title}({done_n}/{tot_n})"
+                if len(line) + len(arc_extra) <= 250:
+                    line = f"{line}{arc_extra}"
+        else:
+            comp_arcs = [c for c in (arcs_doc.get("completed") or []) if isinstance(c, Mapping)]
+            if comp_arcs:
+                latest_done = comp_arcs[-1]
+                c_title = _one_line_clean(latest_done.get("title_cn"), 14)
+                if c_title:
+                    arc_extra = f"；刚收官：{c_title}"
+                    if len(line) + len(arc_extra) <= 250:
+                        line = f"{line}{arc_extra}"
+
+    if today_snippets:
+        for count in (2, 1):
+            if len(today_snippets) < count:
+                continue
+            trace_extra = "；今日刚做过：" + "、".join(today_snippets[:count])
+            if len(line) + len(trace_extra) <= 250:
+                line = f"{line}{trace_extra}"
+                break
+    if prior_snippets:
+        max_prior = 1 if today_snippets else 2
+        for count in range(min(max_prior, len(prior_snippets)), 0, -1):
+            prior_extra = "；昨日留痕：" + "、".join(prior_snippets[:count])
+            if len(line) + len(prior_extra) <= 250:
+                line = f"{line}{prior_extra}"
+                break
+
+    sendoff_doc = doc.get("partner_reality_sendoff")
+    if isinstance(sendoff_doc, Mapping) and bool(sendoff_doc.get("active")) and not sendoff_doc.get("barrier_fail_closed"):
+        sendoff_extra = "；伴侣正忙现实事·安心目送"
+        if len(line) + len(sendoff_extra) <= 250:
+            line = f"{line}{sendoff_extra}"
+
+    return line[:250]
+
+
+def _format_partner_reality_sendoff_line(
+    sendoff_doc: Optional[Mapping[str, Any]],
+) -> Optional[str]:
+    """Ch.96 zero-guilt reality send-off calm note (``None`` when inactive/absent/fail-closed)."""
+    if not isinstance(sendoff_doc, Mapping) or not bool(sendoff_doc.get("active")):
+        return None
+    if bool(sendoff_doc.get("barrier_fail_closed")):
+        return None
+    cat_zh = {
+        "exam": "考试",
+        "overtime": "加班",
+        "trip": "出差",
+        "busy": "事务",
+    }.get(str(sendoff_doc.get("category") or "").strip().lower(), "事务")
+    label = _one_line_clean(sendoff_doc.get("cue_label_cn"), 16) or "安心去忙你的事"
+    return f"- 现实目送：伴侣近来忙于现实{cat_zh}，{label}，屋里照常安稳，零催促零倒数。"
+
+
+def _v09_daily_living_tiny_hint(doc: Mapping[str, Any]) -> str:
+    """One tiny bounded hint about a real partner treat, note or umbrella reminder."""
+
+    weather = doc.get("weather_outfit")
+    umbrella = isinstance(weather, Mapping) and bool(weather.get("umbrella_needed"))
+
+    notes = doc.get("partner_notes")
+    hint = ""
+    umbrella_in_hint = False
+    if isinstance(notes, list):
+        for note in reversed(notes):
+            if not isinstance(note, Mapping):
+                continue
+            note_kind = str(note.get("kind") or "")
+            if note_kind == "treat":
+                item_cn = _one_line_clean(note.get("text_cn"), 12)
+                if item_cn:
+                    hint = f"；桌边放着{item_cn}"
+                    if umbrella:
+                        # A treat must never swallow the umbrella reminder.
+                        hint = f"{hint} · 提醒带伞"
+                        umbrella_in_hint = True
+                break
+            if note_kind == "outing_note":
+                remind_umbrella = umbrella or bool(note.get("remind_umbrella"))
+                if remind_umbrella:
+                    hint = "；留了张出门便签（提醒带伞）"
+                    umbrella_in_hint = True
+                else:
+                    hint = "；留了张出门便签"
+                break
+    if umbrella and not umbrella_in_hint:
+        hint = f"{hint}；出门提醒带伞"
+    return hint
 
 
 def _format_v09_living_agency_micro(
@@ -6045,6 +10213,8 @@ def _format_v09_living_agency_micro(
 #: Historical order of the middle sections, before any situational priority is applied.
 _MIDDLE_SECTION_ORDER = (
     "autonomy_line",
+    "channel_boundary_line",
+    "workbench_line",
     "interactive_line",
     "epistemic_micro_line",
     "desires_line",
@@ -6059,16 +10229,45 @@ _MIDDLE_SECTION_ORDER = (
     "v03_enc_line",
     "v08_body_line",
     "v09_agency_world_line",
+    "v09_daily_living_line",
     "v05_town_spark_line",
     "desk_line",
     "sensory_line",
     "anchor_line",
+    "outline_pearls_line",
 )
 
 #: Ch.47 §七: low-salience flavor/mood hints.  They sort strictly *after* every
 #: commitment/boundary/interactive line so they are the first to evict at the
 #: ``MAX_LIVED_CONTEXT_CHARS`` ceiling.
-_FLAVOR_SECTION_NAMES = frozenset({"desk_line", "sensory_line", "anchor_line"})
+_FLAVOR_SECTION_NAMES = frozenset({
+    "desk_line",
+    "sensory_line",
+    "anchor_line",
+    "outline_pearls_line",
+})
+
+#: Substantive continuity lines.  They keep a small baseline priority on ordinary
+#: conversational turns (and a per-section cap of 320 under budget pressure) so a
+#: wealthy present-tense state can never starve them out completely.
+_MEANINGFUL_MIDDLE_SECTIONS = frozenset({"v02_deep_line", "v02_skill_drift_ecology_line"})
+
+#: Cues that make the deep V-02 surfaces (agency depth, cross-modal, runtime, honest UX)
+#: directly relevant to the partner's current words.
+_V02_DEEP_CUE_WORDS = (
+    "为什么", "怎么想", "怎么看", "想法", "选择", "决定", "顾虑", "在意",
+    "心情", "感受", "感觉", "最近", "这阵子", "以前", "后来", "变化",
+    "习惯", "成长", "自己", "内心", "打算", "回想", "reflect", "why",
+    "decision", "feel", "pattern", "changed",
+)
+
+#: Cues that make the skill / drift / ecology continuity line relevant.
+_V02_SKILL_ECOLOGY_CUE_WORDS = (
+    "练习", "练", "手作", "手工", "手艺", "学", "熟练", "进步", "退步",
+    "节奏", "状态", "延续", "生态", "兴趣", "读到", "阅读", "书", "作品",
+    "习惯", "最近在", "practice", "skill", "craft", "habit", "progress",
+    "reading", "rhythm",
+)
 
 
 def _situation_boost(name: str, text: str, clean_incoming: str) -> int:
@@ -6076,6 +10275,15 @@ def _situation_boost(name: str, text: str, clean_incoming: str) -> int:
 
     if not clean_incoming:
         return 0
+    if name in _MEANINGFUL_MIDDLE_SECTIONS:
+        if name == "v02_deep_line":
+            if _incoming_touches(clean_incoming, _V02_DEEP_CUE_WORDS):
+                return 2
+        elif _incoming_touches(clean_incoming, _V02_SKILL_ECOLOGY_CUE_WORDS):
+            return 2
+        # Non-empty substantive state keeps a baseline priority on ordinary turns so it
+        # ranks ahead of unboosted ambient lines instead of being evicted first.
+        return 1
     if name == "v08_echoes_line":
         if _URGENCY_EXCEPTION_CUE in text:
             return 3
@@ -6088,10 +10296,64 @@ def _situation_boost(name: str, text: str, clean_incoming: str) -> int:
         return 2 if _incoming_touches(clean_incoming, _V08_TRACE_CUE_WORDS) else 0
     if name == "v09_agency_world_line":
         return 2 if _incoming_touches(clean_incoming, _V09_AGENCY_WORLD_CUE_WORDS) else 0
+    if name == "v09_daily_living_line":
+        matched = [
+            word for word in _V09_DAILY_LIVING_CUE_WORDS if word and word in clean_incoming
+        ]
+        if not matched:
+            return 0
+        # A bare weather/outfit remark only ranks this row when the row itself carries a
+        # weather hint (umbrella reminder); an unrelated in-class line keeps priority 0.
+        if set(matched) <= _V09_DAILY_LIVING_WEATHER_CUE_WORDS and not (
+            "带伞" in text or "天气" in text
+        ):
+            return 0
+        return 2
     if name == "v03_enc_line":
         return 2 if _incoming_touches(clean_incoming, _V08_ENC_CUE_WORDS) else 0
-    if name in ("sensory_line", "v03_line"):
+    if name == "sensory_line":
+        if "合法乱摊子日" in text and _incoming_touches(
+            clean_incoming,
+            ("歇", "乱", "收拾", "躺", "窝", "床", "矮几", "累", "感冒", "发烧"),
+        ):
+            return 2
         return 2 if _incoming_touches(clean_incoming, _V08_BODY_CUE_WORDS) else 0
+    if name == "v03_line":
+        if _incoming_touches(
+            clean_incoming,
+            _V08_BODY_CUE_WORDS
+            + _V03_ECON_KITCHEN_CUE_WORDS
+            + _V03_DESK_CO_PRESENCE_CUE_WORDS,
+        ):
+            return 2
+        return 0
+    if name in ("autonomy_line", "interactive_line"):
+        return 2 if _incoming_touches(clean_incoming, _V03_CH39_44_CUE_WORDS) else 0
+    if name == "v04_line" and "局部偏好(仅限" in text:
+        return 2
+    if name == "desk_line":
+        if "正插着笔" in text and _incoming_touches(
+            clean_incoming,
+            ("笔", "文具", "书签", "水", "茶", "杯", "饮", "渴", "桌", "找", "哪"),
+        ):
+            return 2
+        if (
+            _BOOKLET_OPEN_FENCE in text
+            or "笔筒底折纸条" in text
+            or "屋里俗称" in text
+        ):
+            if _incoming_touches(
+                clean_incoming,
+                ("书", "页", "小册", "共读", "读", "纸条", "笔筒", "折", "俗称", "叫"),
+            ):
+                return 2
+            if "屋里俗称:" in text:
+                for seg in text.split("屋里俗称:", 1)[1].split("；", 1)[0].split("、"):
+                    if "「" in seg and "」" in seg:
+                        nick_tok = seg.split("「", 1)[1].split("」", 1)[0].strip()
+                        if nick_tok and nick_tok in clean_incoming:
+                            return 2
+        return 0
     if name == "anchor_line":
         return 2 if _incoming_touches(clean_incoming, _V08_ANCHOR_CUE_WORDS) else 0
     if name == "v05_town_spark_line":
@@ -6117,8 +10379,16 @@ def _rank_middle_sections_by_situation(
     With empty ``clean_incoming`` every boost is 0 and the exact historical order is returned.
     """
 
-    pinned = [item for item in sections if item[0] == "autonomy_line"]
-    rest = [item for item in sections if item[0] != "autonomy_line"]
+    pinned_names = (
+        "autonomy_line",
+        "channel_boundary_line",
+        "bedside_line",
+        "workbench_line",
+        "new_instance_posture_line",
+        "anti_repeat_line",
+    )
+    pinned = [item for item in sections if item[0] in pinned_names]
+    rest = [item for item in sections if item[0] not in pinned_names]
     order_index = {name: idx for idx, name in enumerate(_MIDDLE_SECTION_ORDER)}
     # Tier 0 = commitments / boundaries / informative lines; tier 1 = living-town/seasonal cue;
     # tier 2 = ambient/sensory flavor. When a situational cue yields ``boost >= 2``, the section
@@ -6233,6 +10503,7 @@ def _format_compact_current_situation(
     body_runtime: Optional[Mapping[str, Any]] = None,
     blocked_ids: Optional[set[str]] = None,
     barrier: Optional[Mapping[str, Any]] = None,
+    suppress_indoor_posture: bool = False,
 ) -> str:
     """Ch.47 §三: ONE compact, zero-write "current situation" line (<= 160 chars).
 
@@ -6490,6 +10761,776 @@ def _format_v03_epistemic_encounters_micro(
     return _truncate_section("- 有限视野与街坊听说：" + "；".join(parts[:3]), 140)
 
 
+_GLITCH_KIND_LABEL_CN: dict[str, str] = {
+    "misplaced_item_search": "随手放错小找",
+    "spilled_water_wipe_desk": "洒水擦桌",
+    "forgot_umbrella_damp_coat": "忘带伞衣微潮",
+    "eraser_torn_page": "橡皮擦毛纸页",
+    "tea_oversteeped_bitter": "茶泡偏浓",
+    "sleeve_caught_handle": "衣袖轻挂把手",
+}
+
+
+def _format_outline_pearls_micro(
+    *,
+    day_root: Optional[Path],
+    v08_matter_space: Optional[Mapping[str, Any]],
+    v08_traces_doc: Optional[Mapping[str, Any]],
+    v02_common_ground: Optional[Mapping[str, Any]],
+    v03_clock: Optional[Mapping[str, Any]],
+    life_dwell: Optional[Mapping[str, Any]],
+    v04_line: Optional[str],
+    include_private: bool,
+    now_dt: datetime,
+    now_iso: Optional[str],
+    blocked_ids: Optional[set[str]] = None,
+    barrier: Optional[Mapping[str, Any]] = None,
+) -> str:
+    """Priority-4 compact outline pearls (strictly 0-write, strictly omitted when absent/empty)."""
+    if isinstance(barrier, Mapping) and barrier.get("fail_closed"):
+        return ""
+
+    eff_blocked = set(blocked_ids or ())
+    bits: list[str] = []
+
+    matter_file_exists = bool(
+        day_root is not None
+        and not _has_symlink_in_chain(day_root, "world", "v08_matter_space.json")
+        and (day_root / "world" / "v08_matter_space.json").is_file()
+    )
+    space_doc = v08_matter_space if isinstance(v08_matter_space, Mapping) else None
+    if space_doc is None and matter_file_exists and day_root is not None:
+        raw_ms = _read_json_nonsymlink_rel(day_root, "world", "v08_matter_space.json")
+        if isinstance(raw_ms, Mapping):
+            space_doc = (
+                _filter_mapping_by_barrier(raw_ms, eff_blocked, barrier=barrier)
+                if eff_blocked
+                else raw_ms
+            )
+    if not matter_file_exists and not (
+        isinstance(v08_traces_doc, Mapping) and isinstance(v08_traces_doc.get("matter_space"), Mapping)
+    ):
+        space_doc = None
+
+    # 1. Ch.67/132 not_at_believed_spot, is_habitual_slot & water_smudged + fabric_snapshot
+    if isinstance(space_doc, Mapping):
+        raw_objs = space_doc.get("objects")
+        if not isinstance(raw_objs, (list, Mapping)):
+            raw_objs = space_doc.get("matter_objects")
+        obj_rows: list[Mapping[str, Any]] = (
+            list(raw_objs.values())
+            if isinstance(raw_objs, Mapping)
+            else (list(raw_objs) if isinstance(raw_objs, list) else [])
+        )
+        mismatches: list[str] = []
+        habituals: list[str] = []
+        smudged: list[str] = []
+        for row in obj_rows:
+            if not isinstance(row, Mapping):
+                continue
+            if row.get("consumed") is True or row.get("discarded") is True:
+                continue
+            if not include_private and (
+                row.get("private") is True
+                or str(row.get("visibility") or "shared").strip().lower() == "private"
+            ):
+                continue
+            if _entry_hits_forget_barrier(row, eff_blocked, barrier=barrier):
+                continue
+            lbl = _one_line_clean(row.get("label_cn") or row.get("label") or row.get("object_id"), 14)
+            if not lbl:
+                continue
+            if row.get("not_at_believed_spot") is True and len(mismatches) < 2:
+                believed = _one_line_clean(
+                    row.get("preferred_home_slot")
+                    or row.get("believed_place_id")
+                    or row.get("last_seen_place_id"),
+                    12,
+                )
+                mismatches.append(f"{lbl}(不在{believed}原位)" if believed else f"{lbl}(不在原印象位)")
+            if (
+                row.get("is_habitual_slot") is True
+                or int(row.get("consecutive_returns") or 0) >= 3
+            ) and len(habituals) < 2:
+                slot = _one_line_clean(
+                    row.get("preferred_home_slot") or row.get("place_id") or row.get("parent_id"),
+                    12,
+                )
+                habituals.append(f"{lbl}->{slot}" if slot else lbl)
+            if row.get("water_smudged") is True and len(smudged) < 2:
+                smudged.append(lbl)
+
+        if mismatches:
+            bits.append("记忆落空:" + "、".join(mismatches))
+        elif matter_file_exists and day_root is not None:
+            # Post-miss objects are hidden from subject projection's ``objects`` list to
+            # prevent leaking their real ``parent_id``. Read ONLY honest ``not_at_believed_spot``
+            # flags from raw disk and NEVER expose the real current parent/zone.
+            raw_ms_miss = _read_json_nonsymlink_rel(day_root, "world", "v08_matter_space.json")
+            if isinstance(raw_ms_miss, Mapping):
+                raw_m_objs = raw_ms_miss.get("matter_objects")
+                if not isinstance(raw_m_objs, (Mapping, list)):
+                    raw_m_objs = raw_ms_miss.get("objects")
+                raw_m_iter = (
+                    list(raw_m_objs.values())
+                    if isinstance(raw_m_objs, Mapping)
+                    else (list(raw_m_objs) if isinstance(raw_m_objs, list) else [])
+                )
+                raw_misses: list[str] = []
+                for row in raw_m_iter:
+                    if not isinstance(row, Mapping):
+                        continue
+                    if row.get("not_at_believed_spot") is not True:
+                        continue
+                    if row.get("consumed") is True or row.get("discarded") is True:
+                        continue
+                    if not include_private and (
+                        row.get("private") is True
+                        or str(row.get("visibility") or "shared").strip().lower() == "private"
+                    ):
+                        continue
+                    if _entry_hits_forget_barrier(row, eff_blocked, barrier=barrier):
+                        continue
+                    lbl = _one_line_clean(row.get("label_cn") or row.get("label") or row.get("object_id"), 14)
+                    if not lbl:
+                        continue
+                    believed = _one_line_clean(
+                        row.get("last_miss_parent")
+                        or row.get("preferred_home_slot")
+                        or row.get("believed_place_id"),
+                        12,
+                    )
+                    raw_misses.append(f"{lbl}(不在{believed}原位)" if believed else f"{lbl}(不在原印象位)")
+                    if len(raw_misses) >= 2:
+                        break
+                if raw_misses:
+                    bits.append("记忆落空:" + "、".join(raw_misses))
+        if habituals:
+            bits.append("顺手老位:" + "、".join(habituals))
+
+        fs = space_doc.get("fabric_snapshot")
+        if isinstance(fs, Mapping):
+            fs_parts: list[str] = []
+            sb = _one_line_clean(fs.get("sunbeam_zone"), 14)
+            if sb:
+                fs_parts.append(f"日光落{sb}")
+            if fs.get("nightlight_auto_on") is True:
+                fs_parts.append("夜灯微亮")
+            if fs_parts:
+                bits.append("屋光流转:" + "/".join(fs_parts))
+        if smudged:
+            bits.append("雨渍微晕:" + "、".join(smudged))
+
+    # Also check v02_common_ground for explicit not_at_believed_spot if none found above
+    if isinstance(v02_common_ground, Mapping) and not any(b.startswith("记忆落空:") for b in bits):
+        raw_cg = v02_common_ground.get("items")
+        cg_rows = (
+            list(raw_cg.values())
+            if isinstance(raw_cg, Mapping)
+            else (list(raw_cg) if isinstance(raw_cg, list) else [])
+        )
+        cg_miss: list[str] = []
+        for it in cg_rows:
+            if not isinstance(it, Mapping) or it.get("not_at_believed_spot") is not True:
+                continue
+            if _entry_hits_forget_barrier(it, eff_blocked, barrier=barrier):
+                continue
+            lbl = _one_line_clean(it.get("topic") or it.get("object_id") or it.get("summary"), 16)
+            if lbl:
+                cg_miss.append(f"{lbl}(不在原印象位)")
+                if len(cg_miss) >= 2:
+                    break
+        if cg_miss:
+            bits.append("记忆落空:" + "、".join(cg_miss))
+
+    # 2. Pinned CorkboardWall cards (read_corkboard_wall_zero_write)
+    cork_cards: list[str] = []
+    if isinstance(v08_traces_doc, Mapping) and isinstance(v08_traces_doc.get("corkboard_wall"), Mapping):
+        raw_pins = v08_traces_doc["corkboard_wall"].get("pinned_cards")
+        if isinstance(raw_pins, list):
+            cork_cards = [str(c).strip() for c in raw_pins if isinstance(c, str) and c.strip()]
+    elif matter_file_exists and day_root is not None:
+        try:
+            try:
+                from components.world.scripts import v08_universal_matter as _v08_um
+            except ImportError:
+                import v08_universal_matter as _v08_um  # type: ignore[no-redef]
+            cw_snap = _v08_um.read_corkboard_wall_zero_write(day_root)
+            if isinstance(cw_snap, Mapping) and isinstance(cw_snap.get("pinned_cards"), list):
+                cork_cards = [str(c).strip() for c in cw_snap["pinned_cards"] if isinstance(c, str) and c.strip()]
+        except Exception:
+            cork_cards = []
+    safe_cork: list[str] = []
+    for cid in cork_cards:
+        if cid in eff_blocked or _entry_hits_forget_barrier({"card_id": cid}, eff_blocked, barrier=barrier):
+            continue
+        clean_cid = _one_line_clean(cid, 18)
+        if clean_cid and clean_cid not in safe_cork:
+            safe_cork.append(clean_cid)
+        if len(safe_cork) >= 3:
+            break
+    if safe_cork:
+        bits.append("软木板钉卡:" + "、".join(safe_cork))
+
+    # 3. Active non-expired evaporable_pool / everyday_glitches (max 2) when v03_clock exists
+    clock_state_exists = bool(
+        isinstance(v03_clock, Mapping)
+        or (
+            day_root is not None
+            and not _has_symlink_in_chain(day_root, "phone", "v03_clock_state.json")
+            and (day_root / "phone" / "v03_clock_state.json").is_file()
+        )
+    )
+    if clock_state_exists:
+        ephem_bits: list[str] = []
+        if include_private and isinstance(v03_clock, Mapping):
+            raw_evap: list[Any] = []
+            if isinstance(v03_clock.get("evaporable_pool"), list):
+                raw_evap = list(v03_clock["evaporable_pool"])
+            else:
+                acc_p = v03_clock.get("accountability_partitions")
+                if isinstance(acc_p, Mapping) and isinstance(acc_p.get("evaporable_pool"), Mapping):
+                    ep_items = acc_p["evaporable_pool"].get("items")
+                    if isinstance(ep_items, list):
+                        raw_evap = list(ep_items)
+            for ev in reversed(raw_evap):
+                if not isinstance(ev, Mapping):
+                    continue
+                if _entry_hits_forget_barrier(ev, eff_blocked, barrier=barrier):
+                    continue
+                exp_dt = _parse_iso(ev.get("expires_at"))
+                if exp_dt is not None and now_dt >= exp_dt:
+                    continue
+                txt = _one_line_clean(ev.get("text") or ev.get("summary"), 22)
+                if txt:
+                    ephem_bits.append(f"一闪念:「{txt}」")
+                    if len(ephem_bits) >= 2:
+                        break
+
+        if len(ephem_bits) < 2:
+            glitch_rows: list[Any] = []
+            if isinstance(v03_clock, Mapping):
+                ld_sub = v03_clock.get("life_dwell")
+                if isinstance(ld_sub, Mapping) and isinstance(ld_sub.get("everyday_glitches"), Mapping):
+                    raw_tr = ld_sub["everyday_glitches"].get("traces")
+                    if isinstance(raw_tr, list):
+                        glitch_rows.extend(raw_tr)
+                direct_gl = v03_clock.get("everyday_glitches")
+                if isinstance(direct_gl, Mapping) and isinstance(direct_gl.get("traces"), list):
+                    glitch_rows.extend(direct_gl["traces"])
+                elif isinstance(direct_gl, list):
+                    glitch_rows.extend(direct_gl)
+            if not glitch_rows and isinstance(life_dwell, Mapping):
+                if isinstance(life_dwell.get("glitch_traces"), list):
+                    glitch_rows.extend(life_dwell["glitch_traces"])
+                elif isinstance(life_dwell.get("everyday_glitches"), Mapping) and isinstance(
+                    life_dwell["everyday_glitches"].get("traces"), list
+                ):
+                    glitch_rows.extend(life_dwell["everyday_glitches"]["traces"])
+            for gl in reversed(glitch_rows):
+                if not isinstance(gl, Mapping):
+                    continue
+                if _entry_hits_forget_barrier(gl, eff_blocked, barrier=barrier):
+                    continue
+                exp_dt = _parse_iso(gl.get("expires_at"))
+                if exp_dt is not None and now_dt >= exp_dt:
+                    continue
+                occ_dt = _parse_iso(gl.get("occurred_at"))
+                if occ_dt is not None:
+                    try:
+                        age_s = (now_dt - occ_dt).total_seconds()
+                        if age_s > 86400.0:
+                            continue
+                    except TypeError:
+                        pass
+                g_kind = str(gl.get("glitch_kind") or "").strip()
+                g_lbl = _GLITCH_KIND_LABEL_CN.get(g_kind, "")
+                detail = _one_line_clean(
+                    gl.get("item_id") or gl.get("surface_id") or gl.get("garment_id") or gl.get("target_ref"),
+                    12,
+                )
+                if g_lbl:
+                    seg = f"日常小插曲:{g_lbl}({detail})" if detail else f"日常小插曲:{g_lbl}"
+                else:
+                    fallback_g = _one_line_clean(
+                        gl.get("summary_cn") or gl.get("physical_trace") or g_kind,
+                        20,
+                    )
+                    seg = f"日常小插曲:{fallback_g}" if fallback_g else ""
+                if seg and seg not in ephem_bits:
+                    ephem_bits.append(seg)
+                    if len(ephem_bits) >= 2:
+                        break
+        if ephem_bits:
+            bits.extend(ephem_bits[:2])
+
+    # 4. build_v04_elastic_turn_hint summary (only non-duplicate segments when file exists)
+    if (
+        include_private
+        and day_root is not None
+        and not _has_symlink_in_chain(day_root, "phone", "v04_elastic_play.json")
+        and (day_root / "phone" / "v04_elastic_play.json").is_file()
+    ):
+        try:
+            try:
+                from components.life.scripts import v04_elastic_play_learning as _v04_epl
+            except ImportError:
+                import v04_elastic_play_learning as _v04_epl  # type: ignore[no-redef]
+            turn_hint = _v04_epl.build_v04_elastic_turn_hint(
+                day_root, now_iso=now_iso or now_dt.isoformat()
+            )
+            if isinstance(turn_hint, str) and turn_hint.strip():
+                existing_v04 = str(v04_line or "")
+                hint_segs: list[str] = []
+                for raw_seg in turn_hint.split("；"):
+                    seg_clean = _one_line_clean(raw_seg, 32)
+                    if not seg_clean:
+                        continue
+                    if eff_blocked and any(bid and bid in seg_clean for bid in eff_blocked):
+                        continue
+                    # Avoid repeating day_direction already printed inside v04_line
+                    core_val = seg_clean.split(":", 1)[1].strip() if ":" in seg_clean else seg_clean
+                    if core_val and core_val in existing_v04:
+                        continue
+                    hint_segs.append(seg_clean)
+                if hint_segs:
+                    bits.append("弹性提示:" + "；".join(hint_segs[:2]))
+        except Exception:
+            pass
+
+    # 5. Active companionship_stroll (when non-empty on disk)
+    stroll_doc = _read_companionship_stroll_any_zero_write(day_root)
+    if isinstance(stroll_doc, Mapping) and isinstance(stroll_doc.get("active"), Mapping):
+        act_st = stroll_doc["active"]
+        if not _entry_hits_forget_barrier(act_st, eff_blocked, barrier=barrier):
+            smode = str(act_st.get("mode") or "").strip().upper()
+            if smode == "WALKING_TOGETHER":
+                dest = _one_line_clean(act_st.get("destination_location_id"), 16)
+                bits.append(f"并肩散步中(往{dest})" if dest else "并肩散步中")
+            elif smode == "WAITING_OUTSIDE":
+                spot = _one_line_clean(act_st.get("spot_label"), 16)
+                bits.append(f"门口轻等({spot})" if spot else "门口轻等")
+            elif smode == "WAITING_UNDER_EAVES":
+                bits.append("檐下避雨稍候")
+            elif smode == "LOOP_STROLL":
+                mins = act_st.get("duration_minutes")
+                mins_txt = f"({int(mins)}分)" if isinstance(mins, int) and not isinstance(mins, bool) else ""
+                bits.append(f"无目的环线散步中{mins_txt}")
+            elif smode:
+                bits.append(f"散步状态:{_one_line_clean(smode, 20)}")
+
+    # 6. Ring edge_hint_cn (when world/world_ring_unlocks.json exists & has locked place hint)
+    if (
+        day_root is not None
+        and not _has_symlink_in_chain(day_root, "world", "world_ring_unlocks.json")
+        and (day_root / "world" / "world_ring_unlocks.json").is_file()
+    ):
+        try:
+            from components.worldgen import generator as _wg_gen
+            ring_snap = _wg_gen.read_ring_unlock_state_zero_write(day_root)
+            if (
+                isinstance(ring_snap, Mapping)
+                and ring_snap.get("exists")
+                and not ring_snap.get("barrier_fail_closed")
+                and isinstance(ring_snap.get("places"), Mapping)
+            ):
+                for _pid, prow in ring_snap["places"].items():
+                    if not isinstance(prow, Mapping):
+                        continue
+                    if prow.get("unlocked") is True:
+                        continue
+                    if _entry_hits_forget_barrier(prow, eff_blocked, barrier=barrier):
+                        continue
+                    eh = _one_line_clean(prow.get("edge_hint_cn"), 32)
+                    if eh:
+                        bits.append(f"远圈隐约:{eh}")
+                        break
+        except Exception:
+            pass
+
+    if not bits:
+        return ""
+    return _truncate_section("- 细微流转与边角线索：" + "；".join(bits[:10]), 360)
+
+
+SMALL_MODEL_CONTEXT_CHARS = 1400
+
+_SMALL_MODEL_SIZE_RE = re.compile(
+    r"(?:^|[^0-9a-z])(?:(?:0\.5|1\.5|1\.7|2\.7|3\.8|[1-9]|1[0-4])b|gguf|mini-local)(?:[^0-9a-z]|$)",
+    re.IGNORECASE,
+)
+_SMALL_MODEL_OLLAMA_RE = re.compile(r"(?:^|[^a-z])ollama(?:[^a-z]|$)|:11434\b", re.IGNORECASE)
+_TAIL_LOOP_STRIP_RE = re.compile(
+    r"[\s，。！？、；：…,.!?;:()（）「」『』\[\]【】《》\"'~`\-—_]+"
+)
+
+
+def _extract_model_strings_from_mapping(cfg: Mapping[str, Any]) -> list[str]:
+    found: list[str] = []
+    for key in (
+        "model",
+        "model_id",
+        "carrier_model",
+        "llm_model",
+        "provider",
+        "backend",
+        "base_url",
+        "api_base",
+    ):
+        val = cfg.get(key)
+        if isinstance(val, str) and val.strip():
+            found.append(val.strip())
+    for nested_key in ("llm", "carrier", "model_config", "runtime"):
+        nested = cfg.get(nested_key)
+        if isinstance(nested, Mapping):
+            for key in ("model", "model_id", "provider", "backend", "base_url", "api_base"):
+                val = nested.get(key)
+                if isinstance(val, str) and val.strip():
+                    found.append(val.strip())
+    return found
+
+
+def detect_small_model_carrier(
+    model_or_cfg: Any = None,
+    *,
+    day_root: Optional[Path | str] = None,
+    drift_doc: Optional[Mapping[str, Any]] = None,
+) -> bool:
+    """Ch.94/77: Detect lightweight local/small-model carriers (7b/8b/14b/ollama).
+
+    Pure zero-write helper.  When ``True``, :func:`render_lived_companion_context`
+    dynamically compacts the turn budget to ``<= 1400`` chars without mutating
+    :data:`MAX_LIVED_CONTEXT_CHARS` (``2800``).
+    """
+
+    candidates: list[str] = []
+    if isinstance(model_or_cfg, str) and model_or_cfg.strip():
+        candidates.append(model_or_cfg.strip())
+    elif isinstance(model_or_cfg, Mapping):
+        candidates.extend(_extract_model_strings_from_mapping(model_or_cfg))
+
+    if isinstance(drift_doc, Mapping):
+        am = drift_doc.get("active_model")
+        if isinstance(am, Mapping) and isinstance(am.get("model_id"), str) and am["model_id"].strip():
+            candidates.append(am["model_id"].strip())
+
+    if not candidates and day_root is not None:
+        root = Path(day_root)
+        if not _has_symlink_in_chain(root, "state", "v02_personality_drift_recheck.json"):
+            dr_raw = _read_json_readonly(root / "state" / "v02_personality_drift_recheck.json")
+            if isinstance(dr_raw, Mapping):
+                am = dr_raw.get("active_model")
+                if isinstance(am, Mapping) and isinstance(am.get("model_id"), str) and am["model_id"].strip():
+                    candidates.append(am["model_id"].strip())
+        if not candidates and not _has_symlink_in_chain(root, "state", "agency_cognition_budget.json"):
+            cb_raw = _read_json_readonly(root / "state" / "agency_cognition_budget.json")
+            if isinstance(cb_raw, Mapping) and isinstance(cb_raw.get("last_model_id"), str) and cb_raw["last_model_id"].strip():
+                candidates.append(cb_raw["last_model_id"].strip())
+
+    for cand in candidates:
+        if _SMALL_MODEL_OLLAMA_RE.search(cand) or _SMALL_MODEL_SIZE_RE.search(cand):
+            return True
+    return False
+
+
+def detect_five_gram_tail_loop(
+    recent_replies: Sequence[str],
+    *,
+    n: int = 5,
+    tail_chars: int = 120,
+) -> str:
+    """Ch.94: Detect repeated ``n``-char (default 5-gram) tail loops across recent replies.
+
+    Returns the repeated tail gram when detected, else ``""``.  100% pure / zero-LLM.
+    """
+
+    if n < 2 or not recent_replies:
+        return ""
+    cleaned_tails: list[str] = []
+    for raw in list(recent_replies)[-4:]:
+        if not isinstance(raw, str):
+            continue
+        stripped = _TAIL_LOOP_STRIP_RE.sub("", raw.strip())
+        if len(stripped) >= n:
+            cleaned_tails.append(stripped[-tail_chars:])
+    if not cleaned_tails:
+        return ""
+
+    # 1) Cross-turn tail repeat: same 5-gram appears in >= 2 recent replies' tails
+    if len(cleaned_tails) >= 2:
+        latest = cleaned_tails[-1]
+        prior_sets = [
+            {tail[i : i + n] for i in range(0, len(tail) - n + 1)}
+            for tail in cleaned_tails[:-1]
+        ]
+        # Scan from the very end of the latest reply backwards so tail-most repeats win
+        for start in range(len(latest) - n, -1, -1):
+            gram = latest[start : start + n]
+            if any(gram in pset for pset in prior_sets):
+                return gram
+
+    # 2) Intra-reply tail loop: same 5-gram repeats >= 3 non-overlapping times in latest tail
+    latest = cleaned_tails[-1]
+    seen_pos: dict[str, list[int]] = {}
+    for start in range(len(latest) - n, -1, -1):
+        gram = latest[start : start + n]
+        positions = seen_pos.setdefault(gram, [])
+        if not positions or (positions[-1] - start) >= n:
+            positions.append(start)
+            if len(positions) >= 3:
+                return gram
+    return ""
+
+
+def _detect_tail_loop_for_turn_zero_write(
+    *,
+    recent_assistant_replies: Sequence[str],
+    cfg: Mapping[str, Any],
+    day_root: Optional[Path],
+    barrier: Mapping[str, Any],
+) -> str:
+    if barrier.get("fail_closed"):
+        return ""
+    replies: list[str] = [r for r in (recent_assistant_replies or ()) if isinstance(r, str) and r.strip()]
+    if not replies:
+        for cfg_key in ("recent_assistant_replies", "assistant_history", "recent_replies"):
+            raw_hist = cfg.get(cfg_key)
+            if isinstance(raw_hist, (list, tuple)):
+                replies = [r for r in raw_hist if isinstance(r, str) and r.strip()]
+                if replies:
+                    break
+    if not replies and day_root is not None:
+        if not _has_symlink_in_chain(day_root, "life", "recent_assistant_replies.json"):
+            hist_doc = _read_json_readonly(day_root / "life" / "recent_assistant_replies.json")
+            if isinstance(hist_doc, Mapping) and isinstance(hist_doc.get("replies"), list):
+                replies = [r for r in hist_doc["replies"] if isinstance(r, str) and r.strip()]
+    if not replies:
+        return ""
+    return detect_five_gram_tail_loop(replies)
+
+
+def _detect_new_instance_posture_cue_zero_write(
+    *,
+    day_root: Optional[Path],
+    cfg: Mapping[str, Any],
+    char_http: Optional[Mapping[str, Any]],
+    char_disk: Optional[Mapping[str, Any]],
+    desktop_doc: Optional[Mapping[str, Any]],
+    now_dt: datetime,
+) -> str:
+    """Ch.91: Emit anti-interrogation cue for <30m newly created instances with <=3 turns."""
+
+    created_dt: Optional[datetime] = None
+
+    def _pick_ts(doc: Any) -> Optional[datetime]:
+        if not isinstance(doc, Mapping):
+            return None
+        for k in ("instance_created_at", "created_at", "bootstrapped_at", "installed_at"):
+            dt = _parse_iso(doc.get(k))
+            if dt is not None:
+                return dt
+        for sub_k in ("state", "meta", "instance", "pack"):
+            sub = doc.get(sub_k)
+            if isinstance(sub, Mapping):
+                for k in ("instance_created_at", "created_at", "bootstrapped_at", "installed_at"):
+                    dt = _parse_iso(sub.get(k))
+                    if dt is not None:
+                        return dt
+        return None
+
+    for src in (cfg, char_http, char_disk, desktop_doc):
+        created_dt = _pick_ts(src)
+        if created_dt is not None:
+            break
+
+    if created_dt is None and day_root is not None:
+        for rel in (
+            ("chiyo", "instance_meta.json"),
+            ("state", "v02_runtime_governance_migration.json"),
+        ):
+            if _has_symlink_in_chain(day_root, *rel):
+                continue
+            raw_doc = _read_json_readonly(day_root.joinpath(*rel))
+            created_dt = _pick_ts(raw_doc)
+            if created_dt is not None:
+                break
+
+    if created_dt is None:
+        return ""
+
+    age_sec = (now_dt - created_dt).total_seconds()
+    if not (0.0 <= age_sec < 30 * 60):
+        return ""
+
+    turn_count = 0
+
+    def _scan_turns(doc: Any) -> None:
+        nonlocal turn_count
+        if not isinstance(doc, Mapping):
+            return
+        for k in ("turn_count", "chat_turns", "total_turns", "processed_turns", "turns_seen"):
+            val = doc.get(k)
+            if isinstance(val, int) and not isinstance(val, bool) and val > turn_count:
+                turn_count = val
+
+    for src in (cfg, char_http, char_disk, desktop_doc):
+        _scan_turns(src)
+
+    if day_root is not None:
+        for rel in (
+            ("state", "agency_cognition_budget.json"),
+            ("memory", "v09_chat_turn_extractor_state.json"),
+        ):
+            if _has_symlink_in_chain(day_root, *rel):
+                continue
+            raw_doc = _read_json_readonly(day_root.joinpath(*rel))
+            _scan_turns(raw_doc)
+
+    if turn_count > 3:
+        return ""
+
+    return "- 初到新居姿态：初到新居:先留意屋里物件与天气，绝不盘问户口式资料。"
+
+
+def _read_bedside_arbitration_zero_write(
+    day_root: Optional[Path],
+    *,
+    now_iso: Optional[str] = None,
+    active_channel: str = "",
+) -> Optional[dict[str, Any]]:
+    """Ch.93: Zero-write check for active ``lan_bedside`` low-disturbance mode."""
+
+    if day_root is None or _has_symlink_in_chain(day_root):
+        return None
+    bed_path = day_root / "phone" / "v03_bedside_presence.json"
+    ch_is_bedside = str(active_channel or "").strip().lower() == "lan_bedside"
+    if _has_symlink_in_chain(day_root, "phone", "v03_bedside_presence.json"):
+        return None
+    if not bed_path.is_file() and not ch_is_bedside:
+        return None
+    try:
+        try:
+            from components.life.scripts import v03_copresence_unifier as _cp_unifier
+        except ImportError:
+            import v03_copresence_unifier as _cp_unifier  # type: ignore[no-redef]
+        res = _cp_unifier.arbitrate_multidevice_presence_readonly(
+            day_root,
+            now_iso=now_iso,
+            lan_bedside_active=True if ch_is_bedside else None,
+        )
+        return dict(res) if isinstance(res, Mapping) else None
+    except Exception:
+        return None
+
+
+def _read_v04_elastic_play_zero_write(
+    day_root: Path,
+    *,
+    include_private: bool,
+    now_iso: Optional[str],
+) -> Optional[dict[str, Any]]:
+    """Ch.49/52/53/115: Route disk fallback through ``project_v04_elastic_play`` (zero-write)."""
+
+    if _has_symlink_in_chain(day_root, "phone", "v04_elastic_play.json"):
+        return None
+    ep_file = day_root / "phone" / "v04_elastic_play.json"
+    if not ep_file.is_file():
+        return None
+    try:
+        try:
+            from components.life.scripts import v04_elastic_play_learning as _v04_ep_mod
+        except ImportError:
+            import v04_elastic_play_learning as _v04_ep_mod  # type: ignore[no-redef]
+        proj = _v04_ep_mod.project_v04_elastic_play(
+            day_root,
+            has_subject_capability=include_private,
+            now_iso=now_iso,
+        )
+        if isinstance(proj, Mapping) and proj.get("state_exists") is not False:
+            return dict(proj)
+    except Exception:
+        pass
+    return _read_json_readonly(ep_file)
+
+
+def _read_v08_emergent_echoes_zero_write(
+    day_root: Path,
+    *,
+    incoming_text: str,
+    include_private: bool,
+    now_iso: Optional[str],
+) -> Optional[dict[str, Any]]:
+    """Ch.78: Route disk echoes through ``match_situational_echoes_zero_write(..., suppress_unmatched_fallback=True)``."""
+
+    if _has_symlink_in_chain(day_root, "phone", "v08_emergent_echoes.json"):
+        return None
+    echo_file = day_root / "phone" / "v08_emergent_echoes.json"
+    if not echo_file.is_file():
+        return None
+    try:
+        try:
+            from components.life.scripts import v08_emergent_echoes as _v08_ee_mod
+        except ImportError:
+            import v08_emergent_echoes as _v08_ee_mod  # type: ignore[no-redef]
+        matched = _v08_ee_mod.match_situational_echoes_zero_write(
+            day_root,
+            incoming_text=incoming_text,
+            include_private=include_private,
+            now_iso=now_iso,
+            suppress_unmatched_fallback=True,
+        )
+        if isinstance(matched, Mapping):
+            craft_rows = list(matched.get("known_mismatch_warnings") or []) + list(
+                matched.get("matched_craft_methods") or []
+            )
+            return {
+                "schema": matched.get("schema"),
+                "state_exists": bool(matched.get("state_exists", True)),
+                "perspective": matched.get("perspective") or ("subject" if include_private else "partner"),
+                "suppress_unmatched_fallback": True,
+                "from_situational_matcher": True,
+                "shared_idioms": list(matched.get("matched_idioms") or []),
+                "future_self_questions": list(matched.get("matched_questions") or []),
+                "memory_reinterpretations": list(matched.get("matched_reinterpretations") or []),
+                "divergent_notices": list(matched.get("matched_notices") or []),
+                "day_directions": list(matched.get("matched_directions") or []),
+                "lingering_threads": list(matched.get("matched_lingering_threads") or []),
+                "personal_rituals": list(matched.get("relevant_personal_rituals") or []),
+                "craft_genealogy": craft_rows,
+            }
+    except Exception:
+        pass
+    raw_doc = _read_json_readonly(echo_file)
+    if isinstance(raw_doc, Mapping):
+        out = dict(raw_doc)
+        out["suppress_unmatched_fallback"] = True
+        return out
+    return None
+
+
+def _read_longterm_habits_merged_zero_write(day_root: Path) -> Optional[dict[str, Any]]:
+    """Ch.92/96: Inspect both ``longterm_room_habits.json`` and ``longterm_first_room_habits.json``."""
+
+    merged: dict[str, Any] = {}
+    found_any = False
+    for fname in ("longterm_room_habits.json", "longterm_first_room_habits.json"):
+        if _has_symlink_in_chain(day_root, "phone", fname):
+            continue
+        doc = _read_json_readonly(day_root / "phone" / fname)
+        if not isinstance(doc, Mapping):
+            continue
+        found_any = True
+        for k, v in doc.items():
+            if k not in merged or not merged[k]:
+                merged[k] = v
+            elif k in ("seasonal_volumes", "special_day_keepsakes") and isinstance(v, list) and isinstance(merged[k], list):
+                merged[k] = list(merged[k]) + [item for item in v if item not in merged[k]]
+            elif k == "first_room" and isinstance(v, Mapping) and v.get("captured") is True:
+                if not (isinstance(merged[k], Mapping) and merged[k].get("captured") is True):
+                    merged[k] = v
+    return merged if found_any else None
+
+
 def render_lived_companion_context(
     home: Path,
     cfg: Mapping[str, Any],
@@ -6497,9 +11538,14 @@ def render_lived_companion_context(
     *,
     ephemeral_hint: Optional[str] = None,
     now_iso: Optional[str] = None,
+    active_channel: str = "",
+    consulted_archive_refs: Sequence[str] = (),
+    consulted_archive_topics: Sequence[str] = (),
+    archive_source_cn: str = "旧手账",
+    recent_assistant_replies: Sequence[str] = (),
     _diag: Optional[dict[str, Any]] = None,
 ) -> str:
-    """Render bounded (<= 1800 chars), zero-write lived context (plus one-shot turn hint if present).
+    """Render bounded (<= 2800 chars), zero-write lived context (plus one-shot turn hint if present).
 
     ``now_iso`` is the caller's committed/simulated clock.  Every TTL check
     (spaces, kept notes, favors, lingering threads) compares against it; the OS
@@ -6687,17 +11733,14 @@ def render_lived_companion_context(
                 ("wardrobe", "wardrobe.json"),
                 ("reunion_anchor", "reunion_anchor.json"),
                 ("tentative_plans", "tentative_plans.json"),
-                ("longterm_habits", "longterm_room_habits.json"),
                 ("v03_clock", "v03_clock_state.json"),
                 ("v03_ecology", "v03_ecology.json"),
                 ("v03_embodied_social", "v03_embodied_social_state.json"),
-                ("v04_elastic_play", "v04_elastic_play.json"),
                 ("v02_crossmodal", "v02_crossmodal.json"),
                 ("v02_runtime_migration", "v02_runtime_migration.json"),
                 ("v02_honest_ux", "v02_honest_ux_state.json"),
                 ("v02_common_ground", "v02_common_ground.json"),
                 ("v02_recall_projection", "v02_recall_projection.json"),
-                ("v08_emergent_echoes", "v08_emergent_echoes.json"),
                 ("everyday_desires", "everyday_desires.json"),
                 ("window_keepsakes", "window_keepsakes.json"),
             ):
@@ -6797,7 +11840,12 @@ def render_lived_companion_context(
                         disk_docs["v03_clock"] = loaded_clk
                         break
 
-        for root_cand in ([phone_dir.parent] if phone_dir is not None else list(_resolve_day_root_candidates(home_path, cfg))):
+        _fallback_roots = (
+            [phone_dir.parent]
+            if phone_dir is not None
+            else (list(_resolve_day_root_candidates(home_path, cfg)) or ([home_path] if explicit_root_exists else []))
+        )
+        for root_cand in _fallback_roots:
             if disk_docs.get("life_dwell") is None:
                 loaded_dw = _read_json_readonly(root_cand / "life" / "life_dwell.json")
                 if loaded_dw is not None:
@@ -6873,11 +11921,27 @@ def render_lived_companion_context(
                         )
                 except Exception:
                     pass
+            if disk_docs.get("longterm_habits") is None:
+                loaded_lt = _read_longterm_habits_merged_zero_write(root_cand)
+                if loaded_lt is not None:
+                    disk_docs["longterm_habits"] = loaded_lt
+            if disk_docs.get("v04_elastic_play") is None and private_artifacts_allowed:
+                ep_cap = bool(private_artifacts_allowed and (not http_alive or bool(cap)))
+                loaded_ep = _read_v04_elastic_play_zero_write(
+                    root_cand,
+                    include_private=ep_cap,
+                    now_iso=now_iso or now_dt.isoformat(),
+                )
+                if loaded_ep is not None:
+                    disk_docs["v04_elastic_play"] = loaded_ep
             if disk_docs.get("v08_emergent_echoes") is None and private_artifacts_allowed:
-                # v0.8 emergent echoes: read-only, private-artifact gated; degrade to "" when
-                # Worker 2A's writer has not produced the file yet.
-                disk_docs["v08_emergent_echoes"] = _read_json_readonly(
-                    root_cand / "phone" / "v08_emergent_echoes.json"
+                # Ch.78: route disk echoes through match_situational_echoes_zero_write(suppress_unmatched_fallback=True).
+                ee_cap = bool(private_artifacts_allowed and (not http_alive or bool(cap)))
+                disk_docs["v08_emergent_echoes"] = _read_v08_emergent_echoes_zero_write(
+                    root_cand,
+                    incoming_text=clean_incoming,
+                    include_private=ee_cap,
+                    now_iso=now_iso or now_dt.isoformat(),
                 )
             if disk_docs.get("window_keepsakes") is None and private_artifacts_allowed:
                 disk_docs["window_keepsakes"] = _read_json_readonly(
@@ -6894,7 +11958,9 @@ def render_lived_companion_context(
                         v08_composable_body as _cb_engine,
                     )
                     projection = _cb_engine.read_composable_body_zero_write(
-                        root_cand, has_subject_capability=True
+                        root_cand,
+                        has_subject_capability=True,
+                        now_iso=now_iso or now_dt.isoformat(),
                     )
                     if (
                         isinstance(projection, Mapping)
@@ -6908,21 +11974,49 @@ def render_lived_companion_context(
                         root_cand / "body" / "v08_composable_body_pack.json"
                     )
                 disk_docs["v08_composable_body"] = body_doc
-            if disk_docs.get("v02_recall_projection") is None:
+            if disk_docs.get("v02_agency_depth") is None and private_artifacts_allowed:
+                loaded_ad_fb = _read_json_readonly(
+                    root_cand / "state" / "v02_agency_depth_state.json"
+                )
+                if loaded_ad_fb is not None:
+                    disk_docs["v02_agency_depth"] = loaded_ad_fb
+            if (root_cand / "memory" / "v02_recall_projection_state.json").is_file():
+                try:
+                    from components.life.scripts import v02_recall_projection as _rp_mod
+                    rp_cap = bool(private_artifacts_allowed and (not http_alive or bool(cap)))
+                    has_arch_window = bool(
+                        any(str(r).strip() for r in (consulted_archive_refs or ()))
+                        or any(str(t).strip() for t in (consulted_archive_topics or ()))
+                    )
+                    if has_arch_window:
+                        proj_set = _rp_mod.project_recall_set(
+                            root_cand,
+                            now_iso=now_iso or now_dt.isoformat(),
+                            query_mode=_rp_mod.QUERY_MODE_DIRECT,
+                            include_unavailable=rp_cap,
+                            has_subject_capability=rp_cap,
+                            consulted_archive_refs=consulted_archive_refs,
+                            consulted_archive_topics=consulted_archive_topics,
+                            archive_source_cn=archive_source_cn or "旧手账",
+                        )
+                        disk_docs["v02_recall_projection"] = {
+                            "schema_version": proj_set.get("schema_version"),
+                            "evaluated_at": proj_set.get("evaluated_at"),
+                            "clarity_counts": proj_set.get("clarity_counts"),
+                            "direct_recall_items": proj_set.get("items"),
+                        }
+                    else:
+                        disk_docs["v02_recall_projection"] = _rp_mod.read_v02_recall_projection_view(
+                            root_cand,
+                            now_iso=now_iso or now_dt.isoformat(),
+                            has_subject_capability=rp_cap,
+                        )
+                except Exception:
+                    pass
+            elif disk_docs.get("v02_recall_projection") is None:
                 loaded_rp_phone = _read_json_readonly(root_cand / "phone" / "v02_recall_projection.json")
                 if loaded_rp_phone is not None:
                     disk_docs["v02_recall_projection"] = loaded_rp_phone
-                elif (root_cand / "memory" / "v02_recall_projection_state.json").is_file():
-                    try:
-                        from components.life.scripts import v02_recall_projection as _rp_mod
-                        rp_cap = bool(private_artifacts_allowed and (not http_alive or bool(cap)))
-                        disk_docs["v02_recall_projection"] = _rp_mod.read_v02_recall_projection_view(
-                            root_cand,
-                            now_iso=now_iso,
-                            has_subject_capability=rp_cap,
-                        )
-                    except Exception:
-                        pass
             if disk_docs.get("v02_ecology_growth") is None:
                 eco_state_file = root_cand / "state" / "v02_midscale_ecology.json"
                 asp_state_file = root_cand / "state" / "v02_autobiography_skill_provenance.json"
@@ -6969,7 +12063,10 @@ def render_lived_companion_context(
                         disk_docs["v02_world_lineage"] = loaded_wl
             if disk_docs.get("v02_personality_drift") is None:
                 drift_state_file = root_cand / "state" / "v02_personality_drift_recheck.json"
-                if drift_state_file.is_file():
+                if (
+                    not _has_symlink_in_chain(root_cand, "state", "v02_personality_drift_recheck.json")
+                    and drift_state_file.is_file()
+                ):
                     dr_cap = bool(private_artifacts_allowed and (not http_alive or bool(cap)))
                     loaded_dr: Optional[dict[str, Any]] = None
                     try:
@@ -7004,26 +12101,49 @@ def render_lived_companion_context(
                     if loaded_sb is not None:
                         disk_docs["v02_skill_book"] = loaded_sb
             v05_now_iso = now_iso or now_dt.isoformat()
+            viewer_is_partner_cfg = (
+                str(cfg.get("viewer_side") or cfg.get("perspective") or "").strip().lower() == "partner"
+                or (
+                    isinstance(phone_cfg, Mapping)
+                    and str(phone_cfg.get("viewer_side") or phone_cfg.get("perspective") or "").strip().lower() == "partner"
+                )
+            )
+            eff_sub_cap = bool(private_artifacts_allowed and (not http_alive or bool(cap)) and not viewer_is_partner_cfg)
             if disk_docs.get("v05_living_town") is None:
                 lt_state_file = root_cand / "world" / "v05_living_town.json"
                 if not lt_state_file.is_symlink() and lt_state_file.is_file():
                     lt_snap: Optional[dict[str, Any]] = None
                     try:
                         from components.world.scripts import v05_living_town_engine as _lt_mod
-                        lt_snap = _lt_mod.read_living_town_snapshot(
-                            root_cand, now_iso=v05_now_iso
-                        )
+                        try:
+                            lt_snap = _lt_mod.read_living_town_snapshot(
+                                root_cand, now_iso=v05_now_iso, include_private_nook=eff_sub_cap
+                            )
+                        except TypeError:
+                            lt_snap = _lt_mod.read_living_town_snapshot(
+                                root_cand, now_iso=v05_now_iso
+                            )
                     except Exception:
                         lt_snap = None
                     raw_lt = _read_json_readonly(lt_state_file)
                     if isinstance(lt_snap, Mapping):
                         merged_lt = dict(lt_snap)
                         if isinstance(raw_lt, Mapping):
-                            for k_add in ("sound_scent_map", "drifting_bookbox", "bulletin_followups"):
+                            for k_add in (
+                                "sound_scent_map",
+                                "drifting_bookbox",
+                                "bulletin_followups",
+                                "npc_present",
+                                "shopkeeper_present",
+                                "visitor_present",
+                                "active_npc_encounter",
+                                "npc_encounters",
+                                "active_encounters",
+                            ):
                                 if k_add not in merged_lt and k_add in raw_lt:
                                     merged_lt[k_add] = raw_lt[k_add]
                         disk_docs["v05_living_town"] = merged_lt
-                    elif isinstance(raw_lt, Mapping) and bool(private_artifacts_allowed and (not http_alive or bool(cap))):
+                    elif isinstance(raw_lt, Mapping) and eff_sub_cap:
                         raw_lt_copy = dict(raw_lt)
                         raw_lt_copy.setdefault("state_exists", True)
                         disk_docs["v05_living_town"] = raw_lt_copy
@@ -7039,12 +12159,19 @@ def render_lived_companion_context(
                             or getattr(_hc_mod, "project_v05_home_craft_state", None)
                         )
                         if callable(reader_hc):
-                            proj_hc = reader_hc(root_cand, now_iso=v05_now_iso)
+                            try:
+                                proj_hc = reader_hc(
+                                    root_cand,
+                                    now_iso=v05_now_iso,
+                                    include_subject_private=eff_sub_cap,
+                                )
+                            except TypeError:
+                                proj_hc = reader_hc(root_cand, now_iso=v05_now_iso)
                             if isinstance(proj_hc, Mapping):
                                 loaded_hc = dict(proj_hc)
                     except Exception:
                         loaded_hc = None
-                    if loaded_hc is None and bool(private_artifacts_allowed and (not http_alive or bool(cap))):
+                    if loaded_hc is None and eff_sub_cap:
                         loaded_hc = _read_json_readonly(hc_state_file)
                     if isinstance(loaded_hc, Mapping):
                         hc_dict = dict(loaded_hc)
@@ -7058,15 +12185,96 @@ def render_lived_companion_context(
                             hc_dict = dict(hc_dict["data"])
                         hc_dict.setdefault("state_exists", True)
                         disk_docs["v05_home_craft"] = hc_dict
+            if disk_docs.get("somatic") is None:
+                loaded_som_fb = _read_json_nonsymlink_rel(root_cand, "phone", "somatic_comfort.json")
+                if loaded_som_fb is not None:
+                    disk_docs["somatic"] = loaded_som_fb
+            if private_artifacts_allowed and disk_docs.get("stance_containment") is None:
+                loaded_st_fb = _read_json_nonsymlink_rel(root_cand, "phone", "stance_containment.json")
+                if loaded_st_fb is not None:
+                    disk_docs["stance_containment"] = loaded_st_fb
             if disk_docs.get("v05_inner_spark") is None:
+                is_cap = eff_sub_cap
                 is_state_file = root_cand / "life" / "v05_inner_spark.json"
-                if is_state_file.is_file():
-                    is_cap = bool(private_artifacts_allowed and (not http_alive or bool(cap)))
+                if (
+                    not root_cand.is_symlink()
+                    and not (root_cand / "life").is_symlink()
+                    and not is_state_file.is_symlink()
+                    and is_state_file.is_file()
+                ):
                     try:
                         from components.life.scripts import v05_dreams_desires_foreshadow as _is_mod
                         disk_docs["v05_inner_spark"] = _is_mod.project_v05_inner_spark_state(
                             root_cand, has_subject_capability=is_cap, now_iso=v05_now_iso
                         )
+                    except Exception:
+                        pass
+                if disk_docs.get("v05_inner_spark") is None:
+                    fb_spark = _read_json_nonsymlink_rel(root_cand, "phone", "v05_inner_spark.json")
+                    if fb_spark is None and is_cap:
+                        fb_spark = _read_json_nonsymlink_rel(root_cand, "life", "v05_inner_spark.json")
+                    if isinstance(fb_spark, Mapping):
+                        spark_copy = dict(fb_spark)
+                        spark_copy.setdefault("state_exists", True)
+                        disk_docs["v05_inner_spark"] = spark_copy
+            if disk_docs.get("v06_desire_mainline") is None:
+                ml_state_file = root_cand / "life" / "v06_desire_mainline.json"
+                if (
+                    not root_cand.is_symlink()
+                    and not (root_cand / "life").is_symlink()
+                    and not ml_state_file.is_symlink()
+                    and ml_state_file.is_file()
+                ):
+                    try:
+                        from components.life.scripts import v06_desire_mainline_engine as _ml_disk_mod
+                        ml_proj = _ml_disk_mod.project_desire_mainline_zero_write(
+                            root_cand,
+                            has_subject_capability=eff_sub_cap,
+                            now_iso=v05_now_iso,
+                        )
+                        if isinstance(ml_proj, Mapping) and (
+                            bool(ml_proj.get("active"))
+                            or bool(ml_proj.get("completed_seasons"))
+                            or bool(ml_proj.get("carried_echoes"))
+                            or str(ml_proj.get("status") or "").strip().lower() == "culminated"
+                        ):
+                            disk_docs["v06_desire_mainline"] = dict(ml_proj)
+                    except Exception:
+                        pass
+            if disk_docs.get("v05_town_livelihood") is None:
+                tl_state_file = root_cand / "world" / "v05_town_livelihood.json"
+                if (
+                    not root_cand.is_symlink()
+                    and not (root_cand / "world").is_symlink()
+                    and not tl_state_file.is_symlink()
+                    and tl_state_file.is_file()
+                ):
+                    try:
+                        from components.world.scripts import v05_town_livelihood as _tl_mod
+                        tl_snap = _tl_mod.read_town_livelihood_zero_write(
+                            root_cand, now_iso=v05_now_iso
+                        )
+                        if isinstance(tl_snap, Mapping):
+                            disk_docs["v05_town_livelihood"] = dict(tl_snap)
+                    except Exception:
+                        pass
+            if disk_docs.get("v05_world_director") is None:
+                wd_state_file = root_cand / "world" / "v05_world_director.json"
+                if (
+                    not root_cand.is_symlink()
+                    and not (root_cand / "world").is_symlink()
+                    and not wd_state_file.is_symlink()
+                    and wd_state_file.is_file()
+                ):
+                    try:
+                        from components.world.scripts import v05_world_director as _wd_mod
+                        wd_snap = _wd_mod.read_daily_world_sheet_zero_write(
+                            root_cand,
+                            now_iso=v05_now_iso,
+                            desire_snapshot=disk_docs.get("v06_desire_mainline"),
+                        )
+                        if isinstance(wd_snap, Mapping):
+                            disk_docs["v05_world_director"] = dict(wd_snap)
                     except Exception:
                         pass
 
@@ -7168,6 +12376,8 @@ def render_lived_companion_context(
             _root_candidates = _resolve_day_root_candidates(home_path, cfg)
             if _root_candidates:
                 micro_day_root = _root_candidates[0]
+            elif explicit_root_exists:
+                micro_day_root = home_path
 
         v02_signals = _read_v02_honest_signals_zero_write(
             micro_day_root,
@@ -7242,16 +12452,206 @@ def render_lived_companion_context(
         v05_town_doc = _apply_barrier(http_docs.get("v05_living_town") or disk_docs.get("v05_living_town"))
         v05_spark_doc = _apply_barrier(http_docs.get("v05_inner_spark") or disk_docs.get("v05_inner_spark"))
         v05_home_craft_doc = _apply_barrier(http_docs.get("v05_home_craft") or disk_docs.get("v05_home_craft"))
+        v05_livelihood_doc = _apply_barrier(
+            disk_docs.get("v05_town_livelihood")
+            or (
+                v03_eco_doc.get("town_livelihood")
+                if isinstance(v03_eco_doc, Mapping) and isinstance(v03_eco_doc.get("town_livelihood"), Mapping)
+                else None
+            )
+        )
+        v05_world_director_doc = _apply_barrier(disk_docs.get("v05_world_director"))
+        v06_desire_mainline_doc = _apply_barrier(disk_docs.get("v06_desire_mainline"))
 
-        autonomy_line = _format_autonomy_and_tension(
-            autonomy_doc=autonomy_doc,
-            tension_doc=tension_doc,
-            intimacy_doc=safe_intimacy,
-            now_dt=now_dt,
+        _viewer_partner_flag = (
+            str(cfg.get("viewer_side") or cfg.get("perspective") or "").strip().lower() == "partner"
+            or (
+                isinstance(phone_cfg, Mapping)
+                and str(phone_cfg.get("viewer_side") or phone_cfg.get("perspective") or "").strip().lower() == "partner"
+            )
         )
         wk_inc_priv = bool(
             private_artifacts_allowed
             and (not http_alive or bool(cap))
+            and not _viewer_partner_flag
+        )
+        eff_active_channel = str(
+            active_channel
+            or cfg.get("active_channel")
+            or (phone_cfg.get("active_channel") if isinstance(phone_cfg, Mapping) else "")
+            or ""
+        ).strip()
+        channel_mode = classify_channel_mode(eff_active_channel)
+        channel_boundary_line = ""
+        if eff_active_channel and channel_mode == "REMOTE_PHONE_MESSAGE":
+            channel_boundary_line = (
+                "- 沟通渠道边界（远程消息）：当前通过手机/远程消息联络，并非同屋在场，"
+                "不可假装当面递物或做同屋肢体动作。"
+            )
+
+        small_model_active = detect_small_model_carrier(
+            cfg,
+            day_root=micro_day_root,
+            drift_doc=v02_drift_doc,
+        )
+        effective_budget_cap = (
+            SMALL_MODEL_CONTEXT_CHARS if small_model_active else MAX_LIVED_CONTEXT_CHARS
+        )
+
+        # Ch.93: active lan_bedside low-disturbance mode via v03_copresence_unifier (0 chars when off or overridden by desktop)
+        bedside_line = ""
+        if micro_day_root is not None and not _barrier_obj.get("fail_closed"):
+            bedside_arb = _read_bedside_arbitration_zero_write(
+                micro_day_root,
+                now_iso=now_iso,
+                active_channel=eff_active_channel,
+            )
+            if (
+                isinstance(bedside_arb, Mapping)
+                and bedside_arb.get("winning_channel") == "lan_bedside"
+            ):
+                b_info = (
+                    bedside_arb.get("bedside")
+                    if isinstance(bedside_arb.get("bedside"), Mapping)
+                    else {}
+                )
+                b_flags: list[str] = []
+                if b_info.get("dim_screen"):
+                    b_flags.append("暗屏")
+                if b_info.get("quiet_audio"):
+                    b_flags.append("轻声")
+                if bedside_arb.get("proactive_interrupts_suppressed"):
+                    b_flags.append("暂抑主动打扰")
+                flag_txt = "/".join(b_flags) if b_flags else "低打扰"
+                bedside_line = (
+                    f"- 局域网床头伴随（lan_bedside·低打扰）：{flag_txt}，"
+                    "回复保持轻柔简短、不喧哗打扰。"
+                )
+
+        # Ch.91: <30m newly created instance (<=3 turns) -> anti-interrogation posture cue
+        new_instance_posture_line = (
+            ""
+            if _barrier_obj.get("fail_closed")
+            else _detect_new_instance_posture_cue_zero_write(
+                day_root=micro_day_root,
+                cfg=cfg,
+                char_http=http_docs.get("character_pack"),
+                char_disk=disk_docs.get("character_pack"),
+                desktop_doc=desktop_doc,
+                now_dt=now_dt,
+            )
+        )
+
+        # Ch.94: 5-gram tail-loop anti-repeat nudge (0 chars when no loop)
+        tail_loop_gram = _detect_tail_loop_for_turn_zero_write(
+            recent_assistant_replies=recent_assistant_replies,
+            cfg=cfg,
+            day_root=micro_day_root,
+            barrier=_barrier_obj,
+        )
+        anti_repeat_line = (
+            f"- 防尾句复读提醒：近期回复末尾反复出现「{tail_loop_gram}」，本轮请换个自然句式收尾，切忌照搬原句式。"
+            if tail_loop_gram
+            else ""
+        )
+
+        session_bridge = (
+            read_runtime_session_bridge_zero_write(micro_day_root)
+            if micro_day_root is not None
+            else RuntimeSessionBridge()
+        )
+        workbench_active = bool(
+            session_bridge.workbench_mode and not _barrier_obj.get("fail_closed")
+        )
+        workbench_line = ""
+        if workbench_active:
+            bm_seg = ""
+            if session_bridge.parked_bookmark is not None:
+                bm_title, bm_page = session_bridge.parked_bookmark
+                bm_seg = f"书签暂夹在{_one_line_clean(bm_title, 24)}第{bm_page}页，收工可续；"
+            refusal_seg = (
+                f"已锁定{len(session_bridge.refused_firm_topics)}项日常拒绝边界照常生效，"
+                if session_bridge.refused_firm_topics
+                else "日常拒绝锁照常生效，"
+            )
+            # Ch.77/94: heavy-code workbench honesty note
+            honesty_seg = (
+                "重度代码或长程重构超出轻量模型把握时须坦诚说明边界并建议拆分核验，绝不硬编代码。"
+                if small_model_active
+                else "遇重度代码或长程重构超出把握时坦诚说明边界并建议拆分核验，不硬编代码。"
+            )
+            workbench_line = (
+                f"- 并肩工作台模式（workbench_collab）：专注当前协作；{bm_seg}"
+                f"{refusal_seg}不暴露私密草稿；{honesty_seg}"
+            )
+
+        unified_copresence = (
+            _read_unified_copresence_zero_write(micro_day_root, now_iso=now_iso)
+            if micro_day_root is not None and not _barrier_obj.get("fail_closed")
+            else None
+        )
+        if (
+            isinstance(unified_copresence, Mapping)
+            and unified_copresence.get("active") is True
+            and channel_mode != "REMOTE_PHONE_MESSAGE"
+        ):
+            merged_soc = dict(v03_soc_doc) if isinstance(v03_soc_doc, Mapping) else {}
+            emb_m = (
+                dict(merged_soc.get("embodied_contact"))
+                if isinstance(merged_soc.get("embodied_contact"), Mapping)
+                else {}
+            )
+            cur_pres = str(emb_m.get("partner_presence") or "").strip().lower()
+            if cur_pres in ("", "absent", "none"):
+                emb_m["partner_presence"] = str(unified_copresence.get("presence") or "present")
+            emb_m["in_room"] = True
+            emb_m["in_room_with_partner"] = True
+            if unified_copresence.get("place_id") and not emb_m.get("place_id"):
+                emb_m["place_id"] = unified_copresence["place_id"]
+            merged_soc["embodied_contact"] = emb_m
+            merged_soc["in_room_with_partner"] = True
+            v03_soc_doc = merged_soc
+
+        npc_present, _npc_label_cn = _detect_npc_present_readonly(
+            unified_copresence=unified_copresence,
+            v03_social=v03_soc_doc,
+            safe_intimacy=safe_intimacy,
+            v05_town=v05_town_doc,
+            v03_enc=v03_enc_doc,
+            day_root=micro_day_root,
+        )
+
+        body_runtime_doc = (
+            None
+            if _barrier_obj.get("fail_closed")
+            else _read_body_runtime_zero_write(micro_day_root)
+        )
+        # Read the v0.9 daily-living projection BEFORE autonomy, epistemic & compact situation / sensory lines
+        # so away/sleeping suppresses stale indoor posture AND somatic vitals + today traces are known.
+        v09_daily_living_doc: Optional[Mapping[str, Any]] = None
+        if micro_day_root is not None:
+            v09_daily_living_doc = _apply_barrier(
+                _read_v09_daily_living_zero_write(micro_day_root, now_iso=now_iso)
+            )
+        autonomy_line = _format_autonomy_and_tension(
+            autonomy_doc=autonomy_doc,
+            tension_doc=tension_doc,
+            intimacy_doc=None if npc_present else safe_intimacy,
+            now_dt=now_dt,
+            somatic_disk=somatic_disk_doc,
+            somatic_http=body_somatic_doc,
+            sensory_http=body_sensory_doc,
+            gw_http=body_gw_doc,
+            care_http=body_care_doc,
+            body_runtime=body_runtime_doc,
+            v03_ecology=v03_eco_doc,
+            v03_social=v03_soc_doc,
+            v03_clock=v03_clock_doc,
+            v09_daily_living=v09_daily_living_doc,
+            day_root=micro_day_root,
+            include_private=wk_inc_priv,
+            blocked_ids=_barrier_ids,
+            barrier=_barrier_obj,
         )
         interactive_line = _format_high_priority_interactive(
             v03_ecology=v03_eco_doc,
@@ -7261,6 +12661,49 @@ def render_lived_companion_context(
             include_private=wk_inc_priv,
             now_dt=now_dt,
         )
+        _today_bjt_date = (
+            str(v09_daily_living_doc.get("local_date") or "").strip()[:10]
+            if isinstance(v09_daily_living_doc, Mapping) and v09_daily_living_doc.get("local_date")
+            else now_dt.astimezone(timezone(timedelta(hours=8))).date().isoformat()
+        )
+        _shown_today_traces: list[str] = []
+        if isinstance(v09_daily_living_doc, Mapping):
+            _ts_map = v09_daily_living_doc.get("today_settled_summary")
+            if isinstance(_ts_map, Mapping) and isinstance(_ts_map.get("traces"), list):
+                _shown_today_traces = [
+                    str(x).strip() for x in _ts_map["traces"] if isinstance(x, str) and str(x).strip()
+                ]
+
+        _multiday_exact_recalls: list[dict[str, Any]] = []
+        if micro_day_root is not None and not _barrier_obj.get("fail_closed"):
+            try:
+                try:
+                    from components.life.scripts import lived_memory_sink as _lms_mod
+                except ImportError:
+                    import lived_memory_sink as _lms_mod  # type: ignore[no-redef]
+                _raw_multiday = _lms_mod.read_recent_multiday_living_recalls_zero_write(
+                    micro_day_root,
+                    exclude_date=_today_bjt_date,
+                    include_private=rp_inc_priv,
+                    max_items=4,
+                    now_iso=now_iso or now_dt.isoformat(),
+                )
+            except Exception:
+                _raw_multiday = []
+            for _rec in _raw_multiday:
+                if not isinstance(_rec, Mapping):
+                    continue
+                if _barrier_enforced and _entry_hits_forget_barrier(
+                    _rec, _barrier_ids, barrier=_barrier_obj
+                ):
+                    continue
+                _sum_txt = str(_rec.get("summary") or _rec.get("topic") or "").strip()
+                if not _sum_txt or _desire_matches_surfaced(_sum_txt, _shown_today_traces):
+                    continue
+                _multiday_exact_recalls.append(dict(_rec))
+                if len(_multiday_exact_recalls) >= 3:
+                    break
+
         epistemic_micro_line = _format_v02_v03_epistemic_and_clock_micro(
             v03_clock=v03_clock_doc,
             life_dwell=life_dwell_doc,
@@ -7268,12 +12711,33 @@ def render_lived_companion_context(
             autonomy_doc=autonomy_doc,
             common_ground_doc=_mask_common_ground_for_context(v02_cg_doc, include_private=cg_inc_priv),
             recall_doc=_mask_recall_for_context(v02_rp_doc, include_private=rp_inc_priv),
+            multiday_exact_recalls=_multiday_exact_recalls,
+            now_dt=now_dt,
+            consulted_archive_refs=consulted_archive_refs if rp_inc_priv else (),
+            consulted_archive_topics=consulted_archive_topics if rp_inc_priv else (),
+            archive_source_cn=archive_source_cn,
         )
         priv_with_cap = bool(
             private_artifacts_allowed
             and (not http_alive or bool(cap))
+            and not _viewer_partner_flag
         )
-        body_runtime_doc = _read_body_runtime_zero_write(micro_day_root)
+        v09_current_activity = (
+            v09_daily_living_doc.get("current_activity")
+            if isinstance(v09_daily_living_doc, Mapping)
+            else None
+        )
+        suppress_indoor_posture = bool(
+            isinstance(v09_daily_living_doc, Mapping)
+            and v09_daily_living_doc.get("state_exists")
+            and isinstance(v09_current_activity, Mapping)
+            and (
+                v09_current_activity.get("away_from_home")
+                or v09_current_activity.get("quiet_sleep")
+                or str(v09_current_activity.get("primitive") or "")
+                in ("engaged_away", "casual_away", "sleeping", "napping")
+            )
+        )
         compact_situation_line = _format_compact_current_situation(
             v04_nb=v04_nb_doc,
             v04_ep=v04_ep_doc,
@@ -7287,6 +12751,7 @@ def render_lived_companion_context(
             body_runtime=body_runtime_doc,
             blocked_ids=_barrier_ids,
             barrier=_barrier_obj,
+            suppress_indoor_posture=suppress_indoor_posture,
         )
         surfaced_desire_texts: list[str] = []
         if compact_situation_line and "心里还惦记着" in compact_situation_line:
@@ -7312,7 +12777,7 @@ def render_lived_companion_context(
             v03_ecology=v03_eco_doc,
             v03_social=v03_soc_doc,
             stance_doc=stance_doc,
-            intimacy_doc=safe_intimacy,
+            intimacy_doc=None if npc_present else safe_intimacy,
             tension_doc=tension_doc,
         )
         v04_line = _format_v04_neighborhood_and_elastic(
@@ -7321,6 +12786,11 @@ def render_lived_companion_context(
             now_dt=now_dt,
             incoming_text=clean_incoming,
             include_private=priv_with_cap,
+            active_channel=eff_active_channel,
+            day_root=micro_day_root,
+            blocked_ids=_barrier_ids,
+            barrier=_barrier_obj,
+            npc_present=npc_present,
         )
         v04_project_line = _format_v04_project_reentry_micro(
             v04_ep=v04_ep_doc,
@@ -7329,6 +12799,7 @@ def render_lived_companion_context(
             now_dt=now_dt,
             blocked_ids=_barrier_ids,
             barrier=_barrier_obj,
+            suppress_indoor_posture=suppress_indoor_posture,
         )
         v02_deep_line = _format_v02_deep_surfaces(
             agency_doc=v02_ad_doc,
@@ -7363,7 +12834,13 @@ def render_lived_companion_context(
             v08_traces_doc.get("matter_space"), Mapping
         ):
             v08_matter_space = v08_traces_doc["matter_space"]
-        elif micro_day_root is not None:
+        elif (
+            micro_day_root is not None
+            and not micro_day_root.is_symlink()
+            and not (micro_day_root / "world").is_symlink()
+            and not (micro_day_root / "world" / "v08_matter_space.json").is_symlink()
+            and (micro_day_root / "world" / "v08_matter_space.json").is_file()
+        ):
             # Disk fallback: the stored summary omits ``matter_space``, so read the
             # real room read-only (partner door when private rows are not allowed).
             v08_matter_space = _apply_barrier(
@@ -7438,11 +12915,18 @@ def render_lived_companion_context(
             pronoun=pronouns,
             include_private=v09_inc_priv,
         )
+        v09_daily_living_line = _format_v09_daily_living_line(v09_daily_living_doc)
         desk_line = _format_desk_and_containment(
             desk_http=desk_http_doc,
             stance_doc=stance_doc,
             v04_ep=v04_ep_doc,
             now_dt=now_dt,
+            day_root=micro_day_root,
+            matter_space=v08_matter_space,
+            v09_agency_world_doc=v09_agency_world_doc,
+            blocked_ids=_barrier_ids,
+            barrier=_barrier_obj,
+            include_private=priv_with_cap,
         )
         sensory_line = _format_sensory_somatic(
             sensory_http=body_sensory_doc,
@@ -7453,12 +12937,16 @@ def render_lived_companion_context(
             sensory_disk=sensory_disk_doc,
             now_dt=now_dt,
             body_runtime=body_runtime_doc,
+            suppress_indoor_posture=suppress_indoor_posture,
         )
         anchor_line = _format_v02_micro_anchors(
             wardrobe_doc=wardrobe_doc,
             reunion_doc=reunion_doc,
             habits_doc=habits_doc,
             plans_doc=plans_doc,
+            home_craft_doc=v05_home_craft_doc,
+            now_dt=now_dt,
+            incoming_text=clean_incoming,
         )
         v05_season_cue = _format_v05_season_solar_cue(
             now_dt=now_dt,
@@ -7466,6 +12954,25 @@ def render_lived_companion_context(
             town_doc=v05_town_doc,
             clean_incoming=clean_incoming,
         )
+        v05_catalog_heresay = ""
+        if micro_day_root is not None and not _barrier_obj.get("fail_closed"):
+            raw_cat_hs = _format_v05_town_catalog_and_heresay_snippet(
+                micro_day_root,
+                now_iso=now_iso or now_dt.isoformat(),
+            )
+            if raw_cat_hs:
+                existing_rumor_surface = f"{v04_line or ''}\n{v03_enc_line or ''}"
+                filtered_cat_hs: list[str] = []
+                for seg in raw_cat_hs.split("；"):
+                    seg_s = seg.strip()
+                    if not seg_s:
+                        continue
+                    if seg_s.startswith("听") and "说的:" in seg_s and existing_rumor_surface.strip():
+                        claim_core = seg_s.split("说的:", 1)[1].removesuffix("(未核实)").rstrip("…").strip()
+                        if len(claim_core) >= 6 and claim_core in existing_rumor_surface:
+                            continue
+                    filtered_cat_hs.append(seg_s)
+                v05_catalog_heresay = "；".join(filtered_cat_hs)
         v05_town_spark_line = _format_v05_living_town_and_spark(
             v05_town_doc,
             v05_spark_doc,
@@ -7474,19 +12981,94 @@ def render_lived_companion_context(
             season_cue=v05_season_cue,
             now_dt=now_dt,
             skip_desire_texts=spark_skip_desires or None,
+            catalog_heresay_snippet=v05_catalog_heresay,
+            agency_doc=v02_ad_doc,
+            day_root=micro_day_root,
+            now_iso=now_iso or now_dt.isoformat(),
+            blocked_ids=_barrier_ids,
+            barrier=_barrier_obj,
+            livelihood_doc=v05_livelihood_doc,
+            world_director_doc=v05_world_director_doc,
+            desire_mainline_doc=v06_desire_mainline_doc,
         )
-        intimacy_line = _format_adult_intimacy_boundary(safe_intimacy)
+        partner_sendoff_doc: Optional[Mapping[str, Any]] = None
+        if isinstance(v09_daily_living_doc, Mapping) and isinstance(
+            v09_daily_living_doc.get("partner_reality_sendoff"), Mapping
+        ):
+            partner_sendoff_doc = v09_daily_living_doc.get("partner_reality_sendoff")
+        elif micro_day_root is not None and not _barrier_obj.get("fail_closed"):
+            ext_file = micro_day_root / "memory" / "v09_chat_turn_extractor_state.json"
+            try:
+                if (
+                    not micro_day_root.is_symlink()
+                    and not (micro_day_root / "memory").is_symlink()
+                    and not ext_file.is_symlink()
+                    and ext_file.is_file()
+                ):
+                    from components.life.scripts import v09_chat_turn_extractor as _ext_bridge
+                    partner_sendoff_doc = _apply_barrier(
+                        _ext_bridge.read_partner_reality_sendoff_zero_write(
+                            micro_day_root,
+                            now_iso=now_iso or now_dt.isoformat(),
+                        )
+                    )
+            except Exception:
+                partner_sendoff_doc = None
+        reality_sendoff_line = _format_partner_reality_sendoff_line(partner_sendoff_doc)
+        intimacy_line = _format_adult_intimacy_boundary(safe_intimacy, now_dt=now_dt)
+
+        # 36B-7 P19: strictly suppress private body & intimacy lines whenever any NPC/visitor is present
+        if npc_present:
+            v08_body_line = ""
+            intimacy_line = ""
+
+        outline_pearls_line = (
+            ""
+            if workbench_active
+            else _format_outline_pearls_micro(
+                day_root=micro_day_root,
+                v08_matter_space=v08_matter_space,
+                v08_traces_doc=v08_traces_doc,
+                v02_common_ground=_mask_common_ground_for_context(v02_cg_doc, include_private=cg_inc_priv),
+                v03_clock=v03_clock_doc,
+                life_dwell=life_dwell_doc,
+                v04_line=v04_line,
+                include_private=priv_with_cap,
+                now_dt=now_dt,
+                now_iso=now_iso,
+                blocked_ids=_barrier_ids,
+                barrier=_barrier_obj,
+            )
+        )
+
+        # Workbench focus: trim low-priority domestic trivia while preserving safety & firm refusal boundaries
+        if workbench_active:
+            desires_line = ""
+            v05_town_spark_line = ""
+            anchor_line = ""
+            sensory_line = ""
+            v04_project_line = ""
+            outline_pearls_line = ""
 
         core_head: list[str] = []
         if hint_block:
-            core_head.append(_truncate_section(hint_block, 450))
+            core_head.append(_truncate_section(hint_block, 240 if small_model_active else 450))
         core_head.extend([header, identity_line])
         if compact_situation_line:
-            core_head.append(compact_situation_line)
-        core_tail = [intimacy_line]
+            core_head.append(
+                _truncate_section(compact_situation_line, 160)
+                if small_model_active
+                else compact_situation_line
+            )
+        core_tail = [intimacy_line] if intimacy_line else []
 
         raw_middle = [
             ("autonomy_line", autonomy_line),
+            ("channel_boundary_line", channel_boundary_line),
+            ("bedside_line", bedside_line),
+            ("workbench_line", workbench_line),
+            ("new_instance_posture_line", new_instance_posture_line),
+            ("anti_repeat_line", anti_repeat_line),
             ("interactive_line", interactive_line),
             ("epistemic_micro_line", epistemic_micro_line),
             ("desires_line", desires_line),
@@ -7497,17 +13079,21 @@ def render_lived_companion_context(
             ("v02_skill_drift_ecology_line", v02_skill_drift_ecology_line),
             ("v02_world_lineage_line", v02_world_lineage_line),
             ("v05_town_spark_line", v05_town_spark_line),
+            ("reality_sendoff_line", reality_sendoff_line),
             ("v08_traces_line", v08_traces_line),
             ("v08_echoes_line", v08_echoes_line),
             ("v03_enc_line", v03_enc_line),
             ("v08_body_line", v08_body_line),
             ("v09_agency_world_line", v09_agency_world_line),
+            ("v09_daily_living_line", v09_daily_living_line),
             ("desk_line", desk_line),
             ("sensory_line", sensory_line),
             ("anchor_line", anchor_line),
+            ("outline_pearls_line", outline_pearls_line),
         ]
+        pre_cap = 260 if small_model_active else 420
         middle_sections = [
-            (name, _truncate_section(text, 420)) for name, text in raw_middle if text
+            (name, _truncate_section(text, pre_cap)) for name, text in raw_middle if text
         ]
         ranked_middle = _rank_middle_sections_by_situation(
             middle_sections, clean_incoming=clean_incoming
@@ -7518,24 +13104,39 @@ def render_lived_companion_context(
         per_section_chars: dict[str, int] = {}
         reserved_len = sum(len(x) for x in core_head + core_tail) + len(core_head) + len(core_tail) + 2
         total_raw_len = reserved_len + sum(len(line) + 1 for _name, line in ranked_middle)
-        over_budget = total_raw_len > MAX_LIVED_CONTEXT_CHARS
+        over_budget = total_raw_len > effective_budget_cap
         used_len = reserved_len
         skipped_middle: list[tuple[str, str]] = []
         for name, line in ranked_middle:
             sec_boost = _situation_boost(name, line, clean_incoming)
             if over_budget:
-                sec_cap = 320 if sec_boost >= 2 else 220
+                if small_model_active:
+                    sec_cap = (
+                        200
+                        if (sec_boost >= 2 or name in _MEANINGFUL_MIDDLE_SECTIONS)
+                        else 130
+                    )
+                else:
+                    sec_cap = (
+                        320
+                        if (sec_boost >= 2 or name in _MEANINGFUL_MIDDLE_SECTIONS)
+                        else 220
+                    )
                 eff_line = _truncate_section(line, sec_cap)
             else:
                 eff_line = line
-            if used_len + len(eff_line) + 1 <= MAX_LIVED_CONTEXT_CHARS:
+            if used_len + len(eff_line) + 1 <= effective_budget_cap:
                 kept_middle.append(eff_line)
                 kept_middle_names.append(name)
                 per_section_chars[name] = len(eff_line)
                 used_len += len(eff_line) + 1
             else:
-                remaining_chars = MAX_LIVED_CONTEXT_CHARS - used_len - 1
-                if (name == "autonomy_line" or sec_boost >= 2) and remaining_chars >= 28:
+                remaining_chars = effective_budget_cap - used_len - 1
+                if (
+                    name in ("autonomy_line", "bedside_line", "new_instance_posture_line", "anti_repeat_line")
+                    or sec_boost >= 2
+                    or name in _MEANINGFUL_MIDDLE_SECTIONS
+                ) and remaining_chars >= 28:
                     clipped = _truncate_section(eff_line, remaining_chars)
                     kept_middle.append(clipped)
                     kept_middle_names.append(name)
@@ -7546,7 +13147,7 @@ def render_lived_companion_context(
                 continue
 
         if skipped_middle:
-            remaining_chars = MAX_LIVED_CONTEXT_CHARS - used_len - 1
+            remaining_chars = effective_budget_cap - used_len - 1
             if remaining_chars >= 28:
                 s_name, s_line = skipped_middle[0]
                 clipped = _truncate_section(s_line, remaining_chars)
@@ -7556,8 +13157,8 @@ def render_lived_companion_context(
                 used_len += len(clipped) + 1
 
         rendered = "\n".join(core_head + kept_middle + core_tail)
-        if len(rendered) > MAX_LIVED_CONTEXT_CHARS:
-            rendered = _truncate_section(rendered, MAX_LIVED_CONTEXT_CHARS)
+        if len(rendered) > effective_budget_cap:
+            rendered = _truncate_section(rendered, effective_budget_cap)
 
         if _diag is not None:
             core_diag: dict[str, int] = {}
@@ -7567,7 +13168,8 @@ def render_lived_companion_context(
             core_diag["identity_line"] = len(identity_line)
             if compact_situation_line:
                 core_diag["compact_situation_line"] = len(compact_situation_line)
-            core_diag["intimacy_line"] = len(intimacy_line)
+            if intimacy_line:
+                core_diag["intimacy_line"] = len(intimacy_line)
             core_diag.update(per_section_chars)
             _diag["per_section_chars"] = core_diag
             _diag["kept_section_names"] = list(core_diag.keys()) + [
@@ -7577,6 +13179,8 @@ def render_lived_companion_context(
                 name for name, _text in ranked_middle if name not in kept_middle_names
             ]
             _diag["compact_situation_line"] = compact_situation_line
+            _diag["effective_max_chars"] = effective_budget_cap
+            _diag["small_model_carrier"] = small_model_active
         return rendered
     except Exception:
         return ""
@@ -7591,6 +13195,11 @@ def build_lived_turn_context(
     capability: Optional[str] = None,
     ephemeral_hint: str = "",
     now_iso: Optional[str] = None,
+    active_channel: str = "",
+    consulted_archive_refs: Sequence[str] = (),
+    consulted_archive_topics: Sequence[str] = (),
+    archive_source_cn: str = "旧手账",
+    recent_assistant_replies: Sequence[str] = (),
 ) -> str:
     """Pure 100% zero-write turn context builder (never unlinks or modifies any disk file)."""
     root_path = Path(home_or_root)
@@ -7626,7 +13235,15 @@ def build_lived_turn_context(
         incoming_text,
         ephemeral_hint=str(ephemeral_hint or ""),
         now_iso=now_iso,
+        active_channel=active_channel,
+        consulted_archive_refs=consulted_archive_refs,
+        consulted_archive_topics=consulted_archive_topics,
+        archive_source_cn=archive_source_cn,
+        recent_assistant_replies=recent_assistant_replies,
     )
+
+
+build_lived_context = build_lived_turn_context
 
 
 def measure_context_budget_breakdown(
@@ -7638,6 +13255,8 @@ def measure_context_budget_breakdown(
     capability: Optional[str] = None,
     ephemeral_hint: str = "",
     now_iso: Optional[str] = None,
+    active_channel: str = "",
+    recent_assistant_replies: Sequence[str] = (),
 ) -> dict[str, Any]:
     """100% zero-write diagnostic of one lived-context render (Ch.47 §三/§七).
 
@@ -7681,15 +13300,20 @@ def measure_context_budget_breakdown(
         incoming_text,
         ephemeral_hint=str(ephemeral_hint or ""),
         now_iso=now_iso,
+        active_channel=active_channel,
+        recent_assistant_replies=recent_assistant_replies,
         _diag=diag,
     )
     total_chars = len(rendered)
+    eff_max = int(diag.get("effective_max_chars") or MAX_LIVED_CONTEXT_CHARS)
     return {
         "rendered_text": rendered,
         "total_chars": total_chars,
         "estimated_tokens": (total_chars + 2) // 3,
         "max_chars": MAX_LIVED_CONTEXT_CHARS,
-        "within_budget": total_chars <= MAX_LIVED_CONTEXT_CHARS,
+        "effective_max_chars": eff_max,
+        "small_model_carrier": bool(diag.get("small_model_carrier", False)),
+        "within_budget": total_chars <= eff_max,
         "calm_silent": total_chars == 0,
         "kept_section_names": list(diag.get("kept_section_names") or []),
         "evicted_section_names": list(diag.get("evicted_section_names") or []),
@@ -7733,6 +13357,27 @@ def build_cache_friendly_prompt_blocks(
         ("mid_scene_tools", scene_tools_schema),
         ("tail_dynamic_situation", dynamic_three_line_situation),
     ]
+
+
+def assemble_turn_prompt_blocks(
+    *,
+    soul_core: str = "",
+    base_tools_schema: str = "",
+    scene: str = "indoor_desk",
+    scene_tools_schema: str = "",
+    dynamic_three_line_situation: str = "",
+) -> list[tuple[str, str]]:
+    """第 62/63/94 章：结合当前场景可见工具收窄与缓存友好分块拼装本轮提示块。"""
+    tools = visible_tools_for_scene(scene)
+    meta = f"scene={scene}; visible_tools={', '.join(tools)}"
+    clean_scene_schema = str(scene_tools_schema or "").strip()
+    eff_scene_tools = f"[{meta}]\n{clean_scene_schema}" if clean_scene_schema else meta
+    return build_cache_friendly_prompt_blocks(
+        soul_core=str(soul_core or ""),
+        base_tools_schema=str(base_tools_schema or ""),
+        scene_tools_schema=eff_scene_tools,
+        dynamic_three_line_situation=str(dynamic_three_line_situation or ""),
+    )
 
 
 def estimate_monthly_rmb_cost(
@@ -7820,18 +13465,619 @@ class RuntimeSessionBridge:
         return {"allowed": True, "reason": "OK"}
 
 
+_RUNTIME_SESSION_BRIDGE_SCHEMA = "chiyo.runtime_session_bridge.v1"
+_RUNTIME_SESSION_BRIDGE_ACTIONS = frozenset({
+    "enter_workbench",
+    "exit_workbench",
+    "handle_model_timeout",
+    "record_firm_refusal",
+})
+
+
+def _has_symlink_in_chain(root: Path, *rel_parts: str) -> bool:
+    try:
+        if root.is_symlink():
+            return True
+        cur = root
+        for seg in rel_parts:
+            cur = cur / seg
+            if cur.is_symlink():
+                return True
+    except OSError:
+        return True
+    return False
+
+
+def _load_bridge_forget_barrier_readonly(root: Path) -> Mapping[str, Any]:
+    try:
+        from components.life.scripts import v02_representation_lease_forget as _rlf_br
+        loaded = _rlf_br.load_unified_forget_barrier_readonly(root)
+        return loaded if isinstance(loaded, Mapping) else {"fail_closed": True}
+    except Exception:
+        try:
+            import v02_representation_lease_forget as _rlf_br  # type: ignore[no-redef]
+            loaded = _rlf_br.load_unified_forget_barrier_readonly(root)
+            return loaded if isinstance(loaded, Mapping) else {"fail_closed": True}
+        except Exception:
+            return {"fail_closed": False, "blocked_ids": set()}
+
+
+def _extract_active_firm_refusal_topics_zero_write(root: Path) -> set[str]:
+    """Read active REFUSED_FIRM topic locks from phone/autonomy_rhythm.json (fail-open, 0-write)."""
+    topics: set[str] = set()
+    rhythm_doc = _read_json_nonsymlink_rel(root, "phone", "autonomy_rhythm.json")
+    if not isinstance(rhythm_doc, Mapping):
+        return topics
+    lock_lists: list[Any] = [
+        rhythm_doc.get("active_locks"),
+        rhythm_doc.get("refusal_locks"),
+    ]
+    for sub_key in ("refusal_guard", "everyday_refusal"):
+        sub = rhythm_doc.get(sub_key)
+        if isinstance(sub, Mapping):
+            lock_lists.extend([sub.get("active_locks"), sub.get("refusal_locks")])
+    for raw_list in lock_lists:
+        if not isinstance(raw_list, list):
+            continue
+        for row in raw_list:
+            if not isinstance(row, Mapping):
+                continue
+            if str(row.get("stance") or "").strip().upper() != "REFUSED_FIRM":
+                continue
+            if row.get("released") is True:
+                continue
+            st = str(row.get("status") or "ACTIVE").strip().upper()
+            if st in ("RELEASED", "EXPIRED"):
+                continue
+            added = False
+            for tkey in ("topic_key", "topic_id"):
+                val = str(row.get(tkey) or "").strip()
+                if val:
+                    topics.add(val)
+                    added = True
+            if not added:
+                fallback = str(row.get("topic_label") or row.get("lock_id") or "").strip()
+                if fallback:
+                    topics.add(fallback)
+    return topics
+
+
+def read_runtime_session_bridge_zero_write(
+    day_root: Path | str,
+) -> RuntimeSessionBridge:
+    """100% zero-write reader for persistent RuntimeSessionBridge state + active firm refusal locks."""
+    bridge = RuntimeSessionBridge()
+    if not day_root:
+        return bridge
+    root = Path(day_root)
+    if _has_symlink_in_chain(root):
+        return bridge
+
+    # Always merge active firm refusal locks from autonomy_rhythm.json (fail-open, zero-write)
+    try:
+        bridge.refused_firm_topics.update(_extract_active_firm_refusal_topics_zero_write(root))
+    except Exception:
+        pass
+
+    barrier = _load_bridge_forget_barrier_readonly(root)
+    if barrier.get("fail_closed"):
+        return bridge
+
+    doc = _read_json_nonsymlink_rel(root, "life", "runtime_session_bridge.json")
+    if not isinstance(doc, Mapping):
+        return bridge
+
+    bridge.foreground_locked = bool(doc.get("foreground_locked", False))
+    raw_title = doc.get("active_book_title")
+    if isinstance(raw_title, str) and raw_title.strip():
+        bridge.active_book_title = _one_line(raw_title, 80)
+    raw_page = doc.get("active_book_page")
+    if isinstance(raw_page, int) and not isinstance(raw_page, bool) and raw_page >= 1:
+        bridge.active_book_page = raw_page
+    raw_bm = doc.get("parked_bookmark")
+    if (
+        isinstance(raw_bm, (list, tuple))
+        and len(raw_bm) == 2
+        and isinstance(raw_bm[0], str)
+        and raw_bm[0].strip()
+        and isinstance(raw_bm[1], int)
+        and not isinstance(raw_bm[1], bool)
+        and raw_bm[1] >= 1
+    ):
+        bridge.parked_bookmark = (_one_line(raw_bm[0], 80), raw_bm[1])
+    else:
+        bridge.parked_bookmark = None
+    bridge.workbench_mode = bool(doc.get("workbench_mode", False))
+    bridge.deferred_hours_active = bool(doc.get("deferred_hours_active", False))
+    raw_ref = doc.get("refused_firm_topics")
+    if isinstance(raw_ref, list):
+        for item in raw_ref:
+            if isinstance(item, str) and item.strip():
+                bridge.refused_firm_topics.add(item.strip())
+    return bridge
+
+
+def _atomic_write_json_lf(target: Path, payload: Mapping[str, Any]) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    serialized = json.dumps(dict(payload), ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=".rt_bridge_", suffix=".tmp", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(serialized)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, target)
+    except Exception:
+        try:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def mutate_runtime_session_bridge(
+    day_root: Path | str,
+    *,
+    action: str,
+    clean_summary_cn: str = "",
+    book_title: Optional[str] = None,
+    book_page: Optional[int] = None,
+    topic_id: Optional[str] = None,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Atomically mutate & persist ``life/runtime_session_bridge.json`` (Forget Barrier fail-closed)."""
+    act = str(action or "").strip()
+    if act not in _RUNTIME_SESSION_BRIDGE_ACTIONS:
+        raise ValueError(f"UNKNOWN_BRIDGE_ACTION:{act}")
+
+    root = Path(day_root)
+    if _has_symlink_in_chain(root, "life", "runtime_session_bridge.json"):
+        return {
+            "ok": False,
+            "reason_code": "UNSAFE_SYMLINK",
+            "llm_calls": 0,
+        }
+
+    barrier = _load_bridge_forget_barrier_readonly(root)
+    if barrier.get("fail_closed"):
+        return {
+            "ok": False,
+            "reason_code": "FORGET_BARRIER_FAIL_CLOSED",
+            "barrier_fail_closed": True,
+            "llm_calls": 0,
+        }
+
+    existing_raw = _read_json_nonsymlink_rel(root, "life", "runtime_session_bridge.json")
+    prev_rev = int(existing_raw.get("revision") or 0) if isinstance(existing_raw, Mapping) else 0
+    last_exit_summary = (
+        str(existing_raw.get("last_exit_summary_cn") or "")
+        if isinstance(existing_raw, Mapping)
+        else ""
+    )
+    last_timeout = (
+        dict(existing_raw.get("last_timeout"))
+        if isinstance(existing_raw, Mapping) and isinstance(existing_raw.get("last_timeout"), Mapping)
+        else None
+    )
+
+    bridge = read_runtime_session_bridge_zero_write(root)
+    if isinstance(book_title, str) and book_title.strip():
+        bridge.active_book_title = _one_line(book_title, 80)
+    if isinstance(book_page, int) and not isinstance(book_page, bool) and book_page >= 1:
+        bridge.active_book_page = book_page
+
+    eff_now = str(now_iso or "").strip() or datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
+
+    if act == "enter_workbench":
+        action_res = bridge.enter_workbench()
+    elif act == "exit_workbench":
+        # Raises ValueError("SENSITIVE_WORKSPACE_PATH_OR_SECRET_FORBIDDEN") before any write
+        action_res = bridge.exit_workbench(str(clean_summary_cn or ""))
+        last_exit_summary = _one_line(clean_summary_cn, 240)
+    elif act == "handle_model_timeout":
+        action_res = bridge.handle_model_timeout()
+        last_timeout = {**action_res, "at": eff_now}
+    else:  # record_firm_refusal
+        clean_tid = _one_line(topic_id, 120)
+        if not clean_tid:
+            raise ValueError("TOPIC_ID_REQUIRED")
+        bridge.refused_firm_topics.add(clean_tid)
+        action_res = {
+            "topic_id": clean_tid,
+            "refused_firm_topics": sorted(bridge.refused_firm_topics),
+        }
+
+    next_rev = prev_rev + 1
+    doc: dict[str, Any] = {
+        "schema": _RUNTIME_SESSION_BRIDGE_SCHEMA,
+        "revision": next_rev,
+        "updated_at": eff_now,
+        "foreground_locked": bool(bridge.foreground_locked),
+        "active_book_title": bridge.active_book_title,
+        "active_book_page": int(bridge.active_book_page),
+        "parked_bookmark": list(bridge.parked_bookmark) if bridge.parked_bookmark is not None else None,
+        "workbench_mode": bool(bridge.workbench_mode),
+        "deferred_hours_active": bool(bridge.deferred_hours_active),
+        "refused_firm_topics": sorted(bridge.refused_firm_topics),
+        "last_action": act,
+        "last_exit_summary_cn": last_exit_summary,
+        "last_timeout": last_timeout,
+    }
+    target = root / "life" / "runtime_session_bridge.json"
+    _atomic_write_json_lf(target, doc)
+
+    return {
+        "ok": True,
+        "action": act,
+        "result": action_res,
+        "workbench_mode": bool(bridge.workbench_mode),
+        "parked_bookmark": bridge.parked_bookmark,
+        "foreground_locked": bool(bridge.foreground_locked),
+        "refused_firm_topics": sorted(bridge.refused_firm_topics),
+        "revision": next_rev,
+        "path": str(target),
+        "llm_calls": 0,
+    }
+
+
+def _read_unified_copresence_zero_write(
+    day_root: Optional[Path],
+    *,
+    now_iso: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Zero-write bridge to v03_copresence_unifier.read_unified_copresence_readonly."""
+    if day_root is None or _has_symlink_in_chain(day_root):
+        return None
+    try:
+        try:
+            from components.life.scripts import v03_copresence_unifier as _cp_unifier
+        except ImportError:
+            import v03_copresence_unifier as _cp_unifier  # type: ignore[no-redef]
+        res = _cp_unifier.read_unified_copresence_readonly(day_root, now_iso=now_iso)
+        return dict(res) if isinstance(res, Mapping) else None
+    except Exception:
+        return None
+
+
+def _read_companionship_stroll_any_zero_write(
+    day_root: Optional[Path],
+) -> Optional[dict[str, Any]]:
+    """Zero-write lookup of active companionship stroll across direct & managed layouts."""
+    if day_root is None or _has_symlink_in_chain(day_root):
+        return None
+    cand_rels = (
+        ("data", "world", "world_companionship_stroll.json"),
+        ("one-day", "world-home", "data", "world", "world_companionship_stroll.json"),
+        ("world", "world_companionship_stroll.json"),
+    )
+    found_rel: Optional[tuple[str, ...]] = None
+    for rel in cand_rels:
+        if _has_symlink_in_chain(day_root, *rel):
+            return None
+        if day_root.joinpath(*rel).is_file():
+            found_rel = rel
+            break
+    if found_rel is None:
+        return None
+    if found_rel == ("data", "world", "world_companionship_stroll.json"):
+        try:
+            try:
+                from components.world.scripts import world_travel_delivery as _wtd
+            except ImportError:
+                import world_travel_delivery as _wtd  # type: ignore[no-redef]
+            res = _wtd.read_companionship_stroll_zero_write(day_root)
+            if isinstance(res, Mapping):
+                return dict(res)
+        except Exception:
+            pass
+    doc = _read_json_nonsymlink_rel(day_root, *found_rel)
+    if not isinstance(doc, Mapping):
+        return None
+    return {
+        "schema_version": doc.get("schema_version"),
+        "revision": int(doc.get("revision") or 0),
+        "active": doc.get("active"),
+        "history_count": len(doc.get("history") or []) if isinstance(doc.get("history"), list) else 0,
+        "llm_calls": 0,
+    }
+
+
+def _detect_npc_present_readonly(
+    *,
+    unified_copresence: Optional[Mapping[str, Any]] = None,
+    v03_social: Optional[Mapping[str, Any]] = None,
+    safe_intimacy: Optional[Mapping[str, Any]] = None,
+    v05_town: Optional[Mapping[str, Any]] = None,
+    v03_enc: Optional[Mapping[str, Any]] = None,
+    day_root: Optional[Path] = None,
+) -> tuple[bool, str]:
+    """36B-7 P19 zero-write detector: True whenever an NPC/visitor/shopkeeper/third party is present."""
+
+    def _active_list_label(raw_list: Any) -> str:
+        if not isinstance(raw_list, list):
+            return ""
+        for item in raw_list:
+            if isinstance(item, str) and item.strip():
+                return _one_line(item, 20)
+            if isinstance(item, Mapping):
+                st = str(item.get("status") or item.get("state") or "").strip().lower()
+                if (
+                    item.get("present") is True
+                    or item.get("npc_present") is True
+                    or item.get("in_room") is True
+                    or item.get("active") is True
+                    or item.get("active_now") is True
+                    or item.get("in_progress") is True
+                    or st in ("active", "present", "ongoing", "talking", "visiting", "in_room")
+                ):
+                    return _one_line(
+                        item.get("npc_name")
+                        or item.get("name_cn")
+                        or item.get("neighbor")
+                        or item.get("npc_id")
+                        or item.get("role")
+                        or "访客",
+                        20,
+                    )
+        return ""
+
+    if isinstance(unified_copresence, Mapping):
+        if (
+            unified_copresence.get("npc_present") is True
+            or unified_copresence.get("third_party_present") is True
+            or unified_copresence.get("visitor_present") is True
+        ):
+            lbl = _one_line(
+                unified_copresence.get("npc_name")
+                or unified_copresence.get("npc_label")
+                or unified_copresence.get("visitor_name")
+                or "旁人",
+                20,
+            )
+            return True, lbl
+        for lk in ("present_npcs", "active_npcs", "npcs_present"):
+            found = _active_list_label(unified_copresence.get(lk))
+            if found:
+                return True, found
+
+    social_docs: list[Mapping[str, Any]] = []
+    if isinstance(v03_social, Mapping):
+        social_docs.append(v03_social)
+    elif day_root is not None:
+        for fn in ("v03_embodied_social.json", "v03_embodied_social_state.json"):
+            raw_soc = _read_json_nonsymlink_rel(day_root, "phone", fn)
+            if isinstance(raw_soc, Mapping):
+                social_docs.append(raw_soc)
+                break
+
+    for sdoc in social_docs:
+        if (
+            sdoc.get("npc_present") is True
+            or sdoc.get("third_party_present") is True
+            or sdoc.get("visitor_present") is True
+        ):
+            return True, _one_line(sdoc.get("npc_name") or sdoc.get("visitor_name") or "旁人", 20)
+        for sub_k in ("embodied_contact", "room_presence", "npc_ecology"):
+            sub = sdoc.get(sub_k)
+            if not isinstance(sub, Mapping):
+                continue
+            if (
+                sub.get("npc_present") is True
+                or sub.get("third_party_present") is True
+                or sub.get("visitor_present") is True
+                or sub.get("visitor_in_room") is True
+            ):
+                return True, _one_line(sub.get("npc_name") or sub.get("visitor_name") or "旁人", 20)
+            for lk in ("present_npcs", "active_npcs", "active_encounters"):
+                found = _active_list_label(sub.get(lk))
+                if found:
+                    return True, found
+            av = sub.get("active_visitor")
+            if isinstance(av, Mapping) and av.get("present") is not False and av.get("active") is not False:
+                return True, _one_line(av.get("name") or av.get("npc_id") or "访客", 20)
+
+    if isinstance(safe_intimacy, Mapping):
+        if safe_intimacy.get("third_party_present") is True or safe_intimacy.get("npc_present") is True:
+            return True, "第三人"
+        for sp_k in ("private_space", "space"):
+            sp = safe_intimacy.get(sp_k)
+            if isinstance(sp, Mapping) and (sp.get("third_party_present") is True or sp.get("npc_present") is True):
+                return True, "第三人"
+
+    if isinstance(v05_town, Mapping):
+        if (
+            v05_town.get("npc_present") is True
+            or v05_town.get("shopkeeper_present") is True
+            or v05_town.get("visitor_present") is True
+        ):
+            return True, _one_line(v05_town.get("npc_name") or "街坊", 20)
+        ane = v05_town.get("active_npc_encounter")
+        if isinstance(ane, Mapping):
+            st = str(ane.get("status") or ane.get("state") or "").strip().lower()
+            if ane.get("active") is not False and st not in ("ended", "closed", "gone", "none", "finished"):
+                return True, _one_line(ane.get("npc_name") or ane.get("name_cn") or ane.get("npc_id") or "街坊", 20)
+        for lk in ("npc_encounters", "active_encounters"):
+            found = _active_list_label(v05_town.get(lk))
+            if found:
+                return True, found
+        vis = v05_town.get("visitor")
+        if isinstance(vis, Mapping) and (vis.get("present") is True or vis.get("active") is True):
+            return True, _one_line(vis.get("name") or vis.get("npc_id") or "访客", 20)
+
+    if isinstance(v03_enc, Mapping):
+        if v03_enc.get("npc_present") is True:
+            return True, "街坊"
+        found = _active_list_label(v03_enc.get("encounters"))
+        if found:
+            return True, found
+
+    return False, ""
+
+
+def _is_adult_intimacy_active_readonly(
+    intimacy_doc: Optional[Mapping[str, Any]],
+    *,
+    now_dt: Optional[datetime] = None,
+) -> bool:
+    """True only when adult gate is open AND scene permit is ACTIVE (never reads solo keys)."""
+    if not isinstance(intimacy_doc, Mapping):
+        return False
+    if "adult_gate" in intimacy_doc or "scene_permit" in intimacy_doc:
+        ag = intimacy_doc.get("adult_gate") if isinstance(intimacy_doc.get("adult_gate"), Mapping) else {}
+        sp = intimacy_doc.get("scene_permit") if isinstance(intimacy_doc.get("scene_permit"), Mapping) else {}
+        ap = sp.get("active_permit") if isinstance(sp.get("active_permit"), Mapping) else {}
+        return (
+            ag.get("gate_open") is True
+            and _resolve_effective_permit_state_readonly(ap, now_dt=now_dt) == "ACTIVE"
+        )
+    gate_cfg = intimacy_doc.get("gate") if isinstance(intimacy_doc.get("gate"), Mapping) else {}
+    gate_open = bool(
+        gate_cfg.get("adult_confirmed") is True
+        and (gate_cfg.get("feature_enabled") is True or gate_cfg.get("deploy_enabled") is True)
+        and not gate_cfg.get("user_scope_closed")
+    )
+    if not gate_open:
+        return False
+    direct_p = intimacy_doc.get("permit") if isinstance(intimacy_doc.get("permit"), Mapping) else None
+    if direct_p is not None:
+        return _resolve_effective_permit_state_readonly(direct_p, now_dt=now_dt) == "ACTIVE"
+    permits = intimacy_doc.get("permits") if isinstance(intimacy_doc.get("permits"), Mapping) else {}
+    active_id = str(permits.get("active_permit_id") or "").strip()
+    records = permits.get("records") if isinstance(permits.get("records"), Mapping) else {}
+    rec = records.get(active_id) if active_id and isinstance(records.get(active_id), Mapping) else {}
+    return _resolve_effective_permit_state_readonly(rec, now_dt=now_dt) == "ACTIVE"
+
+
+def infer_active_scene_zero_write(
+    day_root: Path | str,
+    *,
+    active_channel: Optional[str] = None,
+    now_iso: Optional[str] = None,
+) -> str:
+    """Strictly zero-write scene classifier returning one of the 5 ``SCENE_EXTRA_TOOLS`` keys."""
+    if not day_root:
+        return "indoor_desk"
+    root = Path(day_root)
+    if _has_symlink_in_chain(root) or not root.exists():
+        return "indoor_desk"
+
+    channel_mode = classify_channel_mode(active_channel)
+    bridge = read_runtime_session_bridge_zero_write(root)
+    unified_cp = _read_unified_copresence_zero_write(root, now_iso=now_iso)
+
+    raw_intimacy = _read_json_nonsymlink_rel(root, "phone", "adult_intimacy.json")
+    safe_intimacy: Optional[dict[str, Any]] = None
+    if isinstance(raw_intimacy, Mapping):
+        safe_intimacy = {
+            k: v
+            for k, v in raw_intimacy.items()
+            if k not in ("solo", "solo_and_memory", "solo_slot", "solo_ledger")
+        }
+
+    v03_social = (
+        _read_json_nonsymlink_rel(root, "phone", "v03_embodied_social.json")
+        or _read_json_nonsymlink_rel(root, "phone", "v03_embodied_social_state.json")
+    )
+    v05_town = _read_json_nonsymlink_rel(root, "world", "v05_living_town.json")
+    v03_enc = _read_json_nonsymlink_rel(root, "phone", "v03_encounters.json")
+
+    npc_present, _ = _detect_npc_present_readonly(
+        unified_copresence=unified_cp,
+        v03_social=v03_social,
+        safe_intimacy=safe_intimacy,
+        v05_town=v05_town,
+        v03_enc=v03_enc,
+        day_root=root,
+    )
+
+    if bridge.workbench_mode:
+        return "workbench_collab"
+
+    if (
+        channel_mode != "REMOTE_PHONE_MESSAGE"
+        and not npc_present
+        and _is_adult_intimacy_active_readonly(
+            safe_intimacy,
+            now_dt=_parse_iso(now_iso) if now_iso else None,
+        )
+    ):
+        return "private_intimate"
+
+    # Check outdoor stroll / outing / living-town outdoor / daily-living away
+    stroll = _read_companionship_stroll_any_zero_write(root)
+    if isinstance(stroll, Mapping) and isinstance(stroll.get("active"), Mapping):
+        st_mode = str(stroll["active"].get("mode") or "").strip().upper()
+        if st_mode in ("WALKING_TOGETHER", "WAITING_OUTSIDE", "WAITING_UNDER_EAVES", "LOOP_STROLL"):
+            return "outdoor_street"
+
+    v04_nb = (
+        _read_json_nonsymlink_rel(root, "world", "v04_neighborhood_state.json")
+        or _read_json_nonsymlink_rel(root, "phone", "v04_neighborhood_state.json")
+    )
+    if isinstance(v04_nb, Mapping):
+        oc = v04_nb.get("outing_continuity") if isinstance(v04_nb.get("outing_continuity"), Mapping) else {}
+        jny = v04_nb.get("journey") if isinstance(v04_nb.get("journey"), Mapping) else {}
+        j_st = str(oc.get("state") or oc.get("status") or jny.get("status") or jny.get("state") or "").strip().lower()
+        if (
+            j_st in ("in_transit", "active", "walking", "en_route", "moving", "paused_at_node")
+            or bool(oc.get("is_turning_back") or jny.get("is_turning_back"))
+            or bool(oc.get("paused_at_node") or jny.get("paused_at_node"))
+        ):
+            return "outdoor_street"
+
+    if isinstance(v05_town, Mapping):
+        tp = v05_town.get("ta_presence") if isinstance(v05_town.get("ta_presence"), Mapping) else {}
+        ta_loc = str(tp.get("location_id") or "").strip().lower()
+        raw_cw = v05_town.get("co_walking")
+        if (
+            (ta_loc and ta_loc not in ("home", "study_room", "bedroom", "indoor", "room"))
+            or (isinstance(raw_cw, Mapping) and bool(raw_cw.get("active")))
+            or raw_cw is True
+        ):
+            return "outdoor_street"
+
+    v09_dl = _read_v09_daily_living_zero_write(root, now_iso=now_iso)
+    if isinstance(v09_dl, Mapping) and v09_dl.get("state_exists"):
+        cur_act = v09_dl.get("current_activity") if isinstance(v09_dl.get("current_activity"), Mapping) else {}
+        if cur_act.get("away_from_home") or str(cur_act.get("primitive") or "") in ("engaged_away", "casual_away"):
+            return "outdoor_street"
+
+    if channel_mode != "REMOTE_PHONE_MESSAGE":
+        if isinstance(unified_cp, Mapping) and (
+            unified_cp.get("active") is True or unified_cp.get("in_room_with_partner") is True
+        ):
+            return "in_room_copresence"
+        if isinstance(v03_social, Mapping):
+            emb = v03_social.get("embodied_contact") if isinstance(v03_social.get("embodied_contact"), Mapping) else {}
+            pres = str(emb.get("partner_presence") or "").strip().lower()
+            if pres not in ("", "absent", "none") or emb.get("in_room") is True or v03_social.get("in_room_with_partner") is True:
+                return "in_room_copresence"
+
+    return "indoor_desk"
+
+
 __all__ = [
     "BASE_TOOLS",
     "MAX_LIVED_CONTEXT_CHARS",
     "RuntimeSessionBridge",
     "SCENE_EXTRA_TOOLS",
+    "SMALL_MODEL_CONTEXT_CHARS",
     "TOTAL_TIMEOUT_BUDGET_S",
+    "assemble_turn_prompt_blocks",
     "build_cache_friendly_prompt_blocks",
+    "build_lived_context",
     "build_lived_turn_context",
     "classify_channel_mode",
     "consume_ephemeral_turn_hint",
+    "detect_five_gram_tail_loop",
+    "detect_small_model_carrier",
     "estimate_monthly_rmb_cost",
+    "infer_active_scene_zero_write",
     "measure_context_budget_breakdown",
+    "mutate_runtime_session_bridge",
+    "project_desire_mainline_context_zero_write",
+    "read_runtime_session_bridge_zero_write",
     "render_lived_companion_context",
     "strip_injected_turn_envelope",
     "visible_tools_for_scene",

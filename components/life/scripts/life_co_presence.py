@@ -1651,6 +1651,85 @@ def operator_action(root: Path | str, *, raw: Optional[str] = None) -> dict[str,
     return out
 
 
+def _load_copresence_unifier() -> Optional[Any]:
+    """Lazy import of the unified co-presence bridge (no import cycle at module load)."""
+
+    try:
+        from components.life.scripts import v03_copresence_unifier as unifier
+        return unifier
+    except ImportError:
+        life_scripts = Path(__file__).resolve().parent
+        if str(life_scripts) not in sys.path:
+            sys.path.insert(0, str(life_scripts))
+        try:
+            import v03_copresence_unifier as unifier  # type: ignore[no-redef]
+            return unifier
+        except Exception:
+            return None
+
+
+def canonical_copresence_id(raw_id: Any) -> Optional[str]:
+    """ERR-03 thin read-only helper: legacy ``cpa_`` / ``cp_`` -> canonical ``cps_``.
+
+    Kept here as well as in the unifier so callers that already hold a Life state root
+    can normalise a session ID without importing the phone layer.
+    """
+
+    unifier = _load_copresence_unifier()
+    if unifier is not None:
+        return unifier.canonical_copresence_id(raw_id)
+    if raw_id is None:
+        return None
+    text = str(raw_id).strip()
+    if not text:
+        return None
+    for legacy in ("cpa_", "cp_"):
+        if text.startswith(legacy):
+            return "cps_" + text[len(legacy):]
+    return text
+
+
+def read_attached_copresence_projection_readonly(
+    state_root: Path | str,
+) -> dict[str, Any]:
+    """Read-only projection of this owner's single co-presence slot.  Zero disk writes.
+
+    It reads ``<state_root>/co_presence.json`` and never creates a directory, a lock
+    file or a temporary file, so it is safe on an empty instance.
+    """
+
+    session = _read_session_slot(state_root)
+    state = str(session.get("state") or "NONE")
+    active = state == "OPEN"
+    raw_session = session.get("session_id") or session.get("invitation_id")
+    canonical = canonical_copresence_id(raw_session)
+    aliases: list[str] = []
+    unifier = _load_copresence_unifier()
+    if unifier is not None:
+        aliases = unifier.copresence_id_aliases(raw_session)
+    elif raw_session:
+        aliases = [canonical] if canonical else []
+    return {
+        "schema": "life.v03.co_presence.attached_projection.v1",
+        "read_only": True,
+        "zero_write": True,
+        "active": active,
+        "session_state": state,
+        "mode": str(session.get("mode") or CO_PRESENCE_MODE_FINITE_CO_PRESENCE),
+        "session_id": canonical if active else None,
+        "session_id_aliases": aliases,
+        "invitation_id": session.get("invitation_id"),
+        "source_ref": session.get("source_ref"),
+        "scope": session.get("scope"),
+        "opened_at": session.get("opened_at"),
+        "expires_at": session.get("expires_at"),
+        "closed_at": session.get("closed_at"),
+        "joint_activity_ref": session.get("joint_activity_ref"),
+        "single_foreground": True,
+        "true_concurrency": "DEFERRED_BEYOND_CURRENT_CONTRACT",
+    }
+
+
 __all__ = [
     "CoPresenceError",
     "INTERRUPT_NOW",
@@ -1664,8 +1743,10 @@ __all__ = [
     "KIND_END",
     "KIND_INVITATION",
     "SESSION_FILENAME",
+    "canonical_copresence_id",
     "classify",
     "operator_action",
     "parse_end",
     "parse_invitation",
+    "read_attached_copresence_projection_readonly",
 ]

@@ -27,6 +27,19 @@ _MANAGED_MARKER_NAMES: tuple[str, ...] = (
     "nyairo-day-managed.json",
 )
 _MAX_UPWARD_PARENTS = 5
+_CANONICAL_INSTANCE_SUBDIRS: frozenset[str] = frozenset({
+    "one-day",
+    "world-home",
+    "world",
+    "life",
+    "body",
+    "memory",
+    "state",
+    "phone",
+    "run",
+    "chiyo",
+    "data",
+})
 
 
 @dataclass(frozen=True)
@@ -106,6 +119,41 @@ CANONICAL_LOCATION_BRIDGE: dict[str, dict[str, Any]] = {
         "v08_spot_id": "entryway",
         "is_outdoor": False,
         "kind": "home",
+    },
+    "home/kitchenette": {
+        "v04_place_id": "home",
+        "v05_spot_id": "home",
+        "v08_spot_id": "desk_inner",
+        "is_outdoor": False,
+        "kind": "home",
+    },
+    "home/study_nook": {
+        "v04_place_id": "home",
+        "v05_spot_id": "home",
+        "v08_spot_id": "desk_inner",
+        "is_outdoor": False,
+        "kind": "home",
+    },
+    "home/veranda": {
+        "v04_place_id": "porch",
+        "v05_spot_id": "home",
+        "v08_spot_id": "porch_eaves",
+        "is_outdoor": False,
+        "kind": "porch",
+    },
+    "home/balcony": {
+        "v04_place_id": "porch",
+        "v05_spot_id": "home",
+        "v08_spot_id": "porch_eaves",
+        "is_outdoor": False,
+        "kind": "porch",
+    },
+    "veranda": {
+        "v04_place_id": "porch",
+        "v05_spot_id": "home",
+        "v08_spot_id": "porch_eaves",
+        "is_outdoor": False,
+        "kind": "porch",
     },
     "porch": {
         "v04_place_id": "porch",
@@ -317,6 +365,286 @@ CANONICAL_LOCATION_BRIDGE: dict[str, dict[str, Any]] = {
         "is_outdoor": True,
         "kind": "street",
     },
+    "street_4": {
+        "v04_place_id": "street_corner",
+        "v05_spot_id": "bakery_corner",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "street",
+    },
+    "street_5": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "hillside_overlook",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "street",
+    },
+    "main_street": {
+        "v04_place_id": "street_corner",
+        "v05_spot_id": "bakery_corner",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "street",
+    },
+    "street_front": {
+        "v04_place_id": "street_corner",
+        "v05_spot_id": "bakery_corner",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "street",
+    },
+    "flower_shop": {
+        "v04_place_id": "street_corner",
+        "v05_spot_id": "bakery_corner",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": False,
+        "kind": "store",
+    },
+    "general_store": {
+        "v04_place_id": "street_corner",
+        "v05_spot_id": "bakery_corner",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": False,
+        "kind": "store",
+    },
+    "barn_store": {
+        "v04_place_id": "street_corner",
+        "v05_spot_id": "bakery_corner",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": False,
+        "kind": "store",
+    },
+    "farmers_market": {
+        "v04_place_id": "street_corner",
+        "v05_spot_id": "bakery_corner",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "market",
+    },
+    "market": {
+        "v04_place_id": "street_corner",
+        "v05_spot_id": "bakery_corner",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "market",
+    },
+    "coffee_stand": {
+        "v04_place_id": "street_corner",
+        "v05_spot_id": "bakery_corner",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "store",
+    },
+    "arcade_plaza": {
+        "v04_place_id": "street_corner",
+        "v05_spot_id": "bakery_corner",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "plaza",
+    },
+    "craft_shop": {
+        "v04_place_id": "bookstore",
+        "v05_spot_id": "old_bookshop",
+        "v08_spot_id": "desk_inner",
+        "is_outdoor": False,
+        "kind": "store",
+    },
+    "library": {
+        "v04_place_id": "bookstore",
+        "v05_spot_id": "old_bookshop",
+        "v08_spot_id": "desk_inner",
+        "is_outdoor": False,
+        "kind": "library",
+    },
+    "reading_point": {
+        "v04_place_id": "bookstore",
+        "v05_spot_id": "old_bookshop",
+        "v08_spot_id": "desk_inner",
+        "is_outdoor": False,
+        "kind": "library",
+    },
+    "community_center": {
+        "v04_place_id": "street_corner",
+        "v05_spot_id": "coin_laundromat",
+        "v08_spot_id": "entryway",
+        "is_outdoor": False,
+        "kind": "public",
+    },
+    "inn": {
+        "v04_place_id": "street_corner",
+        "v05_spot_id": "coin_laundromat",
+        "v08_spot_id": "entryway",
+        "is_outdoor": False,
+        "kind": "store",
+    },
+    "viewpoint": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "hillside_overlook",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "overlook",
+    },
+    "observatory": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "hillside_overlook",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "overlook",
+    },
+    "lighthouse": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "hillside_overlook",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "overlook",
+    },
+    "cape_lighthouse": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "hillside_overlook",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "overlook",
+    },
+    "hiking_trail": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "hillside_overlook",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "park",
+    },
+    "cedar_trail": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "hillside_overlook",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "park",
+    },
+    "terrace_meadow": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "hillside_overlook",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "park",
+    },
+    "crossing_terrace": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "hillside_overlook",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "overlook",
+    },
+    "playground": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "hillside_overlook",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "park",
+    },
+    "balcony": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "hillside_overlook",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "overlook",
+    },
+    "beach": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "river_pier",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "waterfront",
+    },
+    "boat_landing": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "river_pier",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "waterfront",
+    },
+    "lakeside_pier": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "river_pier",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "waterfront",
+    },
+    "arched_bridge_garden": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "river_pier",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "waterfront",
+    },
+    "canal_walk": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "river_pier",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "waterfront",
+    },
+    "reed_boardwalk": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "river_pier",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "waterfront",
+    },
+    "hot_spring": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "river_pier",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "public",
+    },
+    "onsen": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "river_pier",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "public",
+    },
+    "spring_pavilion": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "river_pier",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "public",
+    },
+    "station": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "river_pier",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": False,
+        "kind": "station",
+    },
+    "\u0066\u0069\u0073\u0068_market": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "river_pier",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "market",
+    },
+    "shrine": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "blank_grove",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "shrine",
+    },
+    "farm": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "blank_grove",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "grove",
+    },
+    "harvest_shed": {
+        "v04_place_id": "riverside",
+        "v05_spot_id": "blank_grove",
+        "v08_spot_id": "open_yard",
+        "is_outdoor": True,
+        "kind": "public",
+    },
     "blank_grove": {
         "v04_place_id": "riverside",
         "v05_spot_id": "blank_grove",
@@ -414,28 +742,67 @@ def _first_env_value(
     return None
 
 
+def _is_empty_existing_dir(directory: Path) -> bool:
+    try:
+        if directory.is_symlink() or not directory.is_dir():
+            return False
+        return not any(directory.iterdir())
+    except OSError:
+        return False
+
+
+def _can_walk_upward_to_ancestor(ancestor: Path, leaf: Path, *, leaf_is_empty: bool) -> bool:
+    try:
+        rel_parts = leaf.relative_to(ancestor).parts
+    except ValueError:
+        return False
+    if not rel_parts:
+        return True
+    if any(seg not in _CANONICAL_INSTANCE_SUBDIRS for seg in rel_parts):
+        return False
+    if leaf_is_empty:
+        # An existing completely empty directory is treated as an isolated unbootstrapped
+        # root unless it is a nested component directory inside an explicit ``one-day`` tree
+        # (e.g. ``<root>/one-day/world-home`` or ``<root>/one-day/life/state``).
+        if ancestor.name == "one-day":
+            return True
+        if len(rel_parts) >= 2 and rel_parts[0] == "one-day":
+            return True
+        return False
+    return True
+
+
 def _normalize_day_root(base_p: Path) -> tuple[Path, Optional[Path], bool]:
     """Resolve enclosing day_root without ever escaping isolated tmp_path roots."""
-    ancestors: list[Path] = [base_p]
-    cur = base_p
-    for _ in range(_MAX_UPWARD_PARENTS):
-        parent = cur.parent
-        if parent == cur:
-            break
-        ancestors.append(parent)
-        cur = parent
+    if _has_instance_or_managed_marker(base_p):
+        chosen = base_p
+    else:
+        leaf_is_empty = _is_empty_existing_dir(base_p)
+        if leaf_is_empty and base_p.name not in _CANONICAL_INSTANCE_SUBDIRS:
+            return base_p, None, False
 
-    # Find the nearest ancestor with an instance.json or managed marker.
-    matched_idx: Optional[int] = None
-    for idx, cand in enumerate(ancestors):
-        if _has_instance_or_managed_marker(cand):
-            matched_idx = idx
-            break
+        ancestors: list[Path] = []
+        cur = base_p
+        for _ in range(_MAX_UPWARD_PARENTS):
+            parent = cur.parent
+            if parent == cur:
+                break
+            if cur.name not in _CANONICAL_INSTANCE_SUBDIRS:
+                break
+            ancestors.append(parent)
+            cur = parent
 
-    if matched_idx is None:
-        return base_p, None, False
+        matched_cand: Optional[Path] = None
+        for cand in ancestors:
+            if not _can_walk_upward_to_ancestor(cand, base_p, leaf_is_empty=leaf_is_empty):
+                continue
+            if _has_instance_or_managed_marker(cand):
+                matched_cand = cand
+                break
 
-    chosen = ancestors[matched_idx]
+        if matched_cand is None:
+            return base_p, None, False
+        chosen = matched_cand
 
     # Iteratively promote nested component roots (e.g. ``one-day/world-home`` ->
     # ``one-day`` -> outer ``<day_root>``) whenever an enclosing parent (or
@@ -744,11 +1111,272 @@ def resolve_instance_paths(
     )
 
 
+# ---------------------------------------------------------------------------
+# Ch.69 Multi-world & procedural theme / place bridge (zero-write, zero-LLM)
+# ---------------------------------------------------------------------------
+
+PROCEDURAL_THEME_ALIASES: tuple[str, ...] = ("procedural", "freeform", "auto")
+
+#: Procedural ``biome_mix[0]`` -> effective town theme (long form).
+BIOME_TO_EFFECTIVE_THEME: dict[str, str] = {
+    "harbor_coast": "coastal_town",
+    "headland_slope": "coastal_town",
+    "foothill_valley": "mountain_town",
+    "woodland_lakeside": "mountain_town",
+    "orchard_terrace": "rural_farming",
+    "canal_town": "residential_town",
+    "canal_waterway": "residential_town",
+    "rail_junction": "residential_town",
+    "highrise_ward": "urban_apartment",
+}
+DEFAULT_PROCEDURAL_EFFECTIVE_THEME = "residential_town"
+
+#: Short theme forms accepted everywhere -> canonical long form.
+SHORT_THEME_TO_LONG: dict[str, str] = {
+    "coastal": "coastal_town",
+    "mountain": "mountain_town",
+    "rural": "rural_farming",
+    "urban": "urban_apartment",
+    "residential": "residential_town",
+}
+
+_WORLD_PACKAGE_DIRNAMES: tuple[str, ...] = ("world-package", "world_package")
+
+
+def _is_safe_dir(path: Path) -> bool:
+    try:
+        return path.is_dir() and not path.is_symlink()
+    except OSError:
+        return False
+
+
+def _locate_world_package_dir(root: Path | str) -> Optional[Path]:
+    """Locate the active world package directory for ``root`` with zero writes.
+
+    ``root`` may be a day root, a nested sub-path, or the package directory itself.
+    Symlinked package directories are ignored (fail-closed).
+    """
+    try:
+        base = Path(str(root)).expanduser()
+    except (TypeError, ValueError):
+        return None
+    try:
+        if base.is_symlink():
+            return None
+    except OSError:
+        return None
+    if _is_safe_dir(base):
+        has_world = _is_regular_file(base / "world.json")
+        has_topo = _is_regular_file(base / "topology.json")
+        if (base.name in _WORLD_PACKAGE_DIRNAMES and (has_world or has_topo)) or (has_world and has_topo):
+            return base
+    candidates: list[Path] = []
+    try:
+        paths = resolve_instance_paths(base)
+        if paths.world_package_dir is not None:
+            candidates.append(paths.world_package_dir)
+        day_root = paths.day_root
+    except Exception:
+        day_root = base
+    for anchor in (base, day_root):
+        for name in _WORLD_PACKAGE_DIRNAMES:
+            candidates.append(anchor / name)
+            candidates.append(anchor / "one-day" / name)
+    seen: set[str] = set()
+    for cand in candidates:
+        key = str(cand)
+        if key in seen:
+            continue
+        seen.add(key)
+        if _is_safe_dir(cand):
+            return cand
+    return None
+
+
+def effective_theme_from_world_doc(doc: Optional[Mapping[str, Any]]) -> str:
+    """Resolve the effective (long-form) theme from a parsed ``world.json`` mapping.
+
+    ``theme == "procedural"`` maps ``biome_mix[0]`` through
+    :data:`BIOME_TO_EFFECTIVE_THEME` (fallback ``residential_town``); short forms
+    (``coastal`` / ``mountain`` / ``rural`` / ``urban`` / ``residential``) expand to
+    their canonical long forms.  Returns ``""`` when no theme is declared.
+    """
+    if not isinstance(doc, Mapping):
+        return ""
+    raw_theme: Any = None
+    for key in ("theme", "theme_id", "world_theme"):
+        cand = doc.get(key)
+        if isinstance(cand, str) and cand.strip():
+            raw_theme = cand
+            break
+    biome_mix = doc.get("biome_mix")
+    has_biomes = isinstance(biome_mix, (list, tuple)) and bool(biome_mix)
+    if raw_theme is None and not has_biomes:
+        return ""
+    theme = str(raw_theme or "procedural").strip().lower()
+    if theme in PROCEDURAL_THEME_ALIASES:
+        if has_biomes:
+            first = str(biome_mix[0] or "").strip().lower()
+            return BIOME_TO_EFFECTIVE_THEME.get(first, DEFAULT_PROCEDURAL_EFFECTIVE_THEME)
+        return DEFAULT_PROCEDURAL_EFFECTIVE_THEME
+    return SHORT_THEME_TO_LONG.get(theme, theme)
+
+
+def resolve_effective_world_theme(root: Path | str) -> str:
+    """Read ``world-package/world.json`` zero-write and return the effective theme.
+
+    Procedural worlds resolve via ``biome_mix[0]``; returns ``""`` when no world
+    package / ``world.json`` is bound to ``root``.
+    """
+    pkg_dir = _locate_world_package_dir(root)
+    if pkg_dir is None:
+        return ""
+    world_file = pkg_dir / "world.json"
+    try:
+        if world_file.is_symlink():
+            return ""
+    except OSError:
+        return ""
+    return effective_theme_from_world_doc(_read_json_mapping(world_file))
+
+
+def read_topology_kind_zero_write(root: Path | str, place_id: str) -> Optional[str]:
+    """Return the ``kind`` of ``place_id`` declared in the active ``topology.json``."""
+    pid = str(place_id or "").strip().lower()
+    if not pid:
+        return None
+    pkg_dir = _locate_world_package_dir(root)
+    if pkg_dir is None:
+        return None
+    topo_file = pkg_dir / "topology.json"
+    try:
+        if topo_file.is_symlink():
+            return None
+    except OSError:
+        return None
+    doc = _read_json_mapping(topo_file)
+    if doc is None:
+        return None
+    rows = doc.get("locations")
+    if not isinstance(rows, list):
+        rows = doc.get("places")
+    if not isinstance(rows, list):
+        return None
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        rid = str(row.get("location_id") or row.get("id") or "").strip().lower()
+        if rid == pid:
+            kind = str(row.get("kind") or "").strip().lower()
+            return kind[:24] or None
+    return None
+
+
+#: Custom / procedural venue ids -> (v04, v05, v08, is_outdoor).  Outdoor and shop
+#: venues never collapse to ``home``.
+CUSTOM_VENUE_SLICES: dict[str, tuple[str, str, str, bool]] = {
+    "tea_house": ("street_corner", "bakery_corner", "open_yard", False),
+    "teahouse": ("street_corner", "bakery_corner", "open_yard", False),
+    "roastery": ("street_corner", "bakery_corner", "open_yard", False),
+    "apothecary": ("street_corner", "bakery_corner", "open_yard", False),
+    "flower_shop": ("street_corner", "bakery_corner", "open_yard", False),
+    "barn_store": ("street_corner", "bakery_corner", "open_yard", False),
+    "farmers_market": ("street_corner", "bakery_corner", "open_yard", True),
+    "atelier": ("bookstore", "old_bookshop", "desk_inner", False),
+    "craft_shop": ("bookstore", "old_bookshop", "desk_inner", False),
+    "home_goods_store": ("bookstore", "old_bookshop", "desk_inner", False),
+    "library": ("bookstore", "old_bookshop", "desk_inner", False),
+    "bathhouse": ("street_corner", "coin_laundromat", "entryway", False),
+    "shrine": ("riverside", "blank_grove", "open_yard", True),
+    "lakeside_pier": ("riverside", "river_pier", "open_yard", True),
+    "spring_pavilion": ("riverside", "river_pier", "open_yard", True),
+}
+
+_KIND_READING_TOKENS: tuple[str, ...] = (
+    "book", "library", "craft", "atelier", "stationery", "home_goods", "reading", "studio",
+)
+_KIND_WATER_TOKENS: tuple[str, ...] = (
+    "pier", "lake", "river", "spring", "onsen", "landing", "canal", "sea", "beach", "harbor", "bridge",
+)
+_KIND_HIGH_TOKENS: tuple[str, ...] = (
+    "lighthouse", "overlook", "viewpoint", "observatory", "hill", "ridge", "trail", "terrace",
+)
+
+
+def _slices_for_topology_kind(place_part: str, kind: str) -> Optional[tuple[str, str, str, bool]]:
+    """Kind-aware mapping for custom venues (``None`` when the kind is unknown/home)."""
+    k = str(kind or "").strip().lower()
+    if not k or k in ("home", "residence", "house", "bed", "room"):
+        return None
+    if "laund" in place_part or "bath" in place_part:
+        return ("street_corner", "coin_laundromat", "entryway", False)
+    if k in ("store", "shop", "cafe", "market", "bakery", "restaurant", "diner", "stand"):
+        if any(tok in place_part for tok in _KIND_READING_TOKENS):
+            return ("bookstore", "old_bookshop", "desk_inner", False)
+        return ("street_corner", "bakery_corner", "open_yard", k in ("market", "stand"))
+    if k in ("library", "school", "museum", "studio"):
+        return ("bookstore", "old_bookshop", "desk_inner", False)
+    if k in ("shrine", "temple", "farm", "garden", "grove", "forest"):
+        return ("riverside", "blank_grove", "open_yard", True)
+    if k in ("beach", "waterfront", "pier", "harbor", "lake", "river"):
+        return ("riverside", "river_pier", "open_yard", True)
+    if k == "station":
+        return ("riverside", "river_pier", "open_yard", False)
+    if k == "street":
+        return ("street_corner", "bakery_corner", "open_yard", True)
+    if k in ("park", "public", "landmark", "viewpoint", "plaza"):
+        if any(tok in place_part for tok in _KIND_WATER_TOKENS):
+            return ("riverside", "river_pier", "open_yard", True)
+        if any(tok in place_part for tok in _KIND_HIGH_TOKENS) or k in ("park", "viewpoint"):
+            return ("riverside", "hillside_overlook", "open_yard", True)
+        if k == "plaza":
+            return ("street_corner", "bakery_corner", "open_yard", True)
+        return ("riverside", "blank_grove", "open_yard", True)
+    return ("street_corner", "bakery_corner", "open_yard", False)
+
+
 def map_world_place_to_slices(
     world_place_id: str,
     area_id: Optional[str] = None,
+    *,
+    root: Optional[Path | str] = None,
+    topology_kind: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Map canonical World location/area to v04, v05, v08 slice ids and outdoor flag."""
+    """Map canonical World location/area to v04, v05, v08 slice ids and outdoor flag.
+
+    ``root`` / ``topology_kind`` are optional (backwards-compatible): when given,
+    custom / procedural venues consult the active ``topology.json`` ``kind`` so
+    outdoor and shop venues map onto core outdoor/shop slices instead of ``home``.
+    """
+    mapped = _map_world_place_to_slices_core(world_place_id, area_id)
+    kind_hint = str(topology_kind or "").strip().lower() or None
+    place_part = str(mapped.get("world_place_id") or "")
+    if kind_hint is None and root is not None and place_part and place_part != "home":
+        try:
+            kind_hint = read_topology_kind_zero_write(root, place_part)
+        except Exception:
+            kind_hint = None
+    if kind_hint is not None:
+        mapped["topology_kind"] = kind_hint
+        if place_part not in CANONICAL_LOCATION_BRIDGE and mapped.get("v05_spot_id") == "home":
+            kind_slices = _slices_for_topology_kind(place_part, kind_hint)
+            if kind_slices is not None:
+                v04_id, v05_id, v08_id, outdoor = kind_slices
+                mapped.update(
+                    {
+                        "v04_place_id": v04_id,
+                        "v05_spot_id": v05_id,
+                        "v08_spot_id": v08_id,
+                        "is_outdoor": bool(outdoor),
+                    }
+                )
+    return mapped
+
+
+def _map_world_place_to_slices_core(
+    world_place_id: str,
+    area_id: Optional[str] = None,
+) -> dict[str, Any]:
     raw_place = str(world_place_id or "").strip().lower()
     raw_area = str(area_id).strip().lower() if isinstance(area_id, str) and area_id.strip() else None
 
@@ -776,7 +1404,7 @@ def map_world_place_to_slices(
             v08_spot = "window_side"
         elif place_part == "home" and raw_area == "entryway":
             v08_spot = "entryway"
-        elif place_part == "home" and raw_area == "porch":
+        elif place_part == "home" and raw_area in ("porch", "veranda", "balcony"):
             v08_spot = "porch_eaves"
         elif place_part == "home" and raw_area in ("yard", "courtyard"):
             v08_spot = "open_yard"
@@ -787,6 +1415,18 @@ def map_world_place_to_slices(
             "v05_spot_id": str(entry["v05_spot_id"]),
             "v08_spot_id": v08_spot,
             "is_outdoor": bool(entry["is_outdoor"]),
+        }
+
+    venue_entry = CUSTOM_VENUE_SLICES.get(place_part)
+    if venue_entry is not None:
+        v04_c, v05_c, v08_c, outdoor_c = venue_entry
+        return {
+            "world_place_id": place_part,
+            "area_id": raw_area,
+            "v04_place_id": v04_c,
+            "v05_spot_id": v05_c,
+            "v08_spot_id": v08_c,
+            "is_outdoor": bool(outdoor_c),
         }
 
     # Bounded heuristic fallback for custom world-package place ids.
@@ -808,6 +1448,24 @@ def map_world_place_to_slices(
         "square",
         "bridge",
         "overlook",
+        "viewpoint",
+        "observatory",
+        "lighthouse",
+        "trail",
+        "meadow",
+        "terrace",
+        "spring",
+        "onsen",
+        "canal",
+        "lake",
+        "landing",
+        "boardwalk",
+        "shrine",
+        "farm",
+        "garden",
+        "market",
+        "stand",
+        "playground",
     )
     indoor_tokens = (
         "store",
@@ -822,23 +1480,40 @@ def map_world_place_to_slices(
         "library",
         "clinic",
         "station",
+        "inn",
+        "community_center",
+        "shed",
     )
     is_outdoor = any(tok in place_part for tok in outdoor_tokens) and not any(
         tok in place_part for tok in indoor_tokens
     )
-    if any(tok in place_part for tok in ("book", "stationery", "home_goods")):
-        v04_id, v05_id, v08_id = "bookstore", "old_bookshop", "desk_inner"
-    elif any(tok in place_part for tok in ("laund",)):
-        v04_id, v05_id, v08_id = "street_corner", "coin_laundromat", "entryway"
-    elif any(tok in place_part for tok in ("grove",)):
-        v04_id, v05_id, v08_id = "riverside", "blank_grove", "open_yard"
-    elif any(tok in place_part for tok in ("park", "hill", "overlook")):
-        v04_id, v05_id, v08_id = "riverside", "hillside_overlook", "open_yard"
-    elif any(tok in place_part for tok in ("river", "sea", "pier", "shore", "beach", "seawall")):
-        v04_id, v05_id, v08_id = "riverside", "river_pier", "open_yard"
-    elif any(tok in place_part for tok in ("street", "corner", "bakery", "store", "cafe")):
+    if place_part.startswith(("branch_street_", "street_")) or place_part == "main_street":
         v04_id, v05_id, v08_id = "street_corner", "bakery_corner", "open_yard"
-    elif "porch" in place_part:
+        is_outdoor = True
+    elif any(tok in place_part for tok in ("book", "stationery", "home_goods", "library", "craft", "reading")):
+        v04_id, v05_id, v08_id = "bookstore", "old_bookshop", "desk_inner"
+    elif any(tok in place_part for tok in ("laund", "community_center")):
+        v04_id, v05_id, v08_id = "street_corner", "coin_laundromat", "entryway"
+    elif place_part == "inn" or place_part.endswith("_inn"):
+        v04_id, v05_id, v08_id = "street_corner", "coin_laundromat", "entryway"
+    elif any(tok in place_part for tok in ("grove", "shrine", "farm", "harvest")):
+        v04_id, v05_id, v08_id = "riverside", "blank_grove", "open_yard"
+    elif any(
+        tok in place_part
+        for tok in ("park", "hill", "overlook", "viewpoint", "observatory", "lighthouse", "trail", "meadow", "terrace", "playground")
+    ):
+        v04_id, v05_id, v08_id = "riverside", "hillside_overlook", "open_yard"
+    elif any(
+        tok in place_part
+        for tok in ("river", "sea", "pier", "shore", "beach", "seawall", "canal", "lake", "boat", "landing", "bridge", "boardwalk", "station", "spring", "onsen")
+    ):
+        v04_id, v05_id, v08_id = "riverside", "river_pier", "open_yard"
+    elif any(
+        tok in place_part
+        for tok in ("street", "road", "lane", "alley", "corner", "bakery", "store", "shop", "cafe", "coffee", "market", "plaza", "arcade", "flower")
+    ):
+        v04_id, v05_id, v08_id = "street_corner", "bakery_corner", "open_yard"
+    elif "porch" in place_part or "veranda" in place_part:
         v04_id, v05_id, v08_id = "porch", "home", "porch_eaves"
     elif "yard" in place_part:
         v04_id, v05_id, v08_id = "yard", "home", "open_yard"
@@ -889,7 +1564,7 @@ def read_canonical_world_location_zero_write(
     if doc is not None:
         place_id, area_id = _extract_place_and_area(doc)
         if place_id:
-            mapped = map_world_place_to_slices(place_id, area_id)
+            mapped = map_world_place_to_slices(place_id, area_id, root=paths.day_root)
             return {
                 "found": True,
                 "source_path": str(paths.world_state_json),

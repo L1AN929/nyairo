@@ -840,7 +840,7 @@ class TestLivedContextBridgeSalienceAndBarrier(unittest.TestCase):
         self.assertNotIn("主动放下的小插曲", rendered)
 
     def test_03_salience_tier0_promotion_ephemeral_cap_450_and_best_fit_packing(self) -> None:
-        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 2800)
 
         # 1) _MIDDLE_SECTION_ORDER places v04_project_line immediately after v04_line
         order = list(lcb._MIDDLE_SECTION_ORDER)
@@ -953,7 +953,7 @@ class TestLivedContextBridgeSalienceAndBarrier(unittest.TestCase):
             now_iso=NOW_ISO,
         )
         rendered = diag["rendered_text"]
-        self.assertLessEqual(len(rendered), 1800)
+        self.assertLessEqual(len(rendered), 2800)
         self.assertTrue(diag["within_budget"])
         self.assertLessEqual(diag["per_section_chars"]["ephemeral_hint"], 450)
         self.assertIn("sensory_line", diag["kept_section_names"])
@@ -991,9 +991,9 @@ class TestLivedContextBridgeSalienceAndBarrier(unittest.TestCase):
                 ephemeral_hint="背" * 800,
                 now_iso=NOW_ISO,
             )
-            self.assertLessEqual(pack_diag["total_chars"], 1800)
+            self.assertLessEqual(pack_diag["total_chars"], 2800)
             self.assertLessEqual(pack_diag["per_section_chars"]["ephemeral_hint"], 450)
-            # Individual unboosted sections capped at <= 220 when total raw > 1800
+            # Individual unboosted sections capped at <= 220 when total raw > 2800
             for sec_name in ("autonomy_line", "interactive_line", "epistemic_micro_line"):
                 if sec_name in pack_diag["per_section_chars"]:
                     self.assertLessEqual(pack_diag["per_section_chars"][sec_name], 220)

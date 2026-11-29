@@ -241,11 +241,74 @@ def load_catalog_declarations(hermes_home: Optional[Any] = None) -> dict[str, An
     return out
 
 
+def _lookup_dynamic_catalog_item_zero_write(
+    hermes_home: Optional[Any],
+    catalog_item_id: str,
+) -> Optional[dict[str, Any]]:
+    if not catalog_item_id:
+        return None
+    try:
+        import sys
+
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import instance_paths as _ip
+        import world_content_catalog as _wcc
+
+        base = (
+            Path(hermes_home).expanduser()
+            if hermes_home is not None
+            else Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
+        )
+        day_root = _ip.resolve_instance_paths(base).day_root
+        snap = _wcc.read_dynamic_catalog_zero_write(day_root, include_out_of_stock=True)
+        matched = (snap.get("items_by_id") or {}).get(catalog_item_id)
+        return dict(matched) if isinstance(matched, Mapping) else None
+    except Exception:
+        return None
+
+
+def _attach_optional_sensory_profile(
+    decl: Mapping[str, Any],
+    *,
+    item_meta: Optional[Mapping[str, Any]] = None,
+    matter_profile: Optional[Mapping[str, Any]] = None,
+) -> dict[str, Any]:
+    out = dict(decl)
+    if not _true(out.get("consumable")):
+        return out
+    if item_meta is None and matter_profile is None:
+        return out
+    try:
+        import sys
+
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import world_open_storefront as open_storefront
+
+        sensory = open_storefront.build_sensory_profile(
+            item_meta=item_meta,
+            matter_profile=matter_profile,
+        )
+        if sensory:
+            existing = out.get("sensory_profile")
+            merged = dict(existing) if isinstance(existing, Mapping) else {}
+            merged.update(sensory)
+            out["sensory_profile"] = merged
+    except Exception:
+        pass
+    return out
+
+
 def declaration_of(
     object_id: Any,
     hermes_home: Optional[Any] = None,
     *,
     economy: Optional[Mapping[str, Any]] = None,
+    item_meta: Optional[Mapping[str, Any]] = None,
+    matter_profile: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """One object's consumable declaration (``{}`` when it declares nothing).
 
@@ -263,7 +326,9 @@ def declaration_of(
         return {}
     found = load_consumable_declarations(hermes_home).get(name)
     if isinstance(found, Mapping):
-        return dict(found)
+        return _attach_optional_sensory_profile(
+            found, item_meta=item_meta, matter_profile=matter_profile
+        )
     if economy is None:
         return {}
     # Dynamic open-storefront items carry their validated category/price_tier on the
@@ -285,9 +350,23 @@ def declaration_of(
                         sys.path.insert(0, scripts_dir)
                     import world_open_storefront as open_storefront
 
+                    cat_id = str(entry.get("catalog_item_id") or meta.get("catalog_item_id") or "")
+                    dyn_doc = _lookup_dynamic_catalog_item_zero_write(hermes_home, cat_id)
+                    eff_meta: dict[str, Any] = {}
+                    if isinstance(dyn_doc, Mapping):
+                        eff_meta.update(dyn_doc)
+                    eff_meta.update(dict(meta))
+                    if isinstance(item_meta, Mapping):
+                        eff_meta.update(dict(item_meta))
+                    eff_mp: Optional[Mapping[str, Any]] = matter_profile
+                    if eff_mp is None and isinstance(dyn_doc, Mapping) and isinstance(dyn_doc.get("matter_profile"), Mapping):
+                        eff_mp = dyn_doc["matter_profile"]
+
                     decl = open_storefront.consumable_declaration_for(
                         str(meta.get("category") or ""),
                         str(meta.get("price_tier") or "standard"),
+                        item_meta=eff_meta,
+                        matter_profile=eff_mp,
                     )
                     if decl:
                         return decl
@@ -298,7 +377,53 @@ def declaration_of(
     if not catalog_item_id:
         return {}
     catalog_found = load_catalog_declarations(hermes_home).get(catalog_item_id)
-    return dict(catalog_found) if isinstance(catalog_found, Mapping) else {}
+    if isinstance(catalog_found, Mapping):
+        return _attach_optional_sensory_profile(
+            catalog_found, item_meta=item_meta, matter_profile=matter_profile
+        )
+    return {}
+
+
+def resolve_consumable_declaration(
+    object_id: Any = None,
+    hermes_home: Optional[Any] = None,
+    *,
+    economy: Optional[Mapping[str, Any]] = None,
+    category: Optional[str] = None,
+    price_tier: str = "standard",
+    item_meta: Optional[Mapping[str, Any]] = None,
+    matter_profile: Optional[Mapping[str, Any]] = None,
+) -> dict[str, Any]:
+    """Resolve an object's or item's consumable declaration with optional sensory_profile."""
+
+    if object_id is not None:
+        resolved = declaration_of(
+            object_id,
+            hermes_home,
+            economy=economy,
+            item_meta=item_meta,
+            matter_profile=matter_profile,
+        )
+        if resolved:
+            return resolved
+    if category is not None or isinstance(item_meta, Mapping):
+        try:
+            import sys
+
+            scripts_dir = str(Path(__file__).resolve().parent)
+            if scripts_dir not in sys.path:
+                sys.path.insert(0, scripts_dir)
+            import world_open_storefront as open_storefront
+
+            return open_storefront.resolve_consumable_declaration(
+                str(category or ""),
+                str(price_tier or "standard"),
+                item_meta=item_meta,
+                matter_profile=matter_profile,
+            )
+        except ImportError:  # pragma: no cover
+            return {}
+    return {}
 
 
 def economy_instances(economy: Optional[Mapping[str, Any]]) -> dict[str, str]:
@@ -648,6 +773,11 @@ def consumption_verdict(
             NOT_CONSUMABLE,
             "consumable=%r for %s" % (declaration.get("consumable"), name),
         )
+    if str(declaration.get("freshness") or "").strip().lower() == "spoiled":
+        return _denied(
+            NOT_CONSUMABLE,
+            "freshness='spoiled' for %s; spoiled food cannot be consumed" % name,
+        )
     # -- v0.4: which permit does this declaration actually carry? -----------
     # ``free`` is the v0.3 rule (free_to_consume=true).  ``owned_purchase`` is
     # the one narrow exception v0.4 opens, and it is not a claim the caller can
@@ -724,6 +854,8 @@ def consumption_verdict(
         "source": source,
         "declaration": dict(declaration),
     }
+    if isinstance(declaration.get("sensory_profile"), Mapping) and declaration["sensory_profile"]:
+        allowed["sensory_profile"] = dict(declaration["sensory_profile"])
     if voucher is not None:
         # The proven voucher travels with the verdict so the receipt and any
         # reconciler can cite the purchase instead of re-deriving it.
@@ -898,5 +1030,6 @@ __all__ = [
     "place_open_state",
     "proposal_fingerprint",
     "purchase_voucher",
+    "resolve_consumable_declaration",
     "verify_receipt",
 ]

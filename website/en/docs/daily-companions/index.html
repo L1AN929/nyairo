@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Co-Reading, Drafts, Album &amp; Rhythms · nyairo Docs</title>
-  <meta name="description" content="A detailed guide to co-reading, draft version diffs, the Dual-Layer Memory Lantern and collapsed diaries, nested bags and thermal/humidity matter states, p...">
+  <meta name="description" content="A detailed guide to co-reading, draft version diffs, the Dual-Layer Memory Lantern and collapsed diaries, nested bags and thermal/humidity matter states, plus autonomous refusals, async replies, and spending caps.">
   <meta name="author" content="nyairo contributors">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
   <link rel="canonical" href="https://nyairo.com/en/docs/daily-companions/">
@@ -16,13 +16,13 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="nyairo">
   <meta property="og:title" content="Co-Reading, Drafts, Album &amp; Rhythms · nyairo Docs">
-  <meta property="og:description" content="A detailed guide to co-reading, draft version diffs, the Dual-Layer Memory Lantern and collapsed diaries, nested bags and thermal/humidity matter states, p...">
+  <meta property="og:description" content="A detailed guide to co-reading, draft version diffs, the Dual-Layer Memory Lantern and collapsed diaries, nested bags and thermal/humidity matter states, plus autonomous refusals, async replies, and spending caps.">
   <meta property="og:url" content="https://nyairo.com/en/docs/daily-companions/">
   <meta property="og:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <meta property="og:locale" content="en_US">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Co-Reading, Drafts, Album &amp; Rhythms · nyairo Docs">
-  <meta name="twitter:description" content="A detailed guide to co-reading, draft version diffs, the Dual-Layer Memory Lantern and collapsed diaries, nested bags and thermal/humidity matter states, p...">
+  <meta name="twitter:description" content="A detailed guide to co-reading, draft version diffs, the Dual-Layer Memory Lantern and collapsed diaries, nested bags and thermal/humidity matter states, plus autonomous refusals, async replies, and spending caps.">
   <meta name="twitter:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <script type="application/ld+json">
 {
@@ -31,10 +31,10 @@
     {
       "@type": "TechArticle",
       "headline": "Co-Reading, Drafts, Album & Rhythms",
-      "description": "A detailed guide to co-reading, draft version diffs, the Dual-Layer Memory Lantern and collapsed diaries, nested bags and thermal/humidity matter states, p...",
+      "description": "A detailed guide to co-reading, draft version diffs, the Dual-Layer Memory Lantern and collapsed diaries, nested bags and thermal/humidity matter states, plus autonomous refusals, async replies, and spending caps.",
       "url": "https://nyairo.com/en/docs/daily-companions/",
       "inLanguage": "en",
-      "dateModified": "2026-11-22",
+      "dateModified": "2026-11-29",
       "isPartOf": {
         "@type": "WebSite",
         "name": "nyairo",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../../style.css?v=20261122-v080-59">
+  <link rel="stylesheet" href="../../../style.css?v=20261129-v090-71">
   <link rel="icon" href="../../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../../assets/favicon-16.png">
@@ -120,7 +120,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v0.8.0</span>
+            <span class="brand-tag font-mono">v0.9.0</span>
           </span>
         </a>
 
@@ -134,6 +134,15 @@
       </div>
 
       <div class="header-right">
+        <a href="../#search" id="search-trigger" class="search-trigger" title="Search all 25 chapters (Ctrl+K or /)" aria-label="Search docs">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <span>Search</span>
+          <kbd class="search-kbd">Ctrl K</kbd>
+        </a>
+
         <div class="lang-dropdown" id="lang-dropdown">
           <button type="button" class="icon-btn lang-btn" id="lang-btn" aria-expanded="false" aria-haspopup="true" title="Switch language · 中文 / English / 日本語" aria-label="Switch language">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -530,7 +539,7 @@
     <aside class="docs-aside" aria-label="On this page">
       <div class="aside-title">On this page</div>
       <ul id="toc-list" class="toc-list"><li class="toc-active-rail" id="toc-active-rail" aria-hidden="true"></li>
-    <li class="toc-item">
+        <li class="toc-item">
       <a href="#dc-notes" class="toc-link active" data-anchor="dc-notes">Essays &amp; Managed Drafts: Version Diffs and External Edits</a>
     </li>
     <li class="toc-item">
@@ -785,6 +794,14 @@
       }
     }, { passive: true });
     if (topBtn) topBtn.addEventListener('click', function () { window.scrollTo({ top: 0, behavior: rm() ? 'auto' : 'smooth' }); });
+    window.addEventListener('keydown', function (e) {
+      var ae = document.activeElement;
+      var inEd = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable);
+      if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') || (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !inEd)) {
+        e.preventDefault();
+        window.location.href = '../#search';
+      }
+    });
   })();
   </script>
 </body>

@@ -471,7 +471,7 @@ class TestZeroWriteCalmGateAndHygiene(unittest.TestCase):
                 self.assertEqual(_snapshot_tree(root), before)
 
     def test_02_lived_context_calm_gate_budget_cap_and_commitment_priority(self) -> None:
-        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 2800)
         self.assertEqual(len(phone_tool.LIFE_UPDATE_SURFACES), 37)
 
         with tempfile.TemporaryDirectory(prefix="v05-season-calm-") as td:

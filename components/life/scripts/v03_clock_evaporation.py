@@ -3285,6 +3285,7 @@ def _mutate_v03_clock_view_unlocked(
             #      and yields an empty receipt block; any failure stays inside the
             #      receipt and never blocks the clock.
             matter_physics_settled: dict[str, int] = {}
+            fabric_ripple_settled: Optional[dict[str, Any]] = None
             try:
                 from components.world.scripts import v08_universal_matter as _v08_matter
             except ImportError:  # pragma: no cover - flat components import path
@@ -3298,8 +3299,11 @@ def _mutate_v03_clock_view_unlocked(
                     # file, and never materialise a matter space just by ticking
                     # the clock.  Only real settlements reach the receipt.
                     state_probe = getattr(_v08_matter, "state_path", None)
+                    matter_file = state_probe(root) if callable(state_probe) else None
                     has_matter_space = bool(
-                        callable(state_probe) and state_probe(root).is_file()
+                        matter_file is not None
+                        and not matter_file.is_symlink()
+                        and matter_file.is_file()
                     )
                     if has_matter_space:
                         raw_settled = _v08_matter.settle_matter_physics(root, clean_now) or {}
@@ -3312,8 +3316,18 @@ def _mutate_v03_clock_view_unlocked(
                                     settled_value, bool
                                 ):
                                     matter_physics_settled[str(settled_key)] = int(settled_value)
+                        ripple_mins = max(1, elapsed // 60) if elapsed > 0 else 15
+                        try:
+                            fabric_ripple_settled = advance_v05_fabric_ripple_hook(
+                                minutes=ripple_mins,
+                                day_root=root,
+                                now_iso=clean_now,
+                            )
+                        except Exception:  # noqa: BLE001 - never block clock advance
+                            fabric_ripple_settled = None
                 except Exception:  # noqa: BLE001 - a broken matter file never blocks the clock
                     matter_physics_settled = {}
+                    fabric_ripple_settled = None
 
             offline_recovery_report = _build_offline_recovery_report(
                 piecewise_segments_count=len(segments),
@@ -3333,6 +3347,7 @@ def _mutate_v03_clock_view_unlocked(
                 "slow_ledger": dict(slow_ledger_counters),
                 "evaporated_living_traces": evaporated_living_traces,
                 "matter_physics_settled": matter_physics_settled,
+                "fabric_ripple": fabric_ripple_settled,
                 "ambient_date_switched": date_switched,
                 "piecewise_segments_count": len(segments),
                 "boundary_cuts_applied": len(applied_cut_points),
@@ -4066,6 +4081,33 @@ def apply_v03_clock_action(
     return body
 
 
+def _resolve_fabric_window_override_zero_write(root: Path, fabric_win: str) -> str:
+    """Respect explicit open/ajar/closed window declarations without writing disk."""
+    win_path = root / "phone" / "home_window.json"
+    try:
+        if not win_path.is_symlink() and win_path.is_file():
+            doc = json.loads(win_path.read_text(encoding="utf-8"))
+            if isinstance(doc, Mapping):
+                raw = str(doc.get("window_state") or doc.get("state") or "").strip().lower()
+                if raw in ("closed", "cracked", "half", "wide", "open", "ajar"):
+                    return raw
+            return fabric_win
+    except (OSError, ValueError, TypeError):
+        return fabric_win
+
+    mz_path = root / "world" / "v08_microzone_state.json"
+    try:
+        if not mz_path.is_symlink() and mz_path.is_file():
+            doc = json.loads(mz_path.read_text(encoding="utf-8"))
+            if isinstance(doc, Mapping):
+                raw = str(doc.get("window_state") or "").strip().lower()
+                if raw in ("closed", "cracked", "half", "wide", "open", "ajar"):
+                    return raw
+    except (OSError, ValueError, TypeError):
+        pass
+    return fabric_win
+
+
 def advance_v05_fabric_ripple_hook(
     *,
     fabric: Any = None,
@@ -4079,15 +4121,59 @@ def advance_v05_fabric_ripple_hook(
     if fabric is not None:
         return fabric.advance_ripple(minutes)
     if day_root is not None:
-        snap = fabric_mod.project_unified_world_fabric_zero_write(day_root, now_iso=now_iso)
-        return {
+        root_p = Path(day_root)
+        snap = fabric_mod.project_unified_world_fabric_zero_write(root_p, now_iso=now_iso)
+        eff_window = _resolve_fabric_window_override_zero_write(
+            root_p, str(snap.get("window_state") or "")
+        )
+        eff_weather = str(snap.get("weather") or "clear")
+        changed_objects: list[str] = []
+        fabric_snapshot: Optional[dict[str, Any]] = None
+        try:
+            from components.world.scripts import v08_universal_matter as _v08_matter
+        except ImportError:  # pragma: no cover
+            try:
+                from world.scripts import v08_universal_matter as _v08_matter  # type: ignore[no-redef]
+            except ImportError:
+                _v08_matter = None  # type: ignore[assignment]
+        if _v08_matter is not None:
+            state_probe = getattr(_v08_matter, "state_path", None)
+            try:
+                matter_file = state_probe(root_p) if callable(state_probe) else None
+                has_matter = bool(
+                    matter_file is not None
+                    and not root_p.is_symlink()
+                    and not matter_file.parent.is_symlink()
+                    and not matter_file.is_symlink()
+                    and matter_file.is_file()
+                )
+            except OSError:
+                has_matter = False
+            if has_matter:
+                ripple_res = _v08_matter.apply_fabric_ripple_to_matter_state(
+                    root_p,
+                    sunbeam_zone=snap.get("sunbeam_zone") or "",
+                    nightlight_auto_on=bool(snap.get("nightlight_auto_on")),
+                    window_state=eff_window,
+                    weather=eff_weather,
+                    minutes=minutes,
+                    now_iso=now_iso,
+                )
+                if isinstance(ripple_res, Mapping):
+                    changed_objects = [str(x) for x in (ripple_res.get("changed_objects") or [])]
+                    if isinstance(ripple_res.get("fabric_snapshot"), Mapping):
+                        fabric_snapshot = dict(ripple_res["fabric_snapshot"])
+        out: dict[str, Any] = {
             "sunbeam_zone": snap.get("sunbeam_zone"),
             "nightlight_auto_on": bool(snap.get("nightlight_auto_on")),
-            "window_state": snap.get("window_state"),
-            "weather": snap.get("weather"),
-            "changed_objects": [],
+            "window_state": eff_window,
+            "weather": eff_weather,
+            "changed_objects": changed_objects,
             "llm_calls": 0,
         }
+        if fabric_snapshot is not None:
+            out["fabric_snapshot"] = fabric_snapshot
+        return out
     return {"sunbeam_zone": None, "nightlight_auto_on": False, "changed_objects": [], "llm_calls": 0}
 
 

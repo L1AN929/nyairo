@@ -34,7 +34,7 @@
       "description": "搞清楚每个文件夹里装的是什么、怎么停机打一份完整备份、换新电脑怎么迁数据，以及怎样按需干净卸载。",
       "url": "https://nyairo.com/docs/data/",
       "inLanguage": "zh-CN",
-      "dateModified": "2026-11-22",
+      "dateModified": "2026-11-29",
       "isPartOf": {
         "@type": "WebSite",
         "name": "nyairo",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../style.css?v=20261122-v080-59">
+  <link rel="stylesheet" href="../../style.css?v=20261129-v090-71">
   <link rel="icon" href="../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../assets/favicon-16.png">
@@ -120,7 +120,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v0.8.0</span>
+            <span class="brand-tag font-mono">v0.9.0</span>
           </span>
         </a>
 
@@ -134,6 +134,15 @@
       </div>
 
       <div class="header-right">
+        <a href="../../#search" id="search-trigger" class="search-trigger" title="搜索全站文档与快捷操作 (Ctrl+K 或 /)" aria-label="搜索">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <span>搜索</span>
+          <kbd class="search-kbd">Ctrl K</kbd>
+        </a>
+
         <div class="lang-dropdown" id="lang-dropdown">
           <button type="button" class="icon-btn lang-btn" id="lang-btn" aria-expanded="false" aria-haspopup="true" title="切换语言 · 中文 / English / 日本語" aria-label="切换语言">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -497,11 +506,11 @@ chmod 600 "$bkp"
 tar -tzf "$bkp" &gt;/dev/null &amp;&amp; echo "备份包完整性检查通过：$bkp"</code></pre></div>
 
 <h2 id="data-section-2">现阶段换新电脑怎么迁数据</h2>
-<p>当前 <code>v0.8.0</code> 已支持导出自动剥离 API 密钥与本机路径的无损搬家旅行箱（<code>.nyairo-suitcase.zip</code>）：在桌面端打开「<strong>设置 → 环境与诊断</strong>」（或总览页「迁居旅行箱」卡片），点击「<strong>导出便携旅行箱 (.nyairo-suitcase.zip)</strong>」，程序会将双层回忆灯账本、随笔作品、起居进度<strong>连同当前自定义/随机世界切片与一份透明的「迁移损失清单」整套打包带走</strong>；换到新电脑装好后，在同一入口点击「<strong>选择旅行箱文件导入恢复</strong>」（自动执行双步安全预检）并重填模型密钥即可。</p>
+<p>当前 <code>v0.9.0</code> 已支持导出自动剥离 API 密钥与本机路径的无损搬家旅行箱（<code>.nyairo-suitcase.zip</code>）：在桌面端打开「<strong>设置 → 环境与诊断</strong>」（或总览页「迁居旅行箱」卡片），点击「<strong>导出便携旅行箱 (.nyairo-suitcase.zip)</strong>」，程序会将双层回忆灯账本、随笔作品、起居进度<strong>连同当前自定义/随机世界切片与一份透明的「迁移损失清单」整套打包带走</strong>；换到新电脑装好后，在同一入口点击「<strong>选择旅行箱文件导入恢复</strong>」（自动执行双步安全预检）并重填模型密钥即可。</p>
 <p>如果你想连同本机密钥文件与网关白名单做底层整目录拷贝迁移，也可以按下面四步手动迁过去：</p>
 <ol>
 <li>在<strong>旧电脑</strong>上彻底退出 nyairo 和网关进程，按上面的命令把 <code>~/.nyairo</code> 打包成 <code>.tar.gz</code>；</li>
-<li>在<strong>新电脑</strong>上先装好相同版本（<code>v0.8.0</code>）的 nyairo，先不要启动网关；</li>
+<li>在<strong>新电脑</strong>上先装好相同版本（<code>v0.9.0</code>）的 nyairo，先不要启动网关；</li>
 <li>通过 U 盘或局域网把备份包传到新电脑（WSL 环境），解压覆盖到新电脑的 <code>~/.nyairo</code>；</li>
 <li><strong>检查路径差异</strong>：如果新旧电脑的 Linux 用户名不一样（比如旧电脑叫 <code>alice</code>、新电脑叫 <code>bob</code>），打开 <code>~/.nyairo/chiyo/config.json</code> 和 <code>~/.nyairo/config.yaml</code> 看一眼，把里面写死了旧用户名绝对路径（如 <code>/home/alice/...</code>）的地方改成新用户名路径，最后再启动程序（千万不要两台电脑同时挂着同一个 Telegram Token 在线）。</li>
 </ol>
@@ -547,7 +556,7 @@ tar -tzf "$bkp" &gt;/dev/null &amp;&amp; echo "备份包完整性检查通过：
     <aside class="docs-aside" aria-label="本页目录">
       <div class="aside-title">本页目录</div>
       <ul id="toc-list" class="toc-list"><li class="toc-active-rail" id="toc-active-rail" aria-hidden="true"></li>
-    <li class="toc-item">
+        <li class="toc-item">
       <a href="#data-section-0" class="toc-link active" data-anchor="data-section-0">各个文件夹分别存什么</a>
     </li>
     <li class="toc-item">
@@ -802,6 +811,14 @@ tar -tzf "$bkp" &gt;/dev/null &amp;&amp; echo "备份包完整性检查通过：
       }
     }, { passive: true });
     if (topBtn) topBtn.addEventListener('click', function () { window.scrollTo({ top: 0, behavior: rm() ? 'auto' : 'smooth' }); });
+    window.addEventListener('keydown', function (e) {
+      var ae = document.activeElement;
+      var inEd = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable);
+      if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') || (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !inEd)) {
+        e.preventDefault();
+        window.location.href = '../../#search';
+      }
+    });
   })();
   </script>
 </body>

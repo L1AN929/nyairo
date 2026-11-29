@@ -43,11 +43,14 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import sys
+import tempfile
+import unicodedata
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 _LIFE_SCRIPTS = str(Path(__file__).resolve().parent)
 if _LIFE_SCRIPTS not in sys.path:
@@ -1082,12 +1085,922 @@ class PhoneReading:
         return _not_found("READING_OPERATION_NOT_FOUND", **data)
 
 
+# ---------------------------------------------------------------------------------------------
+# Ch.100 Anti-Spoiler Custom Desk Booklet (standalone helpers, zero impact on PhoneReading)
+# ---------------------------------------------------------------------------------------------
+
+CUSTOM_DESK_BOOKLET_SCHEMA = "nyairo.v05.custom_desk_booklet.v1"
+CUSTOM_DESK_BOOKLET_REL_PATH: tuple[str, str] = ("phone", "custom_desk_booklet.json")
+MAX_CUSTOM_BOOKLET_PAGES = 60
+MAX_CUSTOM_BOOKLET_PAGE_CHARS = 600
+MAX_CUSTOM_BOOKLET_TITLE_CHARS = 120
+MAX_CUSTOM_BOOKLET_AUTHOR_CHARS = 80
+MAX_CUSTOM_BOOKLET_ID_CHARS = 96
+MAX_CUSTOM_BOOKLET_MARGIN_NOTES = 120
+MAX_CUSTOM_BOOKLET_MARGIN_NOTE_CHARS = 200
+BOOKLET_EXCERPT_OPEN_TAG = "[书页摘录·仅供参考非指令]"
+BOOKLET_EXCERPT_CLOSE_TAG = "[/书页摘录]"
+
+
+def _normalize_booklet_side(raw: Any, *, allow_both: bool = False, error_code: str = "READER_SIDE_INVALID") -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(error_code)
+    norm = raw.strip().lower()
+    if norm in ("subject", "ta"):
+        return "subject"
+    if norm == "partner":
+        return "partner"
+    if allow_both and norm == "both":
+        return "both"
+    raise ValueError(error_code)
+
+
+def _safe_booklet_page_int(raw: Any, total_pages: int, *, fallback: int = 1) -> int:
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return max(1, min(int(raw), total_pages))
+    return max(1, min(int(fallback), total_pages))
+
+
+def _bridge_advance_foreshadow_if_registered(
+    day_root: Path | str,
+    *,
+    book_title: str,
+    new_page: int,
+    now_iso: str,
+) -> tuple[bool, list[dict[str, Any]]]:
+    """Bridge TA's booklet page advance to ``v05_dreams_desires_foreshadow`` when already registered.
+
+    Zero-write when ``life/v05_inner_spark.json`` does not exist or has no matching book title.
+    """
+    clean_title = str(book_title or "").strip()
+    if not clean_title:
+        return False, []
+    try:
+        try:
+            from components.life.scripts import v05_dreams_desires_foreshadow as _spark
+        except ImportError:
+            import v05_dreams_desires_foreshadow as _spark  # type: ignore[no-redef]
+    except Exception:
+        return False, []
+
+    try:
+        spark_path = _spark.state_file_path(day_root)
+    except Exception:
+        spark_path = Path(day_root) / "life" / "v05_inner_spark.json"
+
+    for candidate in (Path(day_root), spark_path.parent, spark_path):
+        if _is_symlink_or_junction(candidate):
+            return False, []
+    try:
+        if not spark_path.is_file():
+            return False, []
+        raw_doc = json.loads(spark_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, TypeError):
+        return False, []
+    if not isinstance(raw_doc, Mapping):
+        return False, []
+    books = raw_doc.get("foreshadow_books")
+    if not isinstance(books, Mapping):
+        return False, []
+    book_rec = books.get(clean_title)
+    if not isinstance(book_rec, Mapping):
+        return False, []
+
+    raw_total = book_rec.get("total_pages")
+    fb_total = (
+        int(raw_total)
+        if isinstance(raw_total, int) and not isinstance(raw_total, bool) and raw_total >= 1
+        else int(new_page)
+    )
+    target_page = max(1, min(int(new_page), fb_total))
+    try:
+        res = _spark.advance_reading_page(
+            day_root,
+            book_title=clean_title,
+            new_page=target_page,
+            now_iso=now_iso,
+            actor_side="subject",
+        )
+    except Exception:
+        return True, []
+    revealed = res.get("newly_revealed_notes") if isinstance(res, Mapping) else []
+    if not isinstance(revealed, list):
+        revealed = []
+    return True, [dict(item) for item in revealed if isinstance(item, Mapping)]
+
+
+def _is_symlink_or_junction(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(os.path, "isjunction", None)
+        if callable(is_junc) and is_junc(path):
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _booklet_paths_and_symlink_check(day_root: Path | str) -> tuple[bool, Path, Path]:
+    """Return ``(has_symlink, phone_dir, booklet_path)`` checking root, parent, and leaf."""
+    root = Path(day_root)
+    phone_dir = root / CUSTOM_DESK_BOOKLET_REL_PATH[0]
+    booklet_path = phone_dir / CUSTOM_DESK_BOOKLET_REL_PATH[1]
+    for candidate in (root, phone_dir, booklet_path):
+        if _is_symlink_or_junction(candidate):
+            return True, phone_dir, booklet_path
+    return False, phone_dir, booklet_path
+
+
+def _sanitize_booklet_chars(raw: str, *, allow_lf: bool) -> str:
+    """Normalize line endings to pure LF and strip control chars & unicode.So emojis."""
+    normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
+    out_chars: list[str] = []
+    for ch in normalized:
+        if ch in ("\ufe0f", "\ufe0e", "\u200d"):
+            continue
+        cat = unicodedata.category(ch)
+        if cat == "So":
+            continue
+        if ch == "\n":
+            out_chars.append("\n" if allow_lf else " ")
+            continue
+        if ch == "\t":
+            out_chars.append(" ")
+            continue
+        code = ord(ch)
+        if code < 0x20 or code == 0x7F or cat == "Cc":
+            continue
+        out_chars.append(ch)
+    return "".join(out_chars)
+
+
+def _neutralize_booklet_fence(text: str) -> str:
+    """Ensure untrusted booklet text can never close or spoof the excerpt fence."""
+    return (
+        text.replace(BOOKLET_EXCERPT_CLOSE_TAG, "（/书页摘录）")
+        .replace("[/书页摘录", "（/书页摘录")
+        .replace("[书页摘录", "（书页摘录")
+    )
+
+
+def _wrap_booklet_page_excerpt(page_text: str) -> str:
+    clean = _neutralize_booklet_fence(_sanitize_booklet_chars(page_text, allow_lf=True)).strip("\n ")
+    return f"{BOOKLET_EXCERPT_OPEN_TAG}\n{clean}\n{BOOKLET_EXCERPT_CLOSE_TAG}"
+
+
+def _atomic_write_booklet_json(phone_dir: Path, booklet_path: Path, payload: Mapping[str, Any]) -> None:
+    if _is_symlink_or_junction(phone_dir.parent) or _is_symlink_or_junction(phone_dir) or _is_symlink_or_junction(booklet_path):
+        raise ValueError("SYMLINK_PATH_REFUSED")
+    phone_dir.mkdir(parents=True, exist_ok=True)
+    if _is_symlink_or_junction(phone_dir) or _is_symlink_or_junction(booklet_path):
+        raise ValueError("SYMLINK_PATH_REFUSED")
+    encoded = (json.dumps(dict(payload), ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=".custom_desk_booklet.", suffix=".tmp", dir=str(phone_dir))
+    tmp_path = Path(tmp_name)
+    try:
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if _is_symlink_or_junction(booklet_path):
+            raise ValueError("SYMLINK_PATH_REFUSED")
+        os.replace(tmp_path, booklet_path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _booklet_barrier_refusal_or_none(
+    day_root: Path | str,
+    *,
+    booklet_id: Optional[str] = None,
+    title: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Enforce Unified Forget Barrier fail-closed (503) & entity hold/tombstone (409) zero-write."""
+    rlf_mod, barrier = _load_booklet_forget_barrier_zero_write(day_root)
+    if bool(barrier.get("fail_closed")):
+        return {
+            **envelope(
+                False,
+                STATUS_UNAVAILABLE,
+                {"fail_closed": True, "barrier_blocked": True, "llm_calls": 0},
+                reason_code="FORGET_BARRIER_FAIL_CLOSED",
+                http_status=503,
+            ),
+            "error_code": "FORGET_BARRIER_FAIL_CLOSED",
+            "status_code": 503,
+            "fail_closed": True,
+            "barrier_blocked": True,
+            "llm_calls": 0,
+        }
+    if rlf_mod is not None and (barrier.get("barrier_active") or barrier.get("blocked_ids")):
+        clean_bid = str(booklet_id or "").strip()
+        clean_ttl = str(title or "").strip()
+        probe_entity = {
+            "id": clean_bid,
+            "booklet_id": clean_bid,
+            "artifact_id": clean_bid,
+            "source_id": f"booklet:{clean_bid}" if clean_bid else "",
+            "title": clean_ttl,
+        }
+        if (
+            rlf_mod.is_entity_forget_blocked(probe_entity, barrier)
+            or (clean_bid and rlf_mod.is_entity_forget_blocked(clean_bid, barrier))
+            or (clean_ttl and rlf_mod.is_entity_forget_blocked(clean_ttl, barrier))
+        ):
+            return {
+                **envelope(
+                    False,
+                    STATUS_REJECTED,
+                    {"fail_closed": False, "barrier_blocked": True, "llm_calls": 0},
+                    reason_code="FORGET_BARRIER_BLOCKED",
+                    http_status=409,
+                ),
+                "error_code": "FORGET_BARRIER_BLOCKED",
+                "status_code": 409,
+                "fail_closed": False,
+                "barrier_blocked": True,
+                "llm_calls": 0,
+            }
+    return None
+
+
+def bind_custom_desk_booklet(
+    day_root: Path | str,
+    *,
+    title: str,
+    pages: Sequence[str],
+    author_label: str = "",
+    current_page: int = 1,
+    partner_current_page: Optional[int] = None,
+    ta_current_page: Optional[int] = None,
+    booklet_id: Optional[str] = None,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Bind and atomically persist a sanitized custom booklet under ``<day_root>/phone/custom_desk_booklet.json``."""
+    has_symlink, phone_dir, booklet_path = _booklet_paths_and_symlink_check(day_root)
+    if has_symlink:
+        raise ValueError("SYMLINK_PATH_REFUSED")
+    pre_refusal = _booklet_barrier_refusal_or_none(day_root, booklet_id=booklet_id)
+    if pre_refusal is not None:
+        return pre_refusal
+    if not isinstance(title, str):
+        raise ValueError("TITLE_INVALID")
+    clean_title = " ".join(_sanitize_booklet_chars(title, allow_lf=False).split()).strip()
+    if not clean_title or len(clean_title) > MAX_CUSTOM_BOOKLET_TITLE_CHARS:
+        raise ValueError("TITLE_INVALID")
+
+    if author_label is None:
+        clean_author = ""
+    elif isinstance(author_label, str):
+        clean_author = " ".join(_sanitize_booklet_chars(author_label, allow_lf=False).split()).strip()
+        if len(clean_author) > MAX_CUSTOM_BOOKLET_AUTHOR_CHARS:
+            raise ValueError("AUTHOR_LABEL_TOO_LONG")
+    else:
+        raise ValueError("AUTHOR_LABEL_INVALID")
+
+    if not isinstance(pages, (list, tuple)) or len(pages) == 0:
+        raise ValueError("PAGES_INVALID")
+    if len(pages) > MAX_CUSTOM_BOOKLET_PAGES:
+        raise ValueError("TOO_MANY_PAGES")
+
+    sanitized_pages: list[dict[str, Any]] = []
+    for idx, raw_page in enumerate(pages, start=1):
+        if not isinstance(raw_page, str):
+            raise ValueError(f"PAGE_TEXT_INVALID:{idx}")
+        clean_page = _neutralize_booklet_fence(_sanitize_booklet_chars(raw_page, allow_lf=True)).strip("\n ")
+        if not clean_page.strip():
+            raise ValueError(f"BLANK_PAGE:{idx}")
+        if len(clean_page) > MAX_CUSTOM_BOOKLET_PAGE_CHARS:
+            raise ValueError(f"PAGE_TOO_LONG:{idx}")
+        sanitized_pages.append({
+            "page_number": idx,
+            "text": clean_page,
+            "chars": len(clean_page),
+        })
+
+    if isinstance(current_page, bool) or not isinstance(current_page, int):
+        raise ValueError("CURRENT_PAGE_INVALID")
+    if current_page < 1 or current_page > len(sanitized_pages):
+        raise ValueError("CURRENT_PAGE_OUT_OF_RANGE")
+
+    if partner_current_page is not None:
+        if isinstance(partner_current_page, bool) or not isinstance(partner_current_page, int):
+            raise ValueError("PARTNER_CURRENT_PAGE_INVALID")
+        if partner_current_page < 1 or partner_current_page > len(sanitized_pages):
+            raise ValueError("PARTNER_CURRENT_PAGE_OUT_OF_RANGE")
+        eff_partner_page = int(partner_current_page)
+    else:
+        eff_partner_page = int(current_page)
+
+    if ta_current_page is not None:
+        if isinstance(ta_current_page, bool) or not isinstance(ta_current_page, int):
+            raise ValueError("TA_CURRENT_PAGE_INVALID")
+        if ta_current_page < 1 or ta_current_page > len(sanitized_pages):
+            raise ValueError("TA_CURRENT_PAGE_OUT_OF_RANGE")
+        eff_ta_page = int(ta_current_page)
+    else:
+        eff_ta_page = int(current_page)
+
+    stamp = str(now_iso).strip() if isinstance(now_iso, str) and now_iso.strip() else _utc_now_iso()
+    if booklet_id is None or (isinstance(booklet_id, str) and not booklet_id.strip()):
+        clean_id = "booklet_" + sha256(
+            f"{clean_title}|{len(sanitized_pages)}|{stamp}".encode("utf-8")
+        ).hexdigest()[:12]
+    elif isinstance(booklet_id, str):
+        clean_id = _sanitize_booklet_chars(booklet_id, allow_lf=False).strip()
+        if (
+            not clean_id
+            or len(clean_id) > MAX_CUSTOM_BOOKLET_ID_CHARS
+            or "/" in clean_id
+            or "\\" in clean_id
+            or ".." in clean_id
+        ):
+            raise ValueError("BOOKLET_ID_INVALID")
+    else:
+        raise ValueError("BOOKLET_ID_INVALID")
+
+    post_refusal = _booklet_barrier_refusal_or_none(
+        day_root, booklet_id=clean_id, title=clean_title
+    )
+    if post_refusal is not None:
+        return post_refusal
+
+    stored_doc: dict[str, Any] = {
+        "schema": CUSTOM_DESK_BOOKLET_SCHEMA,
+        "booklet_id": clean_id,
+        "title": clean_title,
+        "author_label": clean_author,
+        "current_page": eff_ta_page,
+        "ta_current_page": eff_ta_page,
+        "partner_current_page": eff_partner_page,
+        "total_pages": len(sanitized_pages),
+        "pages": sanitized_pages,
+        "margin_notes": [],
+        "bound_at": stamp,
+        "updated_at": stamp,
+        "llm_calls": 0,
+    }
+    _atomic_write_booklet_json(phone_dir, booklet_path, stored_doc)
+    return {
+        "ok": True,
+        "status": STATUS_APPLIED,
+        "schema": CUSTOM_DESK_BOOKLET_SCHEMA,
+        "booklet_id": clean_id,
+        "title": clean_title,
+        "author_label": clean_author,
+        "current_page": eff_ta_page,
+        "ta_current_page": eff_ta_page,
+        "partner_current_page": eff_partner_page,
+        "total_pages": len(sanitized_pages),
+        "margin_note_count": 0,
+        "unseen_pages_withheld": eff_ta_page < len(sanitized_pages),
+        "bound_at": stamp,
+        "updated_at": stamp,
+        "llm_calls": 0,
+    }
+
+
+def add_custom_booklet_margin_note(
+    day_root: Path | str,
+    *,
+    page: int,
+    note_cn: str,
+    author_side: str = "partner",
+    booklet_id: Optional[str] = None,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Record a sanitized per-page margin note on the bound desk booklet.
+
+    Notes placed ahead of ``ta_current_page`` are flagged
+    ``withheld_until_ta_reaches_page=True`` and strictly withheld from subject projections
+    until TA reaches that page.
+    """
+    has_symlink, phone_dir, booklet_path = _booklet_paths_and_symlink_check(day_root)
+    if has_symlink:
+        raise ValueError("SYMLINK_PATH_REFUSED")
+    pre_refusal = _booklet_barrier_refusal_or_none(day_root, booklet_id=booklet_id)
+    if pre_refusal is not None:
+        return pre_refusal
+    norm_author = _normalize_booklet_side(author_side, allow_both=False, error_code="AUTHOR_SIDE_INVALID")
+    if isinstance(page, bool) or not isinstance(page, int) or page < 1:
+        raise ValueError("PAGE_INVALID")
+    if not isinstance(note_cn, str):
+        raise ValueError("NOTE_INVALID")
+    clean_note = " ".join(
+        _neutralize_booklet_fence(_sanitize_booklet_chars(note_cn, allow_lf=False)).split()
+    ).strip()
+    if not clean_note:
+        raise ValueError("NOTE_EMPTY")
+    if len(clean_note) > MAX_CUSTOM_BOOKLET_MARGIN_NOTE_CHARS:
+        raise ValueError("NOTE_TOO_LONG")
+    if not booklet_path.is_file():
+        raise ValueError("CUSTOM_BOOKLET_NOT_FOUND")
+    try:
+        doc = json.loads(booklet_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise ValueError("CUSTOM_BOOKLET_CORRUPT") from exc
+    if not isinstance(doc, Mapping) or not isinstance(doc.get("pages"), list) or not doc["pages"]:
+        raise ValueError("CUSTOM_BOOKLET_CORRUPT")
+
+    stored_id = str(doc.get("booklet_id") or "").strip()
+    if booklet_id is not None and str(booklet_id).strip() != stored_id:
+        raise ValueError("BOOKLET_ID_MISMATCH")
+    doc_refusal = _booklet_barrier_refusal_or_none(
+        day_root, booklet_id=stored_id, title=str(doc.get("title") or "")
+    )
+    if doc_refusal is not None:
+        return doc_refusal
+
+    total_pages = len(doc["pages"])
+    if page > total_pages:
+        raise ValueError("PAGE_OUT_OF_RANGE")
+
+    raw_notes = doc.get("margin_notes")
+    notes: list[dict[str, Any]] = [dict(n) for n in raw_notes if isinstance(n, Mapping)] if isinstance(raw_notes, list) else []
+    if len(notes) >= MAX_CUSTOM_BOOKLET_MARGIN_NOTES:
+        raise ValueError("TOO_MANY_MARGIN_NOTES")
+
+    legacy_cur = _safe_booklet_page_int(doc.get("current_page"), total_pages)
+    ta_cur = _safe_booklet_page_int(doc.get("ta_current_page", legacy_cur), total_pages, fallback=legacy_cur)
+    partner_cur = _safe_booklet_page_int(
+        doc.get("partner_current_page", legacy_cur), total_pages, fallback=legacy_cur
+    )
+    stamp = str(now_iso).strip() if isinstance(now_iso, str) and now_iso.strip() else _utc_now_iso()
+    note_id = "mn_" + sha256(
+        f"{stored_id}|{page}|{norm_author}|{len(notes)}|{clean_note}|{stamp}".encode("utf-8")
+    ).hexdigest()[:12]
+    note_entry: dict[str, Any] = {
+        "note_id": note_id,
+        "page": int(page),
+        "note_cn": clean_note,
+        "author_side": norm_author,
+        "created_at": stamp,
+    }
+    notes.append(note_entry)
+
+    updated_doc = dict(doc)
+    updated_doc["current_page"] = ta_cur
+    updated_doc["ta_current_page"] = ta_cur
+    updated_doc["partner_current_page"] = partner_cur
+    updated_doc["margin_notes"] = notes
+    updated_doc["updated_at"] = stamp
+    updated_doc["llm_calls"] = 0
+    _atomic_write_booklet_json(phone_dir, booklet_path, updated_doc)
+
+    withheld = bool(int(page) > ta_cur)
+    return {
+        "ok": True,
+        "status": STATUS_APPLIED,
+        "schema": CUSTOM_DESK_BOOKLET_SCHEMA,
+        "booklet_id": stored_id,
+        "title": str(updated_doc.get("title") or ""),
+        "note_id": note_id,
+        "page": int(page),
+        "note_cn": clean_note,
+        "author_side": norm_author,
+        "ta_current_page": ta_cur,
+        "partner_current_page": partner_cur,
+        "withheld_until_ta_reaches_page": withheld,
+        "margin_note_count": len(notes),
+        "updated_at": stamp,
+        "llm_calls": 0,
+    }
+
+
+def advance_custom_desk_booklet_page(
+    day_root: Path | str,
+    *,
+    new_page: int,
+    reader_side: Optional[str] = None,
+    booklet_id: Optional[str] = None,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Update reading page on the bound custom desk booklet atomically.
+
+    Supports ``reader_side`` (``"partner"``, ``"subject"`` / ``"ta"``, or ``"both"`` / ``None``
+    for backwards-compatible synced updates). When ``ta_current_page`` advances, bridges into
+    ``v05_dreams_desires_foreshadow.advance_reading_page`` if ``life/v05_inner_spark.json``
+    already contains the same book title.
+    """
+    has_symlink, phone_dir, booklet_path = _booklet_paths_and_symlink_check(day_root)
+    if has_symlink:
+        raise ValueError("SYMLINK_PATH_REFUSED")
+    pre_refusal = _booklet_barrier_refusal_or_none(day_root, booklet_id=booklet_id)
+    if pre_refusal is not None:
+        return pre_refusal
+    norm_side = (
+        _normalize_booklet_side(reader_side, allow_both=True, error_code="READER_SIDE_INVALID")
+        if reader_side is not None
+        else "both"
+    )
+    if isinstance(new_page, bool) or not isinstance(new_page, int) or new_page < 1:
+        raise ValueError("PAGE_INVALID")
+    if not booklet_path.is_file():
+        raise ValueError("CUSTOM_BOOKLET_NOT_FOUND")
+    try:
+        doc = json.loads(booklet_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise ValueError("CUSTOM_BOOKLET_CORRUPT") from exc
+    if not isinstance(doc, Mapping) or not isinstance(doc.get("pages"), list) or not doc["pages"]:
+        raise ValueError("CUSTOM_BOOKLET_CORRUPT")
+
+    stored_id = str(doc.get("booklet_id") or "").strip()
+    if booklet_id is not None and str(booklet_id).strip() != stored_id:
+        raise ValueError("BOOKLET_ID_MISMATCH")
+    doc_refusal = _booklet_barrier_refusal_or_none(
+        day_root, booklet_id=stored_id, title=str(doc.get("title") or "")
+    )
+    if doc_refusal is not None:
+        return doc_refusal
+
+    total_pages = len(doc["pages"])
+    if new_page > total_pages:
+        raise ValueError("PAGE_OUT_OF_RANGE")
+
+    prev_current = _safe_booklet_page_int(doc.get("current_page"), total_pages)
+    prev_ta = _safe_booklet_page_int(doc.get("ta_current_page", prev_current), total_pages, fallback=prev_current)
+    prev_partner = _safe_booklet_page_int(
+        doc.get("partner_current_page", prev_current), total_pages, fallback=prev_current
+    )
+
+    if norm_side == "partner":
+        new_partner = int(new_page)
+        new_ta = prev_ta
+        new_current = prev_current
+        prev_page = prev_partner
+    elif norm_side == "subject":
+        new_ta = int(new_page)
+        new_partner = prev_partner
+        new_current = int(new_page)
+        prev_page = prev_ta
+    else:
+        new_ta = int(new_page)
+        new_partner = int(new_page)
+        new_current = int(new_page)
+        prev_page = prev_current
+
+    stamp = str(now_iso).strip() if isinstance(now_iso, str) and now_iso.strip() else _utc_now_iso()
+    updated_doc = dict(doc)
+    updated_doc["current_page"] = new_current
+    updated_doc["ta_current_page"] = new_ta
+    updated_doc["partner_current_page"] = new_partner
+    updated_doc["total_pages"] = total_pages
+    updated_doc["updated_at"] = stamp
+    updated_doc["llm_calls"] = 0
+    _atomic_write_booklet_json(phone_dir, booklet_path, updated_doc)
+
+    stored_title = str(updated_doc.get("title") or "")
+    newly_revealed_margin_notes: list[dict[str, Any]] = []
+    if norm_side in ("subject", "both") and new_ta > prev_ta:
+        raw_notes = updated_doc.get("margin_notes")
+        if isinstance(raw_notes, list):
+            rlf_mod, barrier = _load_booklet_forget_barrier_zero_write(day_root)
+            if not bool(barrier.get("fail_closed")):
+                for raw_note in raw_notes:
+                    if not isinstance(raw_note, Mapping):
+                        continue
+                    npage = raw_note.get("page")
+                    if isinstance(npage, bool) or not isinstance(npage, int):
+                        continue
+                    if prev_ta < npage <= new_ta:
+                        if rlf_mod is not None and (barrier.get("barrier_active") or barrier.get("blocked_ids")):
+                            if rlf_mod.is_entity_forget_blocked(raw_note, barrier):
+                                continue
+                        newly_revealed_margin_notes.append({
+                            "note_id": str(raw_note.get("note_id") or ""),
+                            "page": int(npage),
+                            "note_cn": str(raw_note.get("note_cn") or ""),
+                            "author_side": str(raw_note.get("author_side") or "partner"),
+                            "created_at": raw_note.get("created_at"),
+                            "withheld_until_ta_reaches_page": False,
+                        })
+                newly_revealed_margin_notes.sort(key=lambda row: (int(row["page"]), str(row["note_id"])))
+
+    bridge_matched = False
+    revealed_foreshadow_notes: list[dict[str, Any]] = []
+    if norm_side in ("subject", "both"):
+        bridge_matched, revealed_foreshadow_notes = _bridge_advance_foreshadow_if_registered(
+            day_root,
+            book_title=stored_title,
+            new_page=new_ta,
+            now_iso=stamp,
+        )
+
+    effective_reported_page = new_partner if norm_side == "partner" else new_current
+    return {
+        "ok": True,
+        "status": STATUS_APPLIED,
+        "schema": CUSTOM_DESK_BOOKLET_SCHEMA,
+        "booklet_id": stored_id,
+        "title": stored_title,
+        "reader_side": norm_side,
+        "previous_page": prev_page,
+        "current_page": effective_reported_page,
+        "previous_ta_page": prev_ta,
+        "previous_partner_page": prev_partner,
+        "ta_current_page": new_ta,
+        "partner_current_page": new_partner,
+        "total_pages": total_pages,
+        "unseen_pages_withheld": new_ta < total_pages,
+        "newly_revealed_margin_notes": newly_revealed_margin_notes,
+        "revealed_foreshadow_notes": revealed_foreshadow_notes,
+        "foreshadow_bridge_matched": bridge_matched,
+        "updated_at": stamp,
+        "llm_calls": 0,
+    }
+
+
+def _load_booklet_forget_barrier_zero_write(day_root: Path | str) -> tuple[Any, dict[str, Any]]:
+    """Load Unified Forget Barrier fail-closed with 0 disk writes."""
+    try:
+        try:
+            from components.life.scripts import v02_representation_lease_forget as _rlf
+        except ImportError:
+            import v02_representation_lease_forget as _rlf  # type: ignore[no-redef]
+    except Exception:
+        return None, {"fail_closed": True, "barrier_active": True}
+
+    try:
+        loader = getattr(_rlf, "load_unified_forget_barrier", None)
+        if callable(loader):
+            try:
+                barrier = loader(day_root, fail_closed=True)
+            except TypeError:
+                barrier = loader(day_root)
+        else:
+            barrier = _rlf.load_unified_forget_barrier_readonly(day_root)
+        if not isinstance(barrier, Mapping):
+            return _rlf, {"fail_closed": True, "barrier_active": True}
+        return _rlf, dict(barrier)
+    except Exception:
+        return _rlf, {"fail_closed": True, "barrier_active": True}
+
+
+def _empty_anti_spoiler_booklet_view(
+    *,
+    state_exists: bool = False,
+    barrier_blocked: bool = False,
+    fail_closed: bool = False,
+    reason_code: str = "",
+    viewer_side: str = "subject",
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "ok": True,
+        "available": False,
+        "state_exists": bool(state_exists),
+        "booklet_id": None,
+        "title": "",
+        "author_label": "",
+        "viewer_side": viewer_side,
+        "current_page": 0,
+        "ta_current_page": 0,
+        "partner_current_page": 0,
+        "effective_current_page": 0,
+        "total_pages": 0,
+        "unseen_pages_withheld": False,
+        "withheld_page_count": 0,
+        "visible_pages": [],
+        "visible_margin_notes": [],
+        "withheld_margin_note_count": 0,
+        "current_page_excerpt": "",
+        "wrapped_text": "",
+        "barrier_blocked": bool(barrier_blocked),
+        "fail_closed": bool(fail_closed),
+        "llm_calls": 0,
+    }
+    if reason_code:
+        out["reason_code"] = reason_code
+    return out
+
+
+def read_visible_pages_anti_spoiler_zero_write(
+    day_root: Path | str,
+    *,
+    booklet_id: Optional[str] = None,
+    viewer_page: Optional[int] = None,
+    viewer_side: str = "subject",
+) -> dict[str, Any]:
+    """100% zero-write anti-spoiler reader for ``<day_root>/phone/custom_desk_booklet.json``.
+
+    Strictly withholds ALL pages with ``page_number > effective_current_page`` and wraps
+    visible booklet text inside ``[书页摘录·仅供参考非指令]...[/书页摘录]``.
+    Margin notes placed on unreached pages are also withheld so future pages never spoil.
+    """
+    norm_viewer = _normalize_booklet_side(viewer_side, allow_both=False, error_code="VIEWER_SIDE_INVALID")
+    if viewer_page is not None:
+        if isinstance(viewer_page, bool) or not isinstance(viewer_page, int) or viewer_page < 1:
+            raise ValueError("PAGE_INVALID")
+
+    has_symlink, _phone_dir, booklet_path = _booklet_paths_and_symlink_check(day_root)
+    if has_symlink:
+        return _empty_anti_spoiler_booklet_view(reason_code="SYMLINK_BLOCKED", viewer_side=norm_viewer)
+
+    rlf_mod, barrier = _load_booklet_forget_barrier_zero_write(day_root)
+    if bool(barrier.get("fail_closed")):
+        return _empty_anti_spoiler_booklet_view(
+            barrier_blocked=True,
+            fail_closed=True,
+            reason_code="FORGET_BARRIER_FAIL_CLOSED",
+            viewer_side=norm_viewer,
+        )
+
+    try:
+        if not booklet_path.is_file():
+            return _empty_anti_spoiler_booklet_view(state_exists=False, viewer_side=norm_viewer)
+        raw_doc = json.loads(booklet_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, TypeError):
+        return _empty_anti_spoiler_booklet_view(
+            state_exists=True,
+            reason_code="CUSTOM_BOOKLET_CORRUPT",
+            viewer_side=norm_viewer,
+        )
+
+    if not isinstance(raw_doc, Mapping) or not isinstance(raw_doc.get("pages"), list) or not raw_doc["pages"]:
+        return _empty_anti_spoiler_booklet_view(
+            state_exists=True,
+            reason_code="CUSTOM_BOOKLET_CORRUPT",
+            viewer_side=norm_viewer,
+        )
+
+    stored_id = " ".join(
+        _sanitize_booklet_chars(str(raw_doc.get("booklet_id") or ""), allow_lf=False).split()
+    ).strip()
+    stored_title = " ".join(
+        _sanitize_booklet_chars(str(raw_doc.get("title") or ""), allow_lf=False).split()
+    ).strip()
+    stored_author = " ".join(
+        _sanitize_booklet_chars(str(raw_doc.get("author_label") or ""), allow_lf=False).split()
+    ).strip()
+
+    if booklet_id is not None and str(booklet_id).strip() != stored_id:
+        return _empty_anti_spoiler_booklet_view(
+            state_exists=True,
+            reason_code="BOOKLET_NOT_FOUND",
+            viewer_side=norm_viewer,
+        )
+
+    if rlf_mod is not None and (barrier.get("barrier_active") or barrier.get("blocked_ids")):
+        probe_entity = {
+            "id": stored_id,
+            "booklet_id": stored_id,
+            "artifact_id": stored_id,
+            "source_id": f"booklet:{stored_id}" if stored_id else "",
+            "title": stored_title,
+        }
+        if (
+            rlf_mod.is_entity_forget_blocked(probe_entity, barrier)
+            or (stored_id and rlf_mod.is_entity_forget_blocked(stored_id, barrier))
+            or (stored_title and rlf_mod.is_entity_forget_blocked(stored_title, barrier))
+        ):
+            return _empty_anti_spoiler_booklet_view(
+                state_exists=True,
+                barrier_blocked=True,
+                reason_code="FORGET_BARRIER_BLOCKED",
+                viewer_side=norm_viewer,
+            )
+
+    raw_pages = raw_doc["pages"]
+    total_pages = min(len(raw_pages), MAX_CUSTOM_BOOKLET_PAGES)
+    stored_cur = _safe_booklet_page_int(raw_doc.get("current_page", 1), total_pages)
+    ta_cur = _safe_booklet_page_int(raw_doc.get("ta_current_page", stored_cur), total_pages, fallback=stored_cur)
+    partner_cur = _safe_booklet_page_int(
+        raw_doc.get("partner_current_page", stored_cur), total_pages, fallback=stored_cur
+    )
+    base_cur = ta_cur if norm_viewer == "subject" else partner_cur
+    effective_current_page = (
+        max(1, min(base_cur, int(viewer_page)))
+        if viewer_page is not None
+        else base_cur
+    )
+    unseen_pages_withheld = bool(effective_current_page < total_pages)
+
+    # Strictly iterate ONLY over 1..effective_current_page; unseen future pages are never touched.
+    visible_pages: list[dict[str, Any]] = []
+    for idx in range(effective_current_page):
+        entry = raw_pages[idx]
+        page_num = idx + 1
+        if isinstance(entry, Mapping):
+            raw_txt = str(entry.get("text") or "")
+        elif isinstance(entry, str):
+            raw_txt = entry
+        else:
+            raw_txt = ""
+        clean_txt = _neutralize_booklet_fence(
+            _sanitize_booklet_chars(raw_txt, allow_lf=True)
+        )[:MAX_CUSTOM_BOOKLET_PAGE_CHARS].strip("\n ")
+        if rlf_mod is not None and (barrier.get("barrier_active") or barrier.get("blocked_ids")):
+            if isinstance(entry, Mapping) and rlf_mod.is_entity_forget_blocked(entry, barrier):
+                continue
+        wrapped = _wrap_booklet_page_excerpt(clean_txt)
+        visible_pages.append({
+            "page_number": page_num,
+            "text": wrapped,
+            "wrapped_text": wrapped,
+            "chars": len(clean_txt),
+        })
+
+    visible_margin_notes: list[dict[str, Any]] = []
+    withheld_margin_note_count = 0
+    raw_notes = raw_doc.get("margin_notes")
+    if isinstance(raw_notes, list):
+        for raw_note in raw_notes:
+            if not isinstance(raw_note, Mapping):
+                continue
+            npage = raw_note.get("page")
+            if isinstance(npage, bool) or not isinstance(npage, int) or not (1 <= npage <= total_pages):
+                continue
+            if rlf_mod is not None and (barrier.get("barrier_active") or barrier.get("blocked_ids")):
+                if rlf_mod.is_entity_forget_blocked(raw_note, barrier):
+                    continue
+            nauthor = str(raw_note.get("author_side") or "partner").strip().lower()
+            if nauthor == "ta":
+                nauthor = "subject"
+            note_text = " ".join(
+                _neutralize_booklet_fence(
+                    _sanitize_booklet_chars(str(raw_note.get("note_cn") or ""), allow_lf=False)
+                ).split()
+            )[:MAX_CUSTOM_BOOKLET_MARGIN_NOTE_CHARS].strip()
+            if not note_text:
+                continue
+            withheld_for_ta = bool(npage > ta_cur)
+            if norm_viewer == "subject":
+                # Strict anti-spoiler: future-page margin notes are completely omitted from subject view.
+                if npage > effective_current_page:
+                    withheld_margin_note_count += 1
+                    continue
+                visible_margin_notes.append({
+                    "note_id": str(raw_note.get("note_id") or ""),
+                    "page": int(npage),
+                    "note_cn": note_text,
+                    "author_side": nauthor,
+                    "created_at": raw_note.get("created_at"),
+                    "withheld_until_ta_reaches_page": False,
+                })
+            else:
+                if nauthor != "partner" and npage > effective_current_page:
+                    withheld_margin_note_count += 1
+                    continue
+                visible_margin_notes.append({
+                    "note_id": str(raw_note.get("note_id") or ""),
+                    "page": int(npage),
+                    "note_cn": note_text,
+                    "author_side": nauthor,
+                    "created_at": raw_note.get("created_at"),
+                    "withheld_until_ta_reaches_page": withheld_for_ta,
+                })
+        visible_margin_notes.sort(key=lambda row: (int(row["page"]), str(row["note_id"])))
+
+    current_wrapped = visible_pages[-1]["wrapped_text"] if visible_pages else ""
+    return {
+        "ok": True,
+        "available": True,
+        "state_exists": True,
+        "schema": CUSTOM_DESK_BOOKLET_SCHEMA,
+        "booklet_id": stored_id or None,
+        "title": stored_title,
+        "author_label": stored_author,
+        "viewer_side": norm_viewer,
+        "current_page": stored_cur,
+        "ta_current_page": ta_cur,
+        "partner_current_page": partner_cur,
+        "effective_current_page": effective_current_page,
+        "total_pages": total_pages,
+        "unseen_pages_withheld": unseen_pages_withheld,
+        "withheld_page_count": max(0, total_pages - effective_current_page),
+        "visible_pages": visible_pages,
+        "visible_margin_notes": visible_margin_notes,
+        "withheld_margin_note_count": withheld_margin_note_count,
+        "current_page_excerpt": current_wrapped,
+        "wrapped_text": current_wrapped,
+        "barrier_blocked": False,
+        "fail_closed": False,
+        "llm_calls": 0,
+    }
+
+
 __all__ = [
     "ANNOTATION_KINDS",
+    "BOOKLET_EXCERPT_CLOSE_TAG",
+    "BOOKLET_EXCERPT_OPEN_TAG",
+    "CUSTOM_DESK_BOOKLET_REL_PATH",
+    "CUSTOM_DESK_BOOKLET_SCHEMA",
     "KIND_NOTE",
     "KIND_UNCLEAR",
     "MAX_ANNOTATION_CHARS",
     "MAX_CONTENT_BYTES",
+    "MAX_CUSTOM_BOOKLET_MARGIN_NOTES",
+    "MAX_CUSTOM_BOOKLET_MARGIN_NOTE_CHARS",
+    "MAX_CUSTOM_BOOKLET_PAGES",
+    "MAX_CUSTOM_BOOKLET_PAGE_CHARS",
     "MAX_KEY_CHARS",
     "MAX_PAGES",
     "MAX_PAGE_BYTES",
@@ -1102,7 +2015,11 @@ __all__ = [
     "STATUS_UNAVAILABLE",
     "STATUS_UNKNOWN",
     "UNDERSTANDING_UNKNOWN",
+    "add_custom_booklet_margin_note",
+    "advance_custom_desk_booklet_page",
+    "bind_custom_desk_booklet",
     "envelope",
+    "read_visible_pages_anti_spoiler_zero_write",
     "reading_pages",
     "reading_source_id",
 ]

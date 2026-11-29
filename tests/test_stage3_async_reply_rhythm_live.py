@@ -750,7 +750,7 @@ class Stage3AsyncReplyRhythmLiveTest(unittest.TestCase):
 
         self.assertEqual(len(phone_tool.LIFE_UPDATE_SURFACES), 37)
         self.assertEqual(len(chiyo_plugin._PHONE_AND_WORLD_GUIDANCE), 1199)
-        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 2800)
         self.assertEqual(len(soak_runner.GET_ROUTES), 24)
 
     def test_08_ack_state_machine_not_ready_and_already_settled_guards(self) -> None:

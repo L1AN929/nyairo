@@ -142,7 +142,7 @@ def _load_chiyo_plugin_guidance_len() -> int:
 class TestFrozenInvariantsAndHygiene(unittest.TestCase):
     def test_01_frozen_invariants_and_owned_file_hygiene(self) -> None:
         self.assertEqual(len(phone_tool.LIFE_UPDATE_SURFACES), 37)
-        self.assertEqual(lived_context_bridge.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lived_context_bridge.MAX_LIVED_CONTEXT_CHARS, 2800)
         self.assertEqual(_load_chiyo_plugin_guidance_len(), 1199)
         self.assertNotIn("v02_runtime_migration", phone_tool.PRIVATE_ARTIFACT_ACTIONS)
         self.assertNotIn("v02_runtime_migration", phone_tool.LIFE_UPDATE_PRIVATE_SURFACES)

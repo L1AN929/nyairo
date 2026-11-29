@@ -60,9 +60,226 @@ def normalise_text(value: Any) -> str:
     return re.sub(r"\s+", " ", str(value or "").strip().lower())
 
 
+#: Tokeniser used for local, zero-LLM lexical matching.  A CJK run is kept whole so a
+#: two-character phrase is never silently split into unrelated single characters.
+_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+|[一-鿿]+")
+_CJK_RE = re.compile(r"[一-鿿]+")
+
+#: Trivial English/ASCII words that carry no retrieval signal on their own.
+_STOPWORDS = frozenset({
+    "the", "a", "an", "and", "or", "but", "if", "then", "than", "that", "this",
+    "these", "those", "is", "are", "was", "were", "be", "been", "being", "am",
+    "do", "does", "did", "done", "have", "has", "had", "i", "me", "my", "we",
+    "our", "you", "your", "he", "she", "it", "they", "them", "his", "her",
+    "its", "their", "to", "of", "in", "on", "at", "for", "with", "about",
+    "from", "by", "as", "so", "not", "no", "yes", "what", "when", "where",
+    "who", "how", "why", "which", "there", "here", "again", "just", "very",
+    "can", "could", "would", "should", "will", "shall", "may", "might", "must",
+    "up", "down", "out", "off", "over", "under", "one", "two", "also", "any",
+    "all", "some", "more", "most", "much", "many", "own", "same", "such",
+})
+
+#: Common Chinese bigrams that would otherwise create coincidental overlap between
+#: unrelated turns ("今天", "什么", "一下", ...).  Filtering them keeps recall precise.
+_STOP_BIGRAMS = frozenset({
+    "今天", "明天", "昨天", "现在", "刚才", "当时", "什么", "怎么", "怎样",
+    "为什么", "一下", "我们", "你们", "他们", "自己", "这个", "那个", "这些",
+    "那些", "这里", "那里", "时候", "地方", "东西", "觉得", "知道",
+    "可以", "应该", "可能", "还是", "就是", "只是", "不过", "然后", "因为",
+    "所以", "但是", "如果", "已经", "没有", "不是", "一个", "一些", "有点",
+    "真的", "其实", "比较", "非常", "特别", "一直", "一起", "之后", "之前",
+})
+
+#: Small, high-precision paraphrase map for local lexical recall.  Every group is a
+#: set of interchangeable surface forms; nothing here is a semantic model call.
+_SYNONYM_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({"之前", "以前", "上次", "上回", "前阵子", "早先", "当时", "那会儿",
+               "previously", "earlier", "before", "last time", "back then", "used to"}),
+    frozenset({"图书馆", "书店", "书铺", "借书", "看书", "library", "bookstore", "bookshop"}),
+    frozenset({"记得", "记得吗", "说过", "提到过", "提过", "讲过", "聊过", "答应过",
+               "remember", "mentioned", "promised", "said"}),
+    frozenset({"练习", "练", "训练", "practice", "practiced", "training"}),
+    frozenset({"手作", "手工", "做东西", "craft", "handmade", "making"}),
+    frozenset({"心情", "感受", "感觉", "情绪", "feel", "feeling", "mood", "emotion"}),
+    frozenset({"变化", "改变", "不一样", "区别", "change", "changed", "different"}),
+    frozenset({"习惯", "规律", "经常", "总是", "habit", "pattern", "usually"}),
+    frozenset({"答应", "承诺", "说好", "约定", "promise", "promised", "agreed"}),
+    frozenset({"工作", "上班", "做事", "work", "working", "job"}),
+    frozenset({"读", "阅读", "看", "read", "reading"}),
+)
+
+
+def _is_cjk_run(value: str) -> bool:
+    return bool(value) and _CJK_RE.fullmatch(value) is not None
+
+
+def cjk_bigrams(text: str) -> List[str]:
+    """Overlapping two-character CJK grams, deduplicated and order-preserving."""
+
+    grams: List[str] = []
+    for run in _CJK_RE.findall(normalise_text(text)):
+        if len(run) < 2:
+            continue
+        for index in range(len(run) - 1):
+            gram = run[index:index + 2]
+            if gram not in _STOP_BIGRAMS:
+                grams.append(gram)
+    return list(dict.fromkeys(grams))
+
+
+def meaningful_terms(text: str, *, limit: int = 48) -> List[str]:
+    """Deterministic stopword-filtered keywords plus CJK bigrams for one text.
+
+    Only local regex work is used: no embeddings, no network, no model call.
+    """
+
+    values: List[str] = []
+    for token in _TOKEN_RE.findall(normalise_text(text)):
+        if _is_cjk_run(token):
+            if 2 <= len(token) <= 8 and token not in _STOP_BIGRAMS:
+                values.append(token)
+            values.extend(cjk_bigrams(token))
+        elif len(token) >= 2 and token not in _STOPWORDS:
+            values.append(token)
+    return list(dict.fromkeys(values))[:limit]
+
+
+def candidate_cue_terms(text: str, *, limit: int = 48) -> List[str]:
+    """Cue terms derived from a candidate's own content (never from the trigger)."""
+
+    return meaningful_terms(text, limit=limit)
+
+
+def _synonym_group(term: str) -> Optional[frozenset[str]]:
+    normalised = normalise_text(term)
+    if not normalised:
+        return None
+    for group in _SYNONYM_GROUPS:
+        if normalised in group:
+            return group
+    return None
+
+
+def _synonym_overlap(haystack: str, term: str) -> bool:
+    group = _synonym_group(term)
+    if group is None:
+        return False
+    normalised = normalise_text(term)
+    return any(member != normalised and member in haystack for member in group)
+
+
 def contains_term(text: str, term: str) -> bool:
+    """True when ``text`` contains ``term`` exactly, by CJK bigram, or by paraphrase.
+
+    The exact-substring check stays first so callers keep their previous semantics;
+    bigram/synonym fallbacks only add high-precision recall for natural language.
+    """
+
     normalised_term = normalise_text(term)
-    return bool(normalised_term) and normalised_term in normalise_text(text)
+    if not normalised_term:
+        return False
+    haystack = normalise_text(text)
+    if normalised_term in haystack:
+        return True
+    if _is_cjk_run(normalised_term) and len(normalised_term) >= 2:
+        grams = cjk_bigrams(normalised_term)
+        if grams and any(gram in haystack for gram in grams):
+            return True
+    return _synonym_overlap(haystack, normalised_term)
+
+
+def score_episode_relevance(
+    query: str,
+    candidate_text: str,
+    cue_terms: Sequence[str] = (),
+    *,
+    source_max_sequence: int = 0,
+    max_sequence: int = 0,
+) -> JsonObject:
+    """Bounded deterministic relevance score between a query and one episode.
+
+    Keyword hits dominate, CJK bigrams add phrase recall, the small synonym map adds
+    paraphrase recall, and recency is only a bounded tie-breaker (at most 0.75).
+    """
+
+    normalised_query = normalise_text(query)
+    if not normalised_query:
+        return {
+            "score": 0.0,
+            "keyword_hits": [],
+            "bigram_hits": [],
+            "synonym_hits": [],
+            "recency_boost": 0.0,
+        }
+    haystack = normalise_text(candidate_text) + " " + normalise_text(" ".join(cue_terms))
+    haystack_bigrams = set(cjk_bigrams(haystack))
+
+    query_terms = meaningful_terms(normalised_query, limit=32)
+    keyword_hits = [term for term in query_terms if term in haystack]
+    bigram_hits = [gram for gram in cjk_bigrams(normalised_query) if gram in haystack_bigrams]
+    synonym_hits = [
+        term for term in dict.fromkeys(query_terms)
+        if term not in haystack and _synonym_overlap(haystack, term)
+    ]
+
+    keyword_score = min(len(keyword_hits), 6) * 3.0
+    bigram_score = min(len(bigram_hits), 8) * 1.5
+    synonym_score = min(len(synonym_hits), 4) * 2.5
+    recency_boost = 0.0
+    if max_sequence > 0 and source_max_sequence > 0:
+        recency_boost = 0.75 * min(1.0, float(source_max_sequence) / float(max_sequence))
+    return {
+        "score": round(keyword_score + bigram_score + synonym_score + recency_boost, 6),
+        "keyword_hits": keyword_hits[:8],
+        "bigram_hits": bigram_hits[:12],
+        "synonym_hits": synonym_hits[:6],
+        "recency_boost": round(recency_boost, 6),
+    }
+
+
+def rank_candidates_by_relevance(
+    query: str,
+    candidates: Sequence[Mapping[str, Any]],
+    eligible_episode_ids: Iterable[str],
+) -> Tuple[Optional[JsonObject], JsonObject, List[JsonObject]]:
+    """Rank eligible episode candidates by relevance, recency, then stable id.
+
+    Returns ``(selected_candidate, selected_relevance, ranked_rows)``.  With no
+    eligible candidates the selection is ``None``.  Ties fall back to the most recent
+    episode and then to ``episode_id`` ordering, so the result is deterministic even
+    when the query has no tokens at all.
+    """
+
+    eligible = set(str(item) for item in eligible_episode_ids)
+    pool = [candidate for candidate in candidates if str(candidate.get("episode_id")) in eligible]
+    if not pool:
+        return None, {"score": 0.0, "reason": "NO_ELIGIBLE_EPISODE"}, []
+    max_sequence = max(int(candidate.get("source_max_sequence") or 0) for candidate in pool)
+    ranked: List[JsonObject] = []
+    for candidate in pool:
+        relevance = score_episode_relevance(
+            query,
+            str(candidate.get("content") or ""),
+            [str(term) for term in (candidate.get("cue_terms") or ())],
+            source_max_sequence=int(candidate.get("source_max_sequence") or 0),
+            max_sequence=max_sequence,
+        )
+        ranked.append({
+            "candidate": candidate,
+            "episode_id": str(candidate.get("episode_id") or ""),
+            "source_max_sequence": int(candidate.get("source_max_sequence") or 0),
+            "relevance": relevance,
+        })
+    ranked.sort(key=lambda row: (
+        -float(row["relevance"]["score"]),
+        -int(row["source_max_sequence"]),
+        str(row["episode_id"]),
+    ))
+    selected_row = ranked[0]
+    selected_relevance = dict(selected_row["relevance"])
+    selected_relevance["selected_episode_id"] = selected_row["episode_id"]
+    selected_relevance["ranked_episode_ids"] = [row["episode_id"] for row in ranked]
+    return selected_row["candidate"], selected_relevance, ranked
 
 
 def budget_limit(name: str) -> int:
@@ -102,6 +319,15 @@ class FixtureCandidateProvider(CandidateProvider):
             )
             lexical_terms = [term for term in cue_terms if contains_term(query, term)]
             entity_terms = [entity for entity in entities if contains_term(query, entity)]
+            normalised_query = normalise_text(query)
+            normalised_source = normalise_text(content + " " + " ".join(cue_terms))
+            query_bigrams = cjk_bigrams(normalised_query)
+            source_bigrams = set(cjk_bigrams(normalised_source))
+            bigram_terms = [gram for gram in query_bigrams if gram in source_bigrams]
+            synonym_terms = [
+                term for term in meaningful_terms(normalised_query, limit=32)
+                if term not in normalised_source and _synonym_overlap(normalised_source, term)
+            ]
             temporal_relevance = candidate.get("temporal_relevance", "none")
             generated.append(
                 {
@@ -121,13 +347,17 @@ class FixtureCandidateProvider(CandidateProvider):
                     "signals": {
                         "lexical_terms": lexical_terms,
                         "entity_terms": entity_terms,
+                        "bigram_terms": bigram_terms,
+                        "synonym_terms": synonym_terms,
                         "lexical_match": bool(lexical_terms),
                         "entity_match": bool(entity_terms),
+                        "bigram_match": bool(bigram_terms),
+                        "synonym_match": bool(synonym_terms),
                         "temporal_match": temporal_relevance == "match",
                         "temporal_mismatch": temporal_relevance == "mismatch",
                         "visible_duplicate": visible_duplicate,
                         "adjacent_to_visible": bool(candidate.get("adjacent_to_visible", False)),
-                        "query_match": bool(lexical_terms or entity_terms),
+                        "query_match": bool(lexical_terms or entity_terms or bigram_terms or synonym_terms),
                     },
                 }
             )

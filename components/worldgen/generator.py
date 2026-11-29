@@ -16,6 +16,7 @@ LLM 只负责内容丰富度（可选）；同一种子 + 模板 + 生成器版�
 
 from __future__ import annotations
 
+import copy
 import json
 import random
 import re
@@ -215,7 +216,7 @@ _MATTER_VESSEL_KEYWORDS = (
 )
 _MATTER_DRINK_KEYWORDS = ("tea", "coffee", "milk", "茶", "咖啡", "奶")
 _MATTER_PREPARED_KEYWORDS = ("bread", "cake", "soup", "noodle", "烘焙", "面", "汤")
-_MATTER_INGREDIENT_KEYWORDS = ("fish", "fruit", "lemon", "egg", "鱼", "果", "蛋", "菜")
+_MATTER_INGREDIENT_KEYWORDS = ("fish", "fruit", "lemon", "egg", "\u9c7c", "果", "蛋", "菜")
 _MATTER_CONTAINER_KEYWORDS = (
     "cabinet", "table", "desk", "shelf", "counter", "drawer",
     "柜", "桌", "架", "台", "屉",
@@ -908,6 +909,14 @@ def generate_world(
             entries["world"]["home_layout"] = [
                 room["room_id"] for room in home_loc["rooms"]
             ]
+        if isinstance(template.get("local_bylaws"), dict):
+            lb = template["local_bylaws"]
+            entries["world"]["local_bylaws"] = [
+                str(lb.get("supply_lifeline") or ""),
+                str(lb.get("town_biorhythm") or ""),
+                "rain_covered_arcade" if lb.get("rain_covered_arcade") else "open_air_street",
+                "street_trust_corners",
+            ]
     if proposal and proposal.get("area_life"):
         for zone_name, life in proposal["area_life"].items():
             entries.setdefault("world", {}).setdefault("zone_life", []).append(f"{zone_name}：{life}")
@@ -983,7 +992,7 @@ def generate_world(
         description = f"{name}——{proposal['style']}"
         if proposal.get("culture"):
             description += proposal["culture"]
-    world_doc = {
+    world_doc: dict[str, Any] = {
         "schema_version": schema.WORLD_SCHEMA,
         "world_id": world_id,
         "name": name,
@@ -993,6 +1002,10 @@ def generate_world(
         "generator_version": GENERATOR_VERSION,
         "description": description,
     }
+    if template.get("local_bylaws") is not None:
+        world_doc["local_bylaws"] = copy.deepcopy(template["local_bylaws"])
+    if template.get("blank_lot_evolution") is not None:
+        world_doc["blank_lot_evolution"] = copy.deepcopy(template["blank_lot_evolution"])
     topology_doc = {
         "schema_version": schema.TOPOLOGY_SCHEMA,
         "locations": topology["locations"],
@@ -1167,12 +1180,1129 @@ def hatch_world_from_three_inputs(
     )
 
 
+RING_UNLOCKS_SCHEMA = "world.ring_unlocks.v1"
+RING_UNLOCKS_REL_PATH: tuple[str, str] = ("world", "world_ring_unlocks.json")
+_DEFAULT_TZ_BIZ = None
+
+
+def _ring_tz():
+    from datetime import timedelta, timezone
+
+    return timezone(timedelta(hours=8))
+
+
+def _format_ring_now(now_iso: Optional[str] = None) -> str:
+    from datetime import datetime
+
+    tz = _ring_tz()
+    if now_iso is None:
+        return datetime.now(tz=tz).isoformat(timespec="seconds")
+    raw = str(now_iso).strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=tz)
+        return dt.astimezone(tz).isoformat(timespec="seconds")
+    except ValueError:
+        return datetime.now(tz=tz).isoformat(timespec="seconds")
+
+
+def _ring_root_and_path(day_root: Path | str) -> tuple[Path, Path, Path]:
+    raw_root = Path(day_root)
+    try:
+        resolved_root = raw_root.resolve()
+    except OSError:
+        resolved_root = raw_root
+    target = raw_root.joinpath(*RING_UNLOCKS_REL_PATH)
+    return raw_root, resolved_root, target
+
+
+def _ring_has_symlink_readonly(raw_root: Path, resolved_root: Path, target: Path) -> bool:
+    try:
+        if raw_root.is_symlink():
+            return True
+        if raw_root.exists() and raw_root.resolve() != resolved_root:
+            return True
+        cur = target
+        while True:
+            if cur.is_symlink():
+                return True
+            if cur == raw_root or cur.parent == cur:
+                break
+            cur = cur.parent
+    except OSError:
+        return True
+    return False
+
+
+def _load_ring_barrier_fail_closed(resolved_root: Path) -> dict[str, Any]:
+    import sys
+
+    try:
+        from components.life.scripts import v02_representation_lease_forget as _rlf
+    except Exception:
+        life_dir = Path(__file__).resolve().parents[1] / "life" / "scripts"
+        if str(life_dir) not in sys.path:
+            sys.path.insert(0, str(life_dir))
+        try:
+            import v02_representation_lease_forget as _rlf  # type: ignore[no-redef]
+        except Exception:
+            return {"fail_closed": True}
+    try:
+        res = _rlf.load_unified_forget_barrier_readonly(resolved_root)
+        return dict(res) if isinstance(res, dict) else {"fail_closed": True}
+    except Exception:
+        return {"fail_closed": True}
+
+
+def _atomic_write_ring_json_0600(
+    raw_root: Path,
+    resolved_root: Path,
+    target: Path,
+    payload: dict[str, Any],
+) -> None:
+    import os
+    import tempfile
+
+    if _ring_has_symlink_readonly(raw_root, resolved_root, target):
+        raise RuntimeError("RING_UNLOCKS_UNSAFE_SYMLINK")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.parent.is_symlink() or (target.exists() and target.is_symlink()):
+        raise RuntimeError("RING_UNLOCKS_UNSAFE_SYMLINK")
+    encoded = (
+        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    ).encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent)
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp_path, target)
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def _infer_starter_object_meta(name_cn: str, idx: int) -> tuple[str, bool, str]:
+    clean = str(name_cn or "").strip()
+    if any(tok in clean for tok in ("本", "记", "纸", "画册", "速写", "信", "书")):
+        return "notebook", True, f"伴随开荒一起摆在桌边的随身本册「{clean}」。"
+    if any(tok in clean for tok in ("灯", "盏", "夜灯")):
+        return "lamp", False, f"伴随开荒一起点在桌面的一盏「{clean}」。"
+    if any(tok in clean for tok in ("杯", "茶", "壶", "碗")):
+        return "vessel", False, f"顺手摆在桌上的常用器皿「{clean}」。"
+    if idx == 0:
+        return "keepsake", False, f"伴随落地带在身边的「{clean}」。"
+    return "decor", False, f"放在起居桌边留作日常陪伴的「{clean}」。"
+
+
+def materialize_hatched_package(
+    generated: GeneratedWorldState,
+    out_dir: Path,
+    *,
+    seed: int,
+) -> dict[str, Path]:
+    """将 ``GeneratedWorldState`` 实体化为严格符合世界包契约的完整包目录。
+
+    输出 ``world.json`` / ``topology.json`` / ``rules.json`` / ``npcs.json`` /
+    ``ambient.json`` / ``objects.json`` / ``content.json`` 与 ``MANIFEST.json``，
+    把三圈 ``ring_tier`` 元数据与 ``urban_apartment`` 封窗 ``balcony`` 晾晒区
+    写进受支持字段并经 ``validator.validate`` 校验后落盘，可直接由
+    ``components/worldgen/loader.py`` 加载。
+    """
+
+    from . import validator as _pkg_validator
+
+    out_path = Path(out_dir)
+    if ".." in out_path.parts:
+        raise schema.WorldPackageError("UNSAFE_PATH_TRAVERSAL: out_dir 禁止包含 '..'")
+    cur_anc = out_path
+    while True:
+        try:
+            if cur_anc.is_symlink():
+                raise schema.WorldPackageError(f"UNSAFE_SYMLINK: {cur_anc}")
+        except OSError as exc:
+            raise schema.WorldPackageError(f"UNSAFE_SYMLINK: {cur_anc}") from exc
+        if cur_anc.parent == cur_anc:
+            break
+        cur_anc = cur_anc.parent
+    for fname in (*schema.PACKAGE_FILES, schema.SCENE_FILE, "MANIFEST.json"):
+        tf = out_path / fname
+        try:
+            if tf.is_symlink():
+                raise schema.WorldPackageError(f"UNSAFE_SYMLINK: {tf}")
+        except OSError as exc:
+            raise schema.WorldPackageError(f"UNSAFE_SYMLINK: {tf}") from exc
+    norm_seed = abs(int(seed)) % (2**31 - 1) or 1
+    theme = normalize_theme(generated.terrain_base)
+    template = load_theme(theme)
+    drying_zone = (
+        "balcony"
+        if (generated.outdoor_drying_zone == "balcony" or theme == "urban_apartment")
+        else str(generated.outdoor_drying_zone or "courtyard")
+    )
+
+    terrain_names = {
+        "urban_apartment": "高楼街区公寓",
+        "coastal_town": "海湾小街",
+        "mountain_town": "山阶温泉小街",
+        "rural_farming": "稻田水渠村巷",
+        "residential_town": "住处周边街巷",
+    }
+    world_name = terrain_names.get(theme, "新落脚小街")
+    climate_names = {
+        "humid_breezy": "带潮气与风声的常住气候",
+        "misty_cool": "偏凉薄雾的安静气候",
+        "mild_clear": "温和晴朗的日常气候",
+    }
+    climate_label = climate_names.get(generated.climate_bias, "温和晴朗的日常气候")
+
+    place_specs: dict[str, dict[str, Any]] = {
+        "home": {
+            "kind": "home",
+            "area_id": "bedroom",
+            "zone_id": "residential",
+            "map": {"x": 0, "y": 0},
+            "description": "可以安静独处、收拾桌面与收听楼下风声的小小住处。",
+            "open_hour": None,
+            "close_hour": None,
+            "affordances": [
+                {"affordance_id": "REST", "description": "在屋里靠着椅子慢慢歇一口气", "title": "小歇", "suggested_seconds": 300},
+                {"affordance_id": "ORGANIZE_DESK", "description": "把桌面上的小物与纸本摆顺", "title": "理一理桌面", "suggested_seconds": 240},
+            ],
+        },
+        "balcony": {
+            "kind": "public",
+            "area_id": "balcony",
+            "zone_id": "residential",
+            "map": {"x": -1, "y": 0},
+            "description": "都市公寓附带的封窗向阳小阳台，配有伸缩晾衣杆与折扇窗，适合晾晒衣物与吹风。",
+            "open_hour": 6,
+            "close_hour": 23,
+            "affordances": [
+                {"affordance_id": "sun_dry_laundry", "description": "在封窗阳台架起晾衣杆晒一晒刚洗好的衣物", "title": "在封窗阳台晾晒", "suggested_seconds": 420},
+                {"affordance_id": "REST", "description": "开半扇窗晒着日照发会儿呆", "title": "在阳台透口气", "suggested_seconds": 300},
+            ],
+        },
+        "courtyard": {
+            "kind": "park",
+            "area_id": "courtyard",
+            "zone_id": "residential",
+            "map": {"x": -1, "y": 0},
+            "description": "屋门外带晾衣绳与盆栽的小院，晴天正适合晒被褥和站着吹会儿风。",
+            "open_hour": 6,
+            "close_hour": 23,
+            "affordances": [
+                {"affordance_id": "sun_dry_laundry", "description": "把洗好的衣物挂到小院晾衣绳上", "title": "在小院晾晒", "suggested_seconds": 420},
+                {"affordance_id": "LOOK_AROUND", "description": "看看小院边沿的盆栽与天气变化", "title": "看看小院", "suggested_seconds": 240},
+            ],
+        },
+        "street_1": {
+            "kind": "street",
+            "area_id": "street",
+            "zone_id": "residential",
+            "map": {"x": 1, "y": 0},
+            "description": "下楼拐出来最熟悉的那条小街，便利店与旧书店都顺着路边排开。",
+            "open_hour": None,
+            "close_hour": None,
+            "affordances": [
+                {"affordance_id": "WALK", "description": "沿着熟悉的街沿慢走换气", "title": "沿街走走", "suggested_seconds": 300},
+                {"affordance_id": "LOOK_AROUND", "description": "看看街头小黑板与新贴上的邻里告示", "title": "看街头动静", "suggested_seconds": 180},
+            ],
+        },
+        "convenience_store": {
+            "kind": "store",
+            "area_id": "counter",
+            "zone_id": "commercial",
+            "map": {"x": 2, "y": 1},
+            "description": "亮着暖白灯光的街角便利店，关东煮与鲜蔬茶饮总是齐备。",
+            "open_hour": 0,
+            "close_hour": 24,
+            "affordances": [
+                {"affordance_id": "BROWSE_STORE", "description": "在货架前挑一瓶热饮或素食饭团", "title": "逛逛货架", "suggested_seconds": 240},
+            ],
+        },
+        "old_bookstore": {
+            "kind": "store",
+            "area_id": "reading_corner",
+            "zone_id": "commercial",
+            "map": {"x": 2, "y": -1},
+            "description": "木地板踩上去会轻响的旧书店，角落摆着漂流书箱与二手图册。",
+            "open_hour": 9,
+            "close_hour": 21,
+            "affordances": [
+                {"affordance_id": "READ", "description": "站在木架旁翻两页旧画册或漂流小书", "title": "翻两页书", "suggested_seconds": 480},
+                {"affordance_id": "BROWSE_STORE", "description": "顺着新贴的书签看有哪些旧本子", "title": "看书架", "suggested_seconds": 300},
+            ],
+        },
+        "promenade": {
+            "kind": "park",
+            "area_id": "walkway",
+            "zone_id": "waterfront" if theme == "coastal_town" else "outer_ring",
+            "map": {"x": 4, "y": 0},
+            "description": "顺着石板一路铺出去的开阔散步道，风声比屋前那条小街更清亮。",
+            "open_hour": 5,
+            "close_hour": 23,
+            "affordances": [
+                {"affordance_id": "WALK", "description": "顺着石板散步道慢慢走十分钟", "title": "走散步道", "suggested_seconds": 600},
+                {"affordance_id": "SIT", "description": "在木头长椅坐一会儿看水流和远光", "title": "坐会儿看景", "suggested_seconds": 360},
+            ],
+        },
+        "flower_craft_shop": {
+            "kind": "store",
+            "area_id": "workshop",
+            "zone_id": "commercial",
+            "map": {"x": 3, "y": 2},
+            "description": "门口总摆着当季绿植盆栽、手作陶罐和干燥花束的小店。",
+            "open_hour": 10,
+            "close_hour": 20,
+            "affordances": [
+                {"affordance_id": "BROWSE_STORE", "description": "闻闻门口的新鲜草木与摆件", "title": "看花草与手作", "suggested_seconds": 300},
+            ],
+        },
+        "far_lookout": {
+            "kind": "beach" if theme == "coastal_town" else "park",
+            "area_id": "overlook",
+            "zone_id": "outer_ring",
+            "map": {"x": 6, "y": 0},
+            "description": "镇域边缘能把整片街区或海湾一眼望出去的远处落脚点。",
+            "open_hour": 5,
+            "close_hour": 22,
+            "affordances": [
+                {"affordance_id": "LOOK_AROUND", "description": "站定吹风，把远处层叠的屋脊看进眼里", "title": "远眺吹风", "suggested_seconds": 480},
+                {"affordance_id": "SIT", "description": "在边沿矮台歇脚发呆", "title": "停下来看远处", "suggested_seconds": 300},
+            ],
+        },
+    }
+
+    home_rooms: list[dict[str, str]] = []
+    if drying_zone == "balcony":
+        home_rooms = [
+            {
+                "room_id": "bedroom",
+                "name": "卧室与书桌",
+                "description": "摆着日常台灯、书桌与睡床的起居角落。",
+            },
+            {
+                "room_id": "balcony",
+                "name": "封窗小阳台",
+                "description": "都市公寓的封窗向阳小阳台，配有伸缩晾衣杆与折扇窗。",
+            },
+        ]
+
+    ordered_ids: list[str] = ["home", drying_zone, "street_1"]
+    for pid in generated.places:
+        if pid not in ordered_ids:
+            ordered_ids.append(pid)
+
+    raw_edges = [
+        ("home", drying_zone, 30),
+        ("home", "street_1", 60),
+        ("street_1", "convenience_store", 120),
+        ("street_1", "old_bookstore", 180),
+        ("street_1", "flower_craft_shop", 240),
+        ("street_1", "promenade", 360),
+        ("promenade", "far_lookout", 540),
+    ]
+    edge_pairs: list[tuple[str, str, int]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    loc_set = set(ordered_ids)
+    reachable_map: dict[str, list[str]] = {lid: [] for lid in ordered_ids}
+    for src, dst, sec in raw_edges:
+        if src not in loc_set or dst not in loc_set or src == dst:
+            continue
+        pair = (src, dst)
+        rev = (dst, src)
+        if pair in seen_pairs or rev in seen_pairs:
+            continue
+        seen_pairs.add(pair)
+        edge_pairs.append((src, dst, sec))
+        reachable_map[src].append(dst)
+        reachable_map[dst].append(src)
+
+    locations: list[dict[str, Any]] = []
+    location_rules: dict[str, Any] = {}
+    for lid in ordered_ids:
+        place_obj = generated.places.get(lid)
+        spec = place_specs.get(lid) or place_specs["street_1"]
+        loc_entry: dict[str, Any] = {
+            "location_id": lid,
+            "name": (place_obj.name_cn if place_obj is not None else spec.get("name") or lid),
+            "kind": spec["kind"],
+            "area_id": spec["area_id"],
+            "description": spec["description"],
+            "reachable": reachable_map.get(lid, []),
+            "map": dict(spec["map"]),
+            "zone_id": spec["zone_id"],
+            "rooms": home_rooms if lid == "home" else [],
+        }
+        if lid == "street_1":
+            loc_entry["name"] = "住处外小街"
+        locations.append(loc_entry)
+
+        rule_doc: dict[str, Any] = {
+            "weekdays_only": False,
+            "affordances": list(spec["affordances"]),
+        }
+        if spec["open_hour"] is not None:
+            rule_doc["open_hour"] = spec["open_hour"]
+        if spec["close_hour"] is not None:
+            rule_doc["close_hour"] = spec["close_hour"]
+        location_rules[lid] = rule_doc
+
+    edges_out = [
+        {"from": src, "to": dst, "walk_seconds": sec} for src, dst, sec in edge_pairs
+    ]
+
+    slot_remap = {
+        "home": "home",
+        "street": "street_1",
+        "convenience_store": "convenience_store",
+        "bookstore": "old_bookstore",
+        "library": "old_bookstore",
+        "flower_craft_shop": "flower_craft_shop",
+        "park": "promenade",
+        "beach": "far_lookout",
+        "balcony": drying_zone,
+        "courtyard": drying_zone,
+        "bakery": "convenience_store",
+        "cafe": "convenience_store",
+    }
+
+    def _remap_loc(raw_slot: str) -> str:
+        cand = slot_remap.get(str(raw_slot or "").strip(), str(raw_slot or "").strip())
+        return cand if cand in loc_set else "street_1"
+
+    npc_rows: list[dict[str, Any]] = []
+    seen_npc_ids: set[str] = set()
+    raw_npcs = list(template.get("npcs") or [])
+    for idx, role in enumerate(raw_npcs[:3]):
+        base_loc = _remap_loc(str(role.get("slot") or "street_1"))
+        npc_id = f"hatched_{theme.split('_')[0]}_npc_{idx + 1:02d}"
+        if npc_id in seen_npc_ids:
+            continue
+        seen_npc_ids.add(npc_id)
+        sh = int(role.get("start_hour", 9) or 9)
+        eh = int(role.get("end_hour", 19) or 19)
+        if eh <= sh:
+            eh = min(23, sh + 4)
+        weekdays = [
+            int(d)
+            for d in (role.get("weekdays") or [1, 2, 3, 4, 5, 6, 7])
+            if isinstance(d, int) and 1 <= d <= 7
+        ] or [1, 2, 3, 4, 5, 6, 7]
+        pub_role = str(role.get("role") or "街坊店主")[:60]
+        display_name = str(
+            role.get("name")
+            or f"{pub_role[:6]}·{(idx + 1)}"
+        )[:40]
+        npc_rows.append(
+            {
+                "npc_id": npc_id,
+                "display_name": display_name,
+                "age_classification": (
+                    str(role.get("age"))
+                    if role.get("age") in ("adult", "student")
+                    else "adult"
+                ),
+                "public_role": pub_role,
+                "home_base_area": base_loc,
+                "public_description": f"在{world_name}常见到的{pub_role}。",
+                "windows": [
+                    {
+                        "weekdays": weekdays,
+                        "start_minute": sh * 60,
+                        "end_minute": eh * 60,
+                        "location_id": base_loc,
+                    }
+                ],
+            }
+        )
+
+    ambient_templates: list[dict[str, Any]] = []
+    seen_ev_types: set[str] = set()
+    for item in list(template.get("ambient_pool") or [])[:6]:
+        ev_type = str(item.get("event_type") or "").strip()
+        if not ev_type or ev_type in seen_ev_types:
+            continue
+        summaries = list(item.get("summaries") or [])
+        if not summaries:
+            continue
+        sh = max(0, min(23, int(item.get("start_hour", 7) or 7)))
+        eh = max(sh + 1, min(24, int(item.get("end_hour", 18) or 18)))
+        target_loc = _remap_loc(str(item.get("slot") or "home"))
+        seen_ev_types.add(ev_type)
+        ambient_templates.append(
+            {
+                "event_type": ev_type,
+                "location_id": target_loc,
+                "summary": str(summaries[0])[:240],
+                "start_hour": sh,
+                "end_hour": eh,
+            }
+        )
+    if not any(t["location_id"] == "home" for t in ambient_templates):
+        ambient_templates.append(
+            {
+                "event_type": "home_window_breeze",
+                "location_id": "home",
+                "summary": "清晨窗缝透进带着气候气息的亮光，桌面安静落着刚摆好的生活物件。",
+                "start_hour": 6,
+                "end_hour": 10,
+            }
+        )
+
+    objects: list[dict[str, Any]] = []
+    for idx, obj_name in enumerate(list(generated.starter_objects)[:2]):
+        obj_kind, _paper_like, note_cn = _infer_starter_object_meta(obj_name, idx)
+        traits = infer_affordance_traits(
+            obj_kind, name=obj_name, portable=True, note=note_cn
+        )
+        raw_profile = infer_matter_profile(
+            obj_kind,
+            name=obj_name,
+            portable=True,
+            capacity=0,
+            note=note_cn,
+            affordance_traits=traits,
+        )
+        objects.append(
+            {
+                "object_id": f"starter_obj_{idx + 1}",
+                "name": str(obj_name)[:80],
+                "kind": obj_kind,
+                "location_id": "home",
+                "note": note_cn[:200],
+                "affordance_traits": traits,
+                "matter_profile": schema.normalize_matter_profile(
+                    raw_profile, f"objects.objects[{len(objects)}].matter_profile"
+                ),
+            }
+        )
+
+    base_furniture = [
+        (
+            "desk_home",
+            "起居书桌",
+            "furniture",
+            "home",
+            False,
+            4,
+            "摆在窗边的木质书桌，放得下随身器物与翻开的纸本。",
+        ),
+        (
+            "bed_home",
+            "棉麻单人床",
+            "furniture",
+            "home",
+            False,
+            0,
+            "靠墙放着素色棉麻被褥的小床，可供休息与夜间安睡。",
+        ),
+        (
+            f"{drying_zone}_drying_rack",
+            "封窗阳台伸缩晾衣架" if drying_zone == "balcony" else "小院竹制晾衣杆",
+            "furniture",
+            drying_zone,
+            False,
+            4,
+            "专用于挂晒刚洗好的素色衣物与毛巾。",
+        ),
+    ]
+    for oid, oname, okind, oloc, oportable, ocap, onote in base_furniture:
+        traits = infer_affordance_traits(
+            okind, name=oname, portable=oportable, note=onote
+        )
+        raw_profile = infer_matter_profile(
+            okind,
+            name=oname,
+            portable=oportable,
+            capacity=ocap,
+            note=onote,
+            affordance_traits=traits,
+        )
+        objects.append(
+            {
+                "object_id": oid,
+                "name": oname,
+                "kind": okind,
+                "location_id": oloc,
+                "note": onote,
+                "affordance_traits": traits,
+                "matter_profile": schema.normalize_matter_profile(
+                    raw_profile, f"objects.objects[{len(objects)}].matter_profile"
+                ),
+            }
+        )
+
+    ring_1_places = [
+        pid for pid, p in generated.places.items() if p.ring_tier == 1
+    ]
+    ring_2_places = [
+        pid for pid, p in generated.places.items() if p.ring_tier == 2
+    ]
+    ring_3_places = [
+        pid for pid, p in generated.places.items() if p.ring_tier == 3
+    ]
+    entries: dict[str, Any] = {
+        "world": {
+            "tagline": f"{world_name}，{climate_label}。",
+            "terrain_base": theme,
+            "climate_bias": generated.climate_bias,
+            "outdoor_drying_zone": drying_zone,
+            "starter_objects": [str(x)[:120] for x in list(generated.starter_objects)[:2]],
+            "ring_1_places": ring_1_places[:8],
+            "ring_2_places": ring_2_places[:8],
+            "ring_3_places": ring_3_places[:8],
+        }
+    }
+    for loc in locations:
+        lid = loc["location_id"]
+        place_obj = generated.places.get(lid)
+        tier = int(place_obj.ring_tier) if place_obj is not None else 1
+        unlocked = bool(place_obj.unlocked) if place_obj is not None else True
+        loc_content: dict[str, Any] = {
+            "intro": loc["description"][:400],
+            "ring_tier": str(tier),
+            "ring_unlocked": "true" if unlocked else "false",
+        }
+        if place_obj is not None and place_obj.edge_hint_cn:
+            loc_content["edge_hint_cn"] = str(place_obj.edge_hint_cn)[:400]
+        if lid == drying_zone:
+            loc_content["drying_zone"] = drying_zone
+        entries[lid] = loc_content
+
+    for npc in npc_rows:
+        entries[npc["npc_id"]] = {
+            "public_note": f"{npc['display_name']}是这里的{npc['public_role']}。"[:400]
+        }
+
+    world_doc: dict[str, Any] = {
+        "schema_version": schema.WORLD_SCHEMA,
+        "world_id": f"hatched_{theme}_{norm_seed}",
+        "name": world_name[:80],
+        "theme": theme,
+        "seed": norm_seed,
+        "timezone": "Asia/Tokyo",
+        "generator_version": GENERATOR_VERSION,
+        "description": f"由三句开荒落地的{world_name}（{climate_label}），首发启用第一圈日常街景。"[:400],
+    }
+    if template.get("local_bylaws") is not None:
+        world_doc["local_bylaws"] = copy.deepcopy(template["local_bylaws"])
+    if template.get("blank_lot_evolution") is not None:
+        world_doc["blank_lot_evolution"] = copy.deepcopy(template["blank_lot_evolution"])
+
+    topology_doc = {
+        "schema_version": schema.TOPOLOGY_SCHEMA,
+        "locations": locations,
+        "edges": edges_out,
+    }
+    rules_doc = {
+        "schema_version": schema.RULES_SCHEMA,
+        "location_rules": location_rules,
+        "weather_candidates": list(template.get("weather") or ["clear", "cloudy", "rain"]),
+    }
+    npcs_doc = {"schema_version": schema.NPCS_SCHEMA, "npcs": npc_rows}
+    ambient_doc = {"schema_version": schema.AMBIENT_SCHEMA, "templates": ambient_templates}
+    objects_doc = {"schema_version": schema.OBJECTS_SCHEMA, "objects": objects}
+    content_doc = {
+        "schema_version": schema.CONTENT_SCHEMA,
+        "source": "local",
+        "model": None,
+        "entries": entries,
+    }
+
+    docs: dict[str, Any] = {
+        "world.json": world_doc,
+        "topology.json": topology_doc,
+        "rules.json": rules_doc,
+        "npcs.json": npcs_doc,
+        "ambient.json": ambient_doc,
+        "objects.json": objects_doc,
+        "content.json": content_doc,
+    }
+    for name_key, validator_fn in schema.DOC_VALIDATORS.items():
+        docs[name_key] = validator_fn(docs[name_key])
+    validation_errors = _pkg_validator.validate(docs)
+    if validation_errors:
+        raise schema.WorldPackageError(
+            "materialize_hatched_package 校验失败: " + "; ".join(validation_errors)
+        )
+
+    schema.write_package(out_path, docs)
+    return {
+        name_key: out_path / name_key
+        for name_key in (
+            "world.json",
+            "topology.json",
+            "rules.json",
+            "npcs.json",
+            "ambient.json",
+            "objects.json",
+            "content.json",
+        )
+    }
+
+
+def read_ring_unlock_state_zero_write(day_root: Path | str) -> dict[str, Any]:
+    """纯粹零写读取 ``world/world_ring_unlocks.json``（附符号链接与遗忘屏障保护）。"""
+
+    raw_root, resolved_root, target = _ring_root_and_path(day_root)
+    if _ring_has_symlink_readonly(raw_root, resolved_root, target):
+        return {
+            "schema": RING_UNLOCKS_SCHEMA,
+            "exists": False,
+            "barrier_fail_closed": True,
+            "reason_code": "UNSAFE_SYMLINK",
+            "is_legacy_upgrade": False,
+            "terrain_base": None,
+            "climate_bias": None,
+            "outdoor_drying_zone": None,
+            "days_lived": 0,
+            "places": {},
+            "unlocked_places": [],
+            "locked_places": [],
+            "ring_2_unlocked": False,
+            "ring_3_unlocked": False,
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    barrier = _load_ring_barrier_fail_closed(resolved_root)
+    if barrier.get("fail_closed"):
+        return {
+            "schema": RING_UNLOCKS_SCHEMA,
+            "exists": target.is_file(),
+            "barrier_fail_closed": True,
+            "reason_code": "FORGET_BARRIER_FAIL_CLOSED",
+            "is_legacy_upgrade": False,
+            "terrain_base": None,
+            "climate_bias": None,
+            "outdoor_drying_zone": None,
+            "days_lived": 0,
+            "places": {},
+            "unlocked_places": [],
+            "locked_places": [],
+            "ring_2_unlocked": False,
+            "ring_3_unlocked": False,
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    if not target.is_file():
+        return {
+            "schema": RING_UNLOCKS_SCHEMA,
+            "exists": False,
+            "barrier_fail_closed": False,
+            "is_legacy_upgrade": False,
+            "terrain_base": None,
+            "climate_bias": None,
+            "outdoor_drying_zone": None,
+            "days_lived": 0,
+            "places": {},
+            "unlocked_places": [],
+            "locked_places": [],
+            "ring_2_unlocked": False,
+            "ring_3_unlocked": False,
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {
+            "schema": RING_UNLOCKS_SCHEMA,
+            "exists": True,
+            "barrier_fail_closed": True,
+            "reason_code": "CORRUPT_RING_UNLOCK_STATE",
+            "is_legacy_upgrade": False,
+            "terrain_base": None,
+            "climate_bias": None,
+            "outdoor_drying_zone": None,
+            "days_lived": 0,
+            "places": {},
+            "unlocked_places": [],
+            "locked_places": [],
+            "ring_2_unlocked": False,
+            "ring_3_unlocked": False,
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+    if not isinstance(raw, dict):
+        return {
+            "schema": RING_UNLOCKS_SCHEMA,
+            "exists": True,
+            "barrier_fail_closed": True,
+            "reason_code": "INVALID_RING_UNLOCK_STATE",
+            "is_legacy_upgrade": False,
+            "terrain_base": None,
+            "climate_bias": None,
+            "outdoor_drying_zone": None,
+            "days_lived": 0,
+            "places": {},
+            "unlocked_places": [],
+            "locked_places": [],
+            "ring_2_unlocked": False,
+            "ring_3_unlocked": False,
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    raw_places = raw.get("places") if isinstance(raw.get("places"), dict) else {}
+    places: dict[str, dict[str, Any]] = {}
+    unlocked_places: list[str] = []
+    locked_places: list[str] = []
+    ring_2_unlocked = False
+    ring_3_unlocked = False
+    for pid, entry in raw_places.items():
+        if not isinstance(pid, str) or not isinstance(entry, dict):
+            continue
+        tier = int(entry.get("ring_tier") or 1)
+        unlocked = bool(entry.get("unlocked", tier == 1))
+        row = {
+            "place_id": pid,
+            "name_cn": str(entry.get("name_cn") or pid),
+            "ring_tier": tier,
+            "unlocked": unlocked,
+            "edge_hint_cn": "" if unlocked else str(entry.get("edge_hint_cn") or ""),
+            "unlocked_at": entry.get("unlocked_at"),
+            "unlock_source": entry.get("unlock_source"),
+        }
+        places[pid] = row
+        if unlocked:
+            unlocked_places.append(pid)
+            if tier == 2:
+                ring_2_unlocked = True
+            elif tier == 3:
+                ring_3_unlocked = True
+        else:
+            locked_places.append(pid)
+
+    return {
+        "schema": str(raw.get("schema") or RING_UNLOCKS_SCHEMA),
+        "exists": True,
+        "barrier_fail_closed": False,
+        "revision": int(raw.get("revision") or 0),
+        "created_at": raw.get("created_at"),
+        "updated_at": raw.get("updated_at"),
+        "is_legacy_upgrade": bool(raw.get("is_legacy_upgrade")),
+        "terrain_base": raw.get("terrain_base"),
+        "climate_bias": raw.get("climate_bias"),
+        "outdoor_drying_zone": raw.get("outdoor_drying_zone"),
+        "days_lived": int(raw.get("days_lived") or 0),
+        "places": places,
+        "unlocked_places": unlocked_places,
+        "locked_places": locked_places,
+        "ring_2_unlocked": ring_2_unlocked,
+        "ring_3_unlocked": ring_3_unlocked,
+        "zero_write": True,
+        "llm_calls": 0,
+    }
+
+
+def write_ring_unlock_state_from_generated(
+    day_root: Path | str,
+    generated: GeneratedWorldState,
+    *,
+    is_legacy_upgrade: bool = False,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """将 ``GeneratedWorldState`` 的三圈开放情况原子写入 ``world/world_ring_unlocks.json``。"""
+
+    raw_root, resolved_root, target = _ring_root_and_path(day_root)
+    if _ring_has_symlink_readonly(raw_root, resolved_root, target):
+        return {
+            "ok": False,
+            "changed": False,
+            "barrier_fail_closed": True,
+            "reason_code": "UNSAFE_SYMLINK",
+            "llm_calls": 0,
+        }
+    barrier = _load_ring_barrier_fail_closed(resolved_root)
+    if barrier.get("fail_closed"):
+        return {
+            "ok": False,
+            "changed": False,
+            "barrier_fail_closed": True,
+            "reason_code": "FORGET_BARRIER_FAIL_CLOSED",
+            "llm_calls": 0,
+        }
+
+    now_str = _format_ring_now(now_iso)
+    places_payload: dict[str, dict[str, Any]] = {}
+    for pid, place in generated.places.items():
+        unlocked = bool(place.unlocked or is_legacy_upgrade)
+        places_payload[pid] = {
+            "place_id": pid,
+            "name_cn": str(place.name_cn),
+            "ring_tier": int(place.ring_tier),
+            "unlocked": unlocked,
+            "edge_hint_cn": "" if unlocked else str(place.edge_hint_cn or ""),
+            "unlocked_at": now_str if unlocked else None,
+            "unlock_source": (
+                "legacy_upgrade"
+                if is_legacy_upgrade
+                else ("initial_ring1" if unlocked else None)
+            ),
+        }
+
+    doc: dict[str, Any] = {
+        "schema": RING_UNLOCKS_SCHEMA,
+        "revision": 1,
+        "created_at": now_str,
+        "updated_at": now_str,
+        "is_legacy_upgrade": bool(is_legacy_upgrade),
+        "terrain_base": str(generated.terrain_base),
+        "climate_bias": str(generated.climate_bias),
+        "outdoor_drying_zone": str(generated.outdoor_drying_zone),
+        "days_lived": 0,
+        "places": places_payload,
+    }
+    _atomic_write_ring_json_0600(raw_root, resolved_root, target, doc)
+    snap = read_ring_unlock_state_zero_write(raw_root)
+    return {
+        "ok": True,
+        "changed": True,
+        "path": str(target),
+        "state": snap,
+        "llm_calls": 0,
+    }
+
+
+def unlock_ring_edge(
+    day_root: Path | str,
+    target_place_id: str,
+    *,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """当脚步真实走到二/三圈边缘地点时解锁该地点（缺文件或已解锁则严格零写）。"""
+
+    clean_target = str(target_place_id or "").strip()
+    raw_root, resolved_root, target = _ring_root_and_path(day_root)
+    if _ring_has_symlink_readonly(raw_root, resolved_root, target):
+        return {
+            "ok": False,
+            "exists": False,
+            "changed": False,
+            "barrier_fail_closed": True,
+            "reason_code": "UNSAFE_SYMLINK",
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+    barrier = _load_ring_barrier_fail_closed(resolved_root)
+    if barrier.get("fail_closed"):
+        return {
+            "ok": False,
+            "exists": target.is_file(),
+            "changed": False,
+            "barrier_fail_closed": True,
+            "reason_code": "FORGET_BARRIER_FAIL_CLOSED",
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+    if not target.is_file() or not clean_target:
+        return {
+            "ok": True,
+            "exists": target.is_file(),
+            "changed": False,
+            "newly_unlocked": [],
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    try:
+        doc = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {
+            "ok": False,
+            "exists": True,
+            "changed": False,
+            "barrier_fail_closed": True,
+            "reason_code": "CORRUPT_RING_UNLOCK_STATE",
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+    if not isinstance(doc, dict) or not isinstance(doc.get("places"), dict):
+        return {
+            "ok": True,
+            "exists": True,
+            "changed": False,
+            "newly_unlocked": [],
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    entry = doc["places"].get(clean_target)
+    if not isinstance(entry, dict) or bool(entry.get("unlocked")):
+        return {
+            "ok": True,
+            "exists": True,
+            "changed": False,
+            "place_id": clean_target,
+            "newly_unlocked": [],
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    now_str = _format_ring_now(now_iso)
+    entry["unlocked"] = True
+    entry["edge_hint_cn"] = ""
+    entry["unlocked_at"] = now_str
+    entry["unlock_source"] = "edge_traversal"
+    doc["revision"] = int(doc.get("revision") or 0) + 1
+    doc["updated_at"] = now_str
+    _atomic_write_ring_json_0600(raw_root, resolved_root, target, doc)
+    snap = read_ring_unlock_state_zero_write(raw_root)
+    return {
+        "ok": True,
+        "exists": True,
+        "changed": True,
+        "place_id": clean_target,
+        "newly_unlocked": [clean_target],
+        "unlocked_places": snap["unlocked_places"],
+        "locked_places": snap["locked_places"],
+        "revision": doc["revision"],
+        "zero_write": False,
+        "llm_calls": 0,
+    }
+
+
+def tick_ring_unlocks_by_days(
+    day_root: Path | str,
+    days_lived: int,
+    *,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """按住满天数推进二/三圈渐进开放（Day>=2 开二圈，Day>=7 开三圈）；无变化则严格零写。"""
+
+    eff_days = max(0, int(days_lived))
+    raw_root, resolved_root, target = _ring_root_and_path(day_root)
+    if _ring_has_symlink_readonly(raw_root, resolved_root, target):
+        return {
+            "ok": False,
+            "exists": False,
+            "changed": False,
+            "newly_unlocked": [],
+            "barrier_fail_closed": True,
+            "reason_code": "UNSAFE_SYMLINK",
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+    barrier = _load_ring_barrier_fail_closed(resolved_root)
+    if barrier.get("fail_closed"):
+        return {
+            "ok": False,
+            "exists": target.is_file(),
+            "changed": False,
+            "newly_unlocked": [],
+            "barrier_fail_closed": True,
+            "reason_code": "FORGET_BARRIER_FAIL_CLOSED",
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+    if not target.is_file():
+        return {
+            "ok": True,
+            "exists": False,
+            "changed": False,
+            "newly_unlocked": [],
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    try:
+        doc = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {
+            "ok": False,
+            "exists": True,
+            "changed": False,
+            "newly_unlocked": [],
+            "barrier_fail_closed": True,
+            "reason_code": "CORRUPT_RING_UNLOCK_STATE",
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+    places = doc.get("places") if isinstance(doc, dict) else None
+    if not isinstance(places, dict):
+        return {
+            "ok": True,
+            "exists": True,
+            "changed": False,
+            "newly_unlocked": [],
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    now_str = _format_ring_now(now_iso)
+    newly_unlocked: list[str] = []
+    for pid, entry in places.items():
+        if not isinstance(entry, dict) or bool(entry.get("unlocked")):
+            continue
+        tier = int(entry.get("ring_tier") or 1)
+        if (tier == 2 and eff_days >= 2) or (tier == 3 and eff_days >= 7):
+            entry["unlocked"] = True
+            entry["edge_hint_cn"] = ""
+            entry["unlocked_at"] = now_str
+            entry["unlock_source"] = "days_lived"
+            newly_unlocked.append(str(pid))
+
+    if not newly_unlocked:
+        return {
+            "ok": True,
+            "exists": True,
+            "changed": False,
+            "newly_unlocked": [],
+            "days_lived": eff_days,
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    doc["days_lived"] = eff_days
+    doc["revision"] = int(doc.get("revision") or 0) + 1
+    doc["updated_at"] = now_str
+    _atomic_write_ring_json_0600(raw_root, resolved_root, target, doc)
+    snap = read_ring_unlock_state_zero_write(raw_root)
+    return {
+        "ok": True,
+        "exists": True,
+        "changed": True,
+        "newly_unlocked": newly_unlocked,
+        "days_lived": eff_days,
+        "unlocked_places": snap["unlocked_places"],
+        "locked_places": snap["locked_places"],
+        "revision": doc["revision"],
+        "zero_write": False,
+        "llm_calls": 0,
+    }
+
+
 __all__ = [
     "ALL_TEMPLATE_THEMES",
     "AVAILABLE_THEMES",
     "GeneratedWorldState",
     "PROCEDURAL_THEME",
     "PROCEDURAL_THEME_ALIASES",
+    "RING_UNLOCKS_REL_PATH",
+    "RING_UNLOCKS_SCHEMA",
     "STREET_LAYOUT_STYLES",
     "TownPlace",
     "build_seed_material",
@@ -1182,6 +2312,11 @@ __all__ = [
     "infer_affordance_traits",
     "infer_matter_profile",
     "load_theme",
+    "materialize_hatched_package",
     "normalize_theme",
     "parse_opening_sentence",
+    "read_ring_unlock_state_zero_write",
+    "tick_ring_unlocks_by_days",
+    "unlock_ring_edge",
+    "write_ring_unlock_state_from_generated",
 ]

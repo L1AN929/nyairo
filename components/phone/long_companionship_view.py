@@ -53,7 +53,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, Iterable, Mapping, Optional, Sequence
 
 try:  # package import (tests / phone service import ``components.phone``)
     from ..life.scripts import state_tx_guard as _tx  # type: ignore[import-not-found]
@@ -256,8 +256,32 @@ def gifts_lantern_state_path(root: Path | str) -> Path:
     return Path(root) / STATE_DIRNAME / GIFTS_LANTERN_STATE_FILENAME
 
 
-def _read_json(path: Path) -> tuple[Any, Optional[str]]:
-    if path.parent.is_symlink() or path.is_symlink():
+def _has_state_symlink(path: Path, *, root: Optional[Path] = None) -> bool:
+    try:
+        if path.is_symlink() or path.parent.is_symlink():
+            return True
+        if root is not None:
+            raw_root = Path(root)
+            if raw_root.is_symlink():
+                return True
+            try:
+                rel_parts = path.relative_to(raw_root).parts
+            except ValueError:
+                rel_parts = ()
+            cur = raw_root
+            for seg in rel_parts:
+                cur = cur / seg
+                if cur.is_symlink():
+                    return True
+        elif path.parent.name == STATE_DIRNAME and path.parent.parent.is_symlink():
+            return True
+        return False
+    except OSError:
+        return True
+
+
+def _read_json(path: Path, *, root: Optional[Path] = None) -> tuple[Any, Optional[str]]:
+    if _has_state_symlink(path, root=root):
         return None, "STATE_SYMLINK"
     try:
         if not path.exists():
@@ -271,13 +295,19 @@ def _read_json(path: Path) -> tuple[Any, Optional[str]]:
         return None, "STATE_CORRUPT"
 
 
-def _write_json(path: Path, payload: Mapping[str, Any], *, prefix: str) -> None:
-    if path.parent.is_symlink() or path.is_symlink():
+def _write_json(
+    path: Path,
+    payload: Mapping[str, Any],
+    *,
+    prefix: str,
+    root: Optional[Path] = None,
+) -> None:
+    if _has_state_symlink(path, root=root):
         raise LongtermStateError(f"{prefix}_STATE_SYMLINK", conflict=True)
     if path.exists():
         if not path.is_file():
             raise LongtermStateError(f"{prefix}_STATE_NOT_FILE", conflict=True)
-        _, existing_reason = _read_json(path)
+        _, existing_reason = _read_json(path, root=root)
         if existing_reason is not None:
             raise LongtermStateError(f"{prefix}_{existing_reason}", conflict=True)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -313,6 +343,12 @@ def _write_json(path: Path, payload: Mapping[str, Any], *, prefix: str) -> None:
 # ---------------------------------------------------------------------------------------------
 
 
+SEASONAL_AUTHOR_SIDES = ("her", "partner", "subject")
+SEASONAL_SHELF_SLOT = "top_shelf"
+MAX_SEASONAL_VOLUMES = 120
+MAX_SEASONAL_ITEMS = 48
+
+
 def empty_room_habits_state() -> dict[str, Any]:
     return {
         "schema_version": STATE_SCHEMA_VERSION,
@@ -321,6 +357,7 @@ def empty_room_habits_state() -> dict[str, Any]:
         "first_room": None,
         "plant_sketch_links": [],
         "shared_habits": [],
+        "seasonal_volumes": [],
     }
 
 
@@ -444,6 +481,48 @@ def _validate_shared_habit(raw: Any) -> dict[str, Any]:
     }
 
 
+def _validate_seasonal_volume(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise LongtermStateError("ROOM_HABITS_STATE_INVALID")
+    volume_id = _local_id(raw.get("volume_id"), "ROOM_HABITS_STATE_INVALID")
+    season_label = _text_field(raw.get("season_label"), 40, "ROOM_HABITS_STATE_INVALID")
+    title_cn = _text_field(raw.get("title_cn"), 80, "ROOM_HABITS_STATE_INVALID")
+    refs_raw = raw.get("item_refs")
+    if not isinstance(refs_raw, list) or not (1 <= len(refs_raw) <= MAX_SEASONAL_ITEMS):
+        raise LongtermStateError("ROOM_HABITS_STATE_INVALID")
+    item_refs: list[str] = []
+    seen_refs: set[str] = set()
+    for elem in refs_raw:
+        if not isinstance(elem, str):
+            raise LongtermStateError("ROOM_HABITS_STATE_INVALID")
+        clean = elem.strip()
+        if not clean or len(clean) > 128 or clean != elem:
+            raise LongtermStateError("ROOM_HABITS_STATE_INVALID")
+        if clean not in seen_refs:
+            seen_refs.add(clean)
+            item_refs.append(clean)
+    author_raw = raw.get("author_side")
+    if not isinstance(author_raw, str) or author_raw.strip().lower() not in SEASONAL_AUTHOR_SIDES:
+        raise LongtermStateError("ROOM_HABITS_STATE_INVALID")
+    author_side = author_raw.strip().lower()
+    shelf_slot = raw.get("shelf_slot") or SEASONAL_SHELF_SLOT
+    if shelf_slot != SEASONAL_SHELF_SLOT:
+        raise LongtermStateError("ROOM_HABITS_STATE_INVALID")
+    archived_at = _iso_text(raw.get("archived_at"), "ROOM_HABITS_STATE_INVALID")
+    return {
+        "volume_id": volume_id,
+        "season_label": season_label,
+        "title_cn": title_cn,
+        "item_refs": item_refs,
+        "author_side": author_side,
+        "shelf_slot": SEASONAL_SHELF_SLOT,
+        "sealed": True,
+        "daily_token_cost": 0,
+        "zero_daily_token_cost": True,
+        "archived_at": archived_at,
+    }
+
+
 def _validate_room_habits_state(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, Mapping):
         raise LongtermStateError("ROOM_HABITS_STATE_INVALID")
@@ -470,6 +549,16 @@ def _validate_room_habits_state(raw: Any) -> dict[str, Any]:
     if active_count > MAX_ACTIVE_HABITS:
         raise LongtermStateError("ROOM_HABITS_STATE_INVALID")
 
+    vols_raw = raw.get("seasonal_volumes")
+    if vols_raw is None:
+        seasonal_volumes: list[dict[str, Any]] = []
+    else:
+        if not isinstance(vols_raw, list) or len(vols_raw) > MAX_SEASONAL_VOLUMES:
+            raise LongtermStateError("ROOM_HABITS_STATE_INVALID")
+        seasonal_volumes = [_validate_seasonal_volume(item) for item in vols_raw]
+        if len({item["volume_id"] for item in seasonal_volumes}) != len(seasonal_volumes):
+            raise LongtermStateError("ROOM_HABITS_STATE_INVALID")
+
     return {
         "schema_version": STATE_SCHEMA_VERSION,
         "revision": revision,
@@ -477,11 +566,13 @@ def _validate_room_habits_state(raw: Any) -> dict[str, Any]:
         "first_room": first_room,
         "plant_sketch_links": links,
         "shared_habits": habits,
+        "seasonal_volumes": seasonal_volumes,
     }
 
 
 def read_room_habits_state(root: Path | str) -> tuple[dict[str, Any], Optional[str]]:
-    raw, reason = _read_json(room_habits_state_path(root))
+    raw_root = Path(root)
+    raw, reason = _read_json(room_habits_state_path(raw_root), root=raw_root)
     if reason is not None:
         return empty_room_habits_state(), "ROOM_HABITS_" + reason
     if raw is None:
@@ -493,16 +584,19 @@ def read_room_habits_state(root: Path | str) -> tuple[dict[str, Any], Optional[s
 
 
 def write_room_habits_state(root: Path | str, state: Mapping[str, Any]) -> dict[str, Any]:
-    path = room_habits_state_path(root)
+    raw_root = Path(root)
+    path = room_habits_state_path(raw_root)
+    if _has_state_symlink(path, root=raw_root):
+        raise LongtermStateError("ROOM_HABITS_STATE_SYMLINK", conflict=True)
     with _tx.state_file_lock(path):
         if path.exists() and not path.is_symlink() and path.is_file():
-            existing_raw, existing_reason = _read_json(path)
+            existing_raw, existing_reason = _read_json(path, root=raw_root)
             if existing_reason is not None:
                 raise LongtermStateError("ROOM_HABITS_" + existing_reason, conflict=True)
             if existing_raw is not None:
                 _validate_room_habits_state(existing_raw)
         normalized = _validate_room_habits_state(dict(state))
-        _write_json(path, normalized, prefix="ROOM_HABITS")
+        _write_json(path, normalized, prefix="ROOM_HABITS", root=raw_root)
         return normalized
 
 
@@ -757,6 +851,69 @@ def apply_retire_habit(
     return _bump_room_habits(current, clean_now), dict(found), True
 
 
+def apply_archive_seasonal_volume(
+    state: Mapping[str, Any],
+    *,
+    season_label: str,
+    title_cn: str,
+    item_refs: Sequence[str],
+    author_side: str,
+    now_iso: str,
+) -> tuple[dict[str, Any], dict[str, Any], bool]:
+    """Seal a completed seasonal bundle onto `top_shelf` with zero daily token cost."""
+    current = _validate_room_habits_state(dict(state))
+    clean_now = _iso_text(now_iso)
+    if not isinstance(author_side, str) or author_side.strip().lower() not in SEASONAL_AUTHOR_SIDES:
+        raise LongtermStateError("SEASONAL_AUTHOR_INVALID")
+    clean_author = author_side.strip().lower()
+    clean_season = _text_field(season_label, 40, "SEASONAL_LABEL_INVALID")
+    clean_title = _text_field(title_cn, 80, "SEASONAL_TITLE_INVALID")
+    if isinstance(item_refs, (str, bytes)) or not isinstance(item_refs, Sequence) or len(item_refs) == 0:
+        raise LongtermStateError("SEASONAL_ITEM_REFS_INVALID")
+    clean_refs: list[str] = []
+    seen_refs: set[str] = set()
+    for raw_ref in item_refs:
+        if not isinstance(raw_ref, str):
+            raise LongtermStateError("SEASONAL_ITEM_REFS_INVALID")
+        ref = raw_ref.strip()
+        if not ref or len(ref) > 128 or ref != raw_ref:
+            raise LongtermStateError("SEASONAL_ITEM_REFS_INVALID")
+        if ref not in seen_refs:
+            seen_refs.add(ref)
+            clean_refs.append(ref)
+    if len(clean_refs) > MAX_SEASONAL_ITEMS:
+        raise LongtermStateError("SEASONAL_ITEM_REFS_INVALID")
+
+    volumes = list(current.get("seasonal_volumes") or [])
+    for existing in volumes:
+        if existing["season_label"] == clean_season and existing["title_cn"] == clean_title:
+            if existing["author_side"] == clean_author and existing["item_refs"] == clean_refs:
+                return current, dict(existing), False
+            raise LongtermStateError("SEASONAL_VOLUME_CONFLICT", conflict=True)
+
+    if len(volumes) >= MAX_SEASONAL_VOLUMES:
+        raise LongtermStateError("SEASONAL_VOLUMES_FULL", conflict=True)
+
+    volume_id = _stable_id("svol", clean_season, clean_title, clean_author)
+    if any(v["volume_id"] == volume_id for v in volumes):
+        volume_id = _stable_id("svol", clean_season, clean_title, clean_author, clean_now)
+
+    entry = {
+        "volume_id": volume_id,
+        "season_label": clean_season,
+        "title_cn": clean_title,
+        "item_refs": clean_refs,
+        "author_side": clean_author,
+        "shelf_slot": SEASONAL_SHELF_SLOT,
+        "sealed": True,
+        "daily_token_cost": 0,
+        "zero_daily_token_cost": True,
+        "archived_at": clean_now,
+    }
+    current["seasonal_volumes"] = volumes + [entry]
+    return _bump_room_habits(current, clean_now), dict(entry), True
+
+
 def first_room_habits_block(
     *,
     state: Mapping[str, Any],
@@ -766,6 +923,7 @@ def first_room_habits_block(
     album_readability: Mapping[str, bool],
     project_targets: Mapping[str, Mapping[str, Any]],
     subject_view: bool,
+    forget_barrier: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """Project `first_room`, `plant_sketch_links`, and `shared_habits` for `subject` or `partner_default`."""
 
@@ -971,6 +1129,45 @@ def first_room_habits_block(
         for pid, info in home_plants_by_id.items()
     ]
 
+    seasonal_volumes_out: list[dict[str, Any]] = []
+    barrier_fail_closed = bool(isinstance(forget_barrier, Mapping) and forget_barrier.get("fail_closed"))
+    if state_reason is None and not barrier_fail_closed:
+        _rlf_mod = None
+        if isinstance(forget_barrier, Mapping) and forget_barrier:
+            try:
+                from components.life.scripts import v02_representation_lease_forget as _rlf_mod  # type: ignore[assignment]
+            except ImportError:
+                try:
+                    import v02_representation_lease_forget as _rlf_mod  # type: ignore[no-redef]
+                except ImportError:
+                    _rlf_mod = None
+        for vol in (current.get("seasonal_volumes") or []):
+            if not isinstance(vol, Mapping):
+                continue
+            if _rlf_mod is not None and isinstance(forget_barrier, Mapping):
+                if _rlf_mod.is_entity_forget_blocked(vol, forget_barrier):
+                    continue
+                filtered_refs = [
+                    r for r in (vol.get("item_refs") or [])
+                    if not _rlf_mod.is_entity_forget_blocked(str(r), forget_barrier)
+                ]
+                if not filtered_refs:
+                    continue
+            else:
+                filtered_refs = list(vol.get("item_refs") or [])
+            seasonal_volumes_out.append({
+                "volume_id": vol["volume_id"],
+                "season_label": vol["season_label"],
+                "title_cn": vol["title_cn"],
+                "item_refs": filtered_refs,
+                "author_side": vol["author_side"],
+                "shelf_slot": vol.get("shelf_slot") or SEASONAL_SHELF_SLOT,
+                "sealed": bool(vol.get("sealed", True)),
+                "daily_token_cost": 0,
+                "zero_daily_token_cost": True,
+                "archived_at": vol["archived_at"],
+            })
+
     return {
         "schema": FIRST_ROOM_HABITS_SCHEMA,
         "read_only": False,
@@ -994,6 +1191,7 @@ def first_room_habits_block(
             "no_hard_constraint": True,
             "does_not_hijack_decision": True,
         },
+        "seasonal_volumes": seasonal_volumes_out,
         "private_text_included": bool(subject_view and private_included),
         "local_only": True,
         "note": "首日房间快照一旦封存即不可覆盖；盆栽手账连结剥离私密相册与未投递作品 ID；"
@@ -1111,7 +1309,8 @@ def _validate_gifts_lantern_state(raw: Any) -> dict[str, Any]:
 
 
 def read_gifts_lantern_state(root: Path | str) -> tuple[dict[str, Any], Optional[str]]:
-    raw, reason = _read_json(gifts_lantern_state_path(root))
+    raw_root = Path(root)
+    raw, reason = _read_json(gifts_lantern_state_path(raw_root), root=raw_root)
     if reason is not None:
         return empty_gifts_lantern_state(), "GIFTS_LANTERN_" + reason
     if raw is None:
@@ -1123,16 +1322,19 @@ def read_gifts_lantern_state(root: Path | str) -> tuple[dict[str, Any], Optional
 
 
 def write_gifts_lantern_state(root: Path | str, state: Mapping[str, Any]) -> dict[str, Any]:
-    path = gifts_lantern_state_path(root)
+    raw_root = Path(root)
+    path = gifts_lantern_state_path(raw_root)
+    if _has_state_symlink(path, root=raw_root):
+        raise LongtermStateError("GIFTS_LANTERN_STATE_SYMLINK", conflict=True)
     with _tx.state_file_lock(path):
         if path.exists() and not path.is_symlink() and path.is_file():
-            existing_raw, existing_reason = _read_json(path)
+            existing_raw, existing_reason = _read_json(path, root=raw_root)
             if existing_reason is not None:
                 raise LongtermStateError("GIFTS_LANTERN_" + existing_reason, conflict=True)
             if existing_raw is not None:
                 _validate_gifts_lantern_state(existing_raw)
         normalized = _validate_gifts_lantern_state(dict(state))
-        _write_json(path, normalized, prefix="GIFTS_LANTERN")
+        _write_json(path, normalized, prefix="GIFTS_LANTERN", root=raw_root)
         return normalized
 
 

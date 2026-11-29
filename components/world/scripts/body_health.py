@@ -49,6 +49,11 @@ LAMBDA_MAX = 0.90
 
 # Severity dynamics (design §1.2(2)).
 SEVERITY_GAIN = 0.55           # α
+# ERR-08 (units clarified, numbers unchanged): each entry is severity units cleared per
+# one 24h "normalized rest day" for that rest mode (rest = 0.55, sleep_like = 0.85,
+# none = 0.35 severity/24h).  Divide by 24 for an hourly rate: the bridge baseline
+# ``v03_economy_illness_bridge.BASE_CLEARANCE_PER_HOUR = 0.028/h`` (~0.672/24h) sits in
+# the same order of magnitude and is intentionally a separate, scenario-level curve.
 CLEARANCE_RATES = {"rest": 0.55, "sleep_like": 0.85, "none": 0.35}
 
 # Double hysteresis (design §1.2(3)).

@@ -19,7 +19,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from app.m3_recall_support import FixtureCandidateProvider
+from app.m3_recall_support import (
+    FixtureCandidateProvider,
+    candidate_cue_terms,
+    rank_candidates_by_relevance,
+)
 
 
 M3_GENERATOR_VERSION = "m3-shadow-v0.1"
@@ -27,14 +31,37 @@ M3_AVAILABILITY_VERSION = "m3-e2-v0.1"
 M3_SCHEMA_VERSION = 1
 USER_ORIGIN = "USER_VISIBLE_INPUT"
 P2_REFLECTION_CUES = (
+    # Existing exact cues (kept for callers that rely on them).
     "后来怎么看", "回头看", "意味着", "对你有什么意义", "为什么那样说",
     "为什么会那样", "当时为什么", "那次对你", "反思", "怎么看那件事",
+    # Natural Chinese paraphrases for "reflect on it now / what did it mean".
+    "后来怎么想", "现在怎么看", "现在想想", "回过头看", "回想起来",
+    "对你来说", "对你意味着", "有什么感受", "什么感觉", "你的感受",
+    "有什么变化", "有什么不同", "这阵子", "一路走来", "长大了吗",
+    "有什么影响", "说明了什么", "你怎么理解", "你怎么看",
+    # Natural English paraphrases.
+    "looking back", "in hindsight", "what did it mean", "what does it mean",
+    "how do you feel", "how did you feel", "what changed", "over time",
+    "what have you learned", "reflect on", "reflecting on",
 )
 P1_FACTUAL_CUES = (
+    # Existing exact cues.
     "之前", "以前", "上次", "第一次", "昨天", "最近", "什么时候",
     "说过", "聊过", "回忆", "记得我", "到底怎么", "哪一次",
+    # Natural Chinese paraphrases for "what happened earlier / did I mention".
+    "那会儿", "当时", "上回", "前阵子", "前段时间", "头一次", "那次",
+    "提到过", "提起过", "讲过", "说起过", "说好", "答应过", "还记得",
+    "记不记得", "有没有说过", "哪回",
+    # Natural English paraphrases.
+    "last time", "previously", "earlier", "back then", "remember when",
+    "do you remember", "did i mention", "did i say", "what happened",
+    "what did i", "promised", "you said",
 )
-TEMPORAL_CUES = ("之前", "以前", "上次", "第一次", "昨天", "最近", "什么时候")
+TEMPORAL_CUES = (
+    "之前", "以前", "上次", "第一次", "昨天", "最近", "什么时候",
+    "那会儿", "当时", "上回", "前阵子", "前段时间", "头一次", "刚才",
+    "last time", "previously", "earlier", "back then",
+)
 TOKEN_RE = re.compile(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]")
 
 
@@ -70,9 +97,10 @@ def terms(text: str) -> list[str]:
 
 def classify_intent(text: str) -> tuple[str, str]:
     normalized = text or ""
-    if any(cue in normalized for cue in P2_REFLECTION_CUES):
+    lowered = normalized.lower()
+    if any(cue in normalized or cue in lowered for cue in P2_REFLECTION_CUES):
         return "P2", "EXPLICIT_REFLECTIVE_CUE"
-    if any(cue in normalized for cue in P1_FACTUAL_CUES):
+    if any(cue in normalized or cue in lowered for cue in P1_FACTUAL_CUES):
         return "P1", "EXPLICIT_FACTUAL_CUE"
     return "P0", "AMBIGUOUS_OR_ORDINARY_DEFAULT_P0"
 
@@ -213,18 +241,22 @@ class SourceReader:
             if not source_ids:
                 continue
             contents = [str(event_by_id[event_id].get("content", "")) for event_id in source_ids]
+            candidate_content = " ".join(contents[-8:])
             last_sequence = max(sequence_by_id[event_id] for event_id in source_ids)
             same_conversation = any(event_by_id[event_id].get("conversation_id") == trigger.event.get("conversation_id") for event_id in source_ids)
             visible_duplicate = bool(source_ids) and all(event_id in trigger.visible_event_ids for event_id in source_ids)
+            trigger_text = str(trigger.event.get("content", ""))
             candidates.append({
                 "candidate_id": "episode:" + episode_id,
                 "episode_id": episode_id,
                 "candidate_type": "EPISODE",
-                "content": " ".join(contents[-8:]),
-                "cue_terms": terms(str(trigger.event.get("content", ""))),
+                "content": candidate_content,
+                # Cue terms describe THIS episode's own content.  Copying the incoming
+                # trigger's terms here made every candidate "match" every query.
+                "cue_terms": candidate_cue_terms(candidate_content),
                 "source_event_ids": source_ids,
                 "source_max_sequence": last_sequence,
-                "temporal_relevance": "match" if any(cue in str(trigger.event.get("content", "")) for cue in TEMPORAL_CUES) else "none",
+                "temporal_relevance": "match" if any(cue in trigger_text or cue in trigger_text.lower() for cue in TEMPORAL_CUES) else "none",
                 "visible_duplicate": visible_duplicate,
                 "adjacent_to_visible": same_conversation and last_sequence == trigger.sequence - 1,
                 "surface_priority": last_sequence,
@@ -525,9 +557,16 @@ class M3Worker:
             candidates.append({"candidate_id": candidate["candidate_id"], "candidate_type": "EPISODE", "episode_id": candidate["episode_id"], "source_event_ids": candidate["source_event_ids"], "source_max_sequence": candidate["source_max_sequence"], "signals": signals, "provenance": {"episode_id": candidate["episode_id"], "evidence_refs": candidate["source_event_ids"]}, "candidate_digest": digest({"episode_id": candidate["episode_id"], "source_event_ids": candidate["source_event_ids"], "signals": signals})})
 
         selected_episode: dict[str, Any] | None = None
+        selected_relevance: dict[str, Any] = {}
         if trigger.intent in {"P1", "P2"} and eligible_episode_ids:
-            selected_id = eligible_episode_ids[0]
-            selected_episode = next(item for item in candidates if item["episode_id"] == selected_id)
+            # Rank eligible episodes by query relevance (keyword + CJK bigram +
+            # paraphrase overlap), with recency as a bounded tie-breaker.  The old
+            # ``eligible_episode_ids[0]`` always picked the oldest episode.
+            selected_episode, selected_relevance, _ranked = rank_candidates_by_relevance(
+                str(trigger.event.get("content", "")),
+                episodes,
+                eligible_episode_ids,
+            )
         m2_rows = self.reader.m2_data()
         sequence_by_id = {str(item["event_id"]): index + 1 for index, item in enumerate(all_events)}
         causal_m2_rows = [
@@ -547,6 +586,16 @@ class M3Worker:
         if selected_episode is not None:
             linked_m2_rows = self.reader.linked_m2(selected_episode["episode_id"], trigger, sequence_by_id, causal_m2_rows)
             payload, expansions = _surface_payload(selected_episode, linked_m2_rows, trigger, selected_episode["episode_id"], selected_episode["source_event_ids"])
+            if selected_relevance:
+                payload["recall_rank"] = {
+                    "selected_episode_id": selected_relevance.get("selected_episode_id"),
+                    "score": selected_relevance.get("score"),
+                    "keyword_hits": selected_relevance.get("keyword_hits", []),
+                    "bigram_hits": selected_relevance.get("bigram_hits", []),
+                    "synonym_hits": selected_relevance.get("synonym_hits", []),
+                    "recency_boost": selected_relevance.get("recency_boost"),
+                    "ranked_episode_ids": selected_relevance.get("ranked_episode_ids", []),
+                }
             outcome = "SURFACE_EPISODE_WITH_SECONDARY_UNDERSTANDING" if payload.get("secondary_understandings") else "SURFACE_EPISODE"
             selected_refs = [selected_episode["candidate_id"]] + ["m2:" + item["understanding_id"] for item in expansions if item["surfaceable"]]
             reason_code = "P2_E2_SECONDARY" if payload.get("secondary_understandings") else ("P2_EPISODE" if trigger.intent == "P2" else "P1_EPISODE")

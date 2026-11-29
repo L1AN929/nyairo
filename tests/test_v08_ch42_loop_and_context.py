@@ -106,7 +106,7 @@ class LivedContextLoanCue(unittest.TestCase):
     """At most one neutral loan mention, bounded by 160/1800 chars."""
 
     def test_max_lived_context_chars_is_unchanged(self):
-        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 2800)
 
     def test_borrowed_item_is_mentioned_neutrally(self):
         doc = _doc([{

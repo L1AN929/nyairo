@@ -593,6 +593,112 @@ def _referencing_entities(
     return conflicts
 
 
+def _resolve_room_openings_grid(
+    space: Mapping[str, Any] | None,
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """Convert editor 0..100% wall/window/door geometry into 20x20 grid anchors."""
+    if not isinstance(space, Mapping):
+        return [], []
+    walls = {
+        str(w.get("id")): w
+        for w in (space.get("walls") or [])
+        if isinstance(w, Mapping) and w.get("id")
+    }
+    window_points: list[tuple[float, float]] = []
+    door_points: list[tuple[float, float]] = []
+    for openings, target in (
+        (space.get("windows") or [], window_points),
+        (space.get("doors") or [], door_points),
+    ):
+        for op in openings:
+            if not isinstance(op, Mapping):
+                continue
+            wall = walls.get(str(op.get("wall_id") or ""))
+            if wall is None:
+                continue
+            try:
+                x1 = float(wall.get("x1", 0.0))
+                y1 = float(wall.get("y1", 0.0))
+                x2 = float(wall.get("x2", 0.0))
+                y2 = float(wall.get("y2", 0.0))
+                offset = max(0.0, float(op.get("offset", 0.0)))
+                length = max(0.0, float(op.get("length", 0.0)))
+            except (TypeError, ValueError):
+                continue
+            wx = x2 - x1
+            wy = y2 - y1
+            wlen = (wx * wx + wy * wy) ** 0.5
+            if wlen <= 1e-6:
+                continue
+            ux, uy = wx / wlen, wy / wlen
+            end = min(wlen, offset + length)
+            samples = [offset, min(end, offset + (end - offset) * 0.5), end]
+            cur = offset
+            while cur < end:
+                samples.append(cur)
+                cur += 5.0
+            for pos in samples:
+                gx = (x1 + ux * pos) / 5.0
+                gy = (y1 + uy * pos) / 5.0
+                # world-editor clamps furniture y to [15%, 90%] ([3.0, 18.0] in grid units);
+                # snap outer north/south perimeter openings inward by 1 wall-margin unit so
+                # furniture placed flush against a top/bottom door or window stays within 1.5 cells.
+                if gy <= 0.5:
+                    gy = 2.0
+                elif gy >= 19.5:
+                    gy = 19.0
+                target.append((gx, gy))
+    return window_points, door_points
+
+
+def _extract_editor_object_tags(actual_obj: Mapping[str, Any]) -> list[str]:
+    """Derive microzone classification tags from editor object kind, traits, and labels."""
+    tags: list[str] = []
+    kind = str(actual_obj.get("kind") or "").strip().lower()
+    if kind:
+        tags.append(kind)
+    for trait in actual_obj.get("affordance_traits") or ():
+        if isinstance(trait, str) and trait.strip():
+            tags.append(trait.strip().lower())
+    haystack = " ".join(
+        str(actual_obj.get(field) or "")
+        for field in ("id", "name", "description", "initial_status")
+    ).lower()
+    if any(tok in haystack for tok in ("stove", "kettle", "tea", "sink", "kitchen", "heat", "炉", "灶", "茶", "壶", "锅", "水壶", "厨")):
+        tags.extend(("kettle", "tea", "stove"))
+    if kind == "bed" or any(tok in haystack for tok in ("床", "bed", "mattress")):
+        tags.append("bed")
+    if any(tok in haystack for tok in ("sofa", "cushion", "rug", "sleep", "couch", "沙发", "垫", "毯", "塌")):
+        tags.append("sofa")
+    if any(tok in haystack for tok in ("desk", "lamp", "book", "study", "chair", "书桌", "灯", "书")):
+        tags.extend(("desk", "lamp"))
+    if any(tok in haystack for tok in ("umbrella", "coat", "shoe", "entry", "伞", "鞋", "玄关")):
+        tags.append("umbrella_rack")
+    return tags
+
+
+def _assign_editor_microzone(
+    actual_obj: Mapping[str, Any],
+    actual_rooms: Mapping[str, Mapping[str, Any]],
+) -> str:
+    room = actual_rooms.get(str(actual_obj.get("room_id") or ""))
+    space = room.get("space") if isinstance(room, Mapping) else None
+    window_points, door_points = _resolve_room_openings_grid(space)
+    try:
+        gx = float(actual_obj.get("x", 0.0)) / 5.0
+        gy = float(actual_obj.get("y", 0.0)) / 5.0
+    except (TypeError, ValueError):
+        gx, gy = 0.0, 0.0
+    tags = _extract_editor_object_tags(actual_obj)
+    return map_editor_furniture_to_microzone(
+        gx,
+        gy,
+        tags,
+        window_points=window_points,
+        door_points=door_points,
+    )
+
+
 def import_from_editor(
     original_dir: Path | str,
     edited: Path | str | Mapping[str, Any],
@@ -655,6 +761,7 @@ def import_from_editor(
 
     expected_rooms = {room["id"]: room for room in editor_view["rooms"]}
     actual_rooms = {room["id"]: room for room in edited["rooms"]}
+    space_changed_room_ids: set[str] = set()
 
     # ---- 删除的地点：先检查引用 -------------------------------------------
     removed_editor_ids = sorted(set(expected_rooms) - set(actual_rooms))
@@ -704,6 +811,7 @@ def import_from_editor(
             updates["map"] = dict(location["map"])
         if actual_room["space"] != expected_room["space"]:
             new_scene["spaces"][location_id] = _plain(actual_room["space"])
+            space_changed_room_ids.add(actual_room["id"])
         if updates:
             receipt["updated_locations"][location_id] = updates
 
@@ -740,6 +848,7 @@ def import_from_editor(
         contents[location_id] = {"intro": actual_room["description"]}
         if actual_room["space"] != editor.empty_space():
             new_scene["spaces"][location_id] = _plain(actual_room["space"])
+            space_changed_room_ids.add(actual_room["id"])
         forward_location[editor_id] = location_id
         receipt["added_locations"].append(location_id)
 
@@ -878,7 +987,7 @@ def import_from_editor(
                 world_obj["sale_spec"] = actual_sale
                 updates["sale_spec"] = actual_sale
         if any(actual_obj[key] != expected_obj[key] for key in _PLACEMENT_KEYS):
-            new_scene["placements"][editor_id] = _plain(
+            new_scene["placements"][object_id] = _plain(
                 {key: actual_obj[key] for key in _PLACEMENT_KEYS}
             )
             updates["placement"] = True
@@ -894,8 +1003,26 @@ def import_from_editor(
             if obj["object_id"] != object_id
         ]
         world_objects.pop(object_id, None)
-        new_scene["placements"].pop(editor_id, None)
+        new_scene["placements"].pop(object_id, None)
         receipt["removed_objects"].append(object_id)
+
+    # ---- 微区归位（Ch.105）：为新增/移动/所在室内几何变动的物件落位 micro_zone ----
+    micro_zones_receipt: dict[str, str] = {}
+    for editor_id, actual_obj in sorted(actual_objects.items()):
+        obj_id = forward_object.get(editor_id, editor_id)
+        in_placements = obj_id in new_scene["placements"]
+        room_changed = actual_obj.get("room_id") in space_changed_room_ids
+        if not in_placements and not room_changed:
+            continue
+        if not in_placements:
+            new_scene["placements"][obj_id] = _plain(
+                {key: actual_obj[key] for key in _PLACEMENT_KEYS}
+            )
+            if actual_obj.get("asset_id"):
+                used_asset_ids.add(actual_obj["asset_id"])
+        zone = _assign_editor_microzone(actual_obj, actual_rooms)
+        new_scene["placements"][obj_id]["micro_zone"] = zone
+        micro_zones_receipt[obj_id] = zone
 
     # ---- 场景素材：仅保留被室内/摆位引用的编辑器图片 ------------------------
     for space in new_scene["spaces"].values():
@@ -924,6 +1051,7 @@ def import_from_editor(
     }
     receipt["scene_locations"] = sorted(new_scene["spaces"])
     receipt["scene_placements"] = sorted(new_scene["placements"])
+    receipt["micro_zones"] = micro_zones_receipt
 
     # ---- 场景引用一致性（写盘前） ------------------------------------------
     object_ids = {obj["object_id"] for obj in docs["objects.json"]["objects"]}
@@ -943,6 +1071,31 @@ def import_from_editor(
         raise EditorBridgeError(
             f"场景数据引用不一致：地点 {missing_space}，对象 {missing_placement}"
         )
+
+    # ---- 道路连通性检查（Ch.105 断路人话提示 + validator） ------------------
+    place_ids = [loc["location_id"] for loc in docs["topology.json"]["locations"]]
+    road_pairs = [(edge["from"], edge["to"]) for edge in docs["topology.json"]["edges"]]
+    road_connected, disconnected_ids = check_road_graph_connected(place_ids, road_pairs)
+    if not road_connected:
+        disconnected_labels = [
+            str((locations_by_id.get(pid) or {}).get("name") or pid)
+            for pid in disconnected_ids
+        ]
+        broken_road_plain_cn = (
+            f"道路图不连通：{'、'.join(f'「{lbl}」' for lbl in disconnected_labels)}"
+            f"还没连上道路（{', '.join(disconnected_ids)}），补一条小径就能保存。"
+        )
+        err = EditorBridgeError(
+            "回写后的世界包未通过结构校验（原始世界包未被修改）：\n- "
+            + broken_road_plain_cn
+        )
+        err.broken_road_plain_cn = broken_road_plain_cn
+        err.disconnected_places = list(disconnected_ids)
+        raise err
+
+    receipt["road_connected"] = True
+    receipt["disconnected_places"] = []
+    receipt["broken_road_plain_cn"] = ""
 
     # ---- 世界包结构校验与写盘 ----------------------------------------------
     from .validator import validate

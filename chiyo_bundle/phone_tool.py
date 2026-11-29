@@ -123,6 +123,10 @@ READ_ACTIONS = {
     "v02_common_ground": "/api/phone/v02/common-ground",
     # 0.2 诚实体验与伴侣边界读面：代表分歧、遗忘悬浮、周期快照、旧作边角与个人工具瘦身。
     "v02_honest_ux": "/api/phone/v02/honest-ux",
+    # 0.2 中尺度生态与生长读面：房间期待、缺席观察、生态链与做法标准演化。
+    "v02_ecology_growth": "/api/phone/v02/ecology-growth",
+    # 0.2 世界消息载体与谱系读面：外部事实源、分层消息、载体适配与意义版本。
+    "v02_world_lineage": "/api/phone/v02/world-lineage",
     # v0.8 通用物件动作积木、屋里动态贴纸与自攒顺手小套路只读面（同一路由两种拼写）。
     "v08_living_traces": "/api/phone/v08/living-traces",
     "living_traces": "/api/phone/v08/living-traces",
@@ -136,6 +140,10 @@ READ_ACTIONS = {
     "v09_living_agency_read": "/api/phone/v09/living-agency",
     # v0.9 动态货架、持久 NPC、世界约定与店铺公告只读面（带主体凭据解锁 TA 视角，零写入）。
     "v09_world_commitments_read": "/api/phone/v09/world-commitments",
+    # v0.9 24h 日常作息只读面：当前活动、今日时间线、可编辑课表与睡眠节律（零写入）。
+    "daily_living": "/api/phone/v09/daily-living",
+    # 第 70 章双人并肩散步 / 门口等两分钟 / 10 分钟环线吹风散步只读面（零写入）。
+    "world_stroll": "/api/phone/world/stroll",
 }
 
 #: 读面总表：``READ_ACTIONS`` 的公开别名，供检查读面覆盖的调用方按同一份事实读取。
@@ -144,7 +152,8 @@ LIFE_READ_SURFACES: dict[str, str] = READ_ACTIONS
 WRITE_ACTIONS = ("note_save", "reference_save", "purchase", "store_purchase", "use",
                  "world_action", "reading_import", "reading_position", "reading_annotate",
                  "diary_write", "camera", "claim_observe", "phone_life_update",
-                 "v09_living_agency_act", "v09_world_commitments_act")
+                 "v09_living_agency_act", "v09_world_commitments_act",
+                 "v09_daily_living_act")
 #: Actions that read or write her private artifacts (or a private-artifact derivative).  Under a
 #: restricted memory profile these need the separate ``phone.private_artifacts`` permit.
 #: World/body commands are a different surface: they already require ``write_enabled``, and a
@@ -173,7 +182,7 @@ PRIVATE_ARTIFACT_ACTIONS = frozenset({
     "v03_ecology", "v03_embodied_social",
     "v04_neighborhood", "v04_elastic_play",
     "v02_agency_depth", "v02_crossmodal",
-    "v02_honest_ux",
+    "v02_honest_ux", "v02_ecology_growth", "v02_world_lineage",
     "v02_recall_projection", "v02_common_ground",
     "v08_living_traces", "living_traces",
     "v08_emergent_echoes",
@@ -205,7 +214,7 @@ _SUBJECT_VIEW_READ_ACTIONS = frozenset({
     "v03_clock", "v03_ecology", "v03_embodied_social",
     "v04_neighborhood", "v04_builder_trylive", "v04_elastic_play",
     "v02_agency_depth", "v02_crossmodal", "v02_runtime_migration",
-    "v02_honest_ux",
+    "v02_honest_ux", "v02_ecology_growth", "v02_world_lineage",
     "v02_recall_projection", "v02_common_ground",
     "v08_living_traces", "living_traces",
     "v08_emergent_echoes",
@@ -213,6 +222,8 @@ _SUBJECT_VIEW_READ_ACTIONS = frozenset({
     "v08_composable_body",
     "v09_living_agency_read",
     "v09_world_commitments_read",
+    "daily_living",
+    "world_stroll",
 })
 
 #: ``phone_life_update`` 允许提交的主体日常/体感/节律/张力/看法/36B/v03 写面路由白名单。
@@ -391,6 +402,7 @@ PHONE_TOOL_SCHEMA = {
         "outing_*/longterm_*/body_*/character_pack/autonomy_rhythm/emotional_tension/"
         "stance_containment/adult_intimacy/v03_*/v04_neighborhood/v04_builder_trylive/v04_elastic_play/"
         "v02_agency_depth/v02_crossmodal/v02_runtime_migration/v02_recall_projection/v02_common_ground/"
+        "v02_honest_ux/v02_ecology_growth/v02_world_lineage/"
         "v08_living_traces（兼容 living_traces）/v08_emergent_echoes/v03_encounters），"
         "以及主体侧统一写入口 phone_life_update"
         "（指定白名单 target_surface 与结构化 payload，如换穿搭、记歌单/想试、记散步、写习惯/礼物草稿、"
@@ -414,11 +426,20 @@ PHONE_TOOL_SCHEMA = {
         "add_note_to_object、remove_stored_item_from_object、create_custom_category、"
         "assign_or_move_category_item、revise_custom_category、record_blocked_attempt；"
         "v09_world_commitments_read 只读动态货架、持久 NPC、世界约定与店铺公告；"
+        "daily_living 只读当前 24h 开放式日常作息（当前状态、地点、今日时间线、自由日程块与可选睡眠节律/饮食），零写入；"
+        "world_stroll 只读双人并肩散步、门口驻足或环线散步状态（零写入）；"
         "v09_world_commitments_act 提交 TA 侧结构化 payload："
         "create_commitment、contact_npc_or_venue、advance_due_commitments、generate_world_content_batch。"
+        "v09_daily_living_act 提交 TA 侧 24h 日常作息结构化 payload（带 payload.action 与可选 operation_key），"
+        "主体子动作包括开放动作 start_activity、finish_activity、skip_block 及基础起居动作："
+        "start_meal、finish_meal、start_sleep、wake_up、attend_class、start_study、finish_study、"
+        "take_nap、go_to_library、attend_club、go_errand_outing、prepare_meal、take_shower。"
         "TA 侧严禁调用伴侣专属动作（open_blind_choice/partner_submit_blind_choice/"
         "partner_discuss_blind_choice/partner_persuade_stance/register_unformed_topic/"
-        "place_partner_reservation/propose_shared_appointment/operator_generate_shop_arrivals）"
+        "place_partner_reservation/propose_shared_appointment/operator_generate_shop_arrivals/"
+        "bring_meal_treat/leave_sleep_note/leave_return_note/leave_after_class_note/leave_outing_note/"
+        "quiet_company/quiet_study_company/update_schedule/update_timetable/upsert_date_override/"
+        "update_sleep_rhythm/update_llm_control/llm_plan_today/llm_replan_now）"
         "或偷渡 actor_side/author_side/uid/clear_reservations。"
         "这个工具不读记忆或聊天记录。"
     ),
@@ -434,10 +455,11 @@ PHONE_TOOL_SCHEMA = {
                     "wardrobe/pocket_lists/outing_*/longterm_*/body_*/character_pack/"
                     "autonomy_rhythm/emotional_tension/stance_containment/adult_intimacy/"
                     "v03_*/v04_*/v02_*/v08_living_traces（兼容 living_traces）/v08_emergent_echoes/"
-                    "v09_living_agency_read/v09_world_commitments_read 为只读；"
+                    "v02_honest_ux/v02_ecology_growth/v02_world_lineage/"
+                    "v09_living_agency_read/v09_world_commitments_read/daily_living 为只读；"
                     "note_save/reference_save/purchase/store_purchase/use/world_action/"
                     "reading_import/reading_position/reading_annotate/claim_observe/phone_life_update/"
-                    "v09_living_agency_act/v09_world_commitments_act "
+                    "v09_living_agency_act/v09_world_commitments_act/v09_daily_living_act "
                     "为显式写；operation/world_operation/reading_operation 用 operation_key 对账"
                     "（原 key，不换键重试）。"
                 ),
@@ -468,15 +490,19 @@ PHONE_TOOL_SCHEMA = {
             "payload": {
                 "type": "object",
                 "description": (
-                    "phone_life_update（发往 target_surface）、v09_living_agency_act 或 "
-                    "v09_world_commitments_act 的结构化 JSON 请求体（必须含子动作 action 及该面所需字段；"
+                    "phone_life_update（发往 target_surface）、v09_living_agency_act、"
+                    "v09_world_commitments_act 或 v09_daily_living_act 的结构化 JSON 请求体"
+                    "（必须含子动作 action 及该面所需字段；"
                     "v09_living_agency_act 支持 subject_commit_blind_choice/resolve_blind_choice/"
                     "advance_stance_from_experience/evaluate_partner_persuasion/set_stance_shared/"
                     "register_or_repurpose_object/store_item_in_object/attach_label_to_object/"
                     "add_note_to_object/remove_stored_item_from_object/create_custom_category/"
                     "assign_or_move_category_item/revise_custom_category/record_blocked_attempt；"
                     "v09_world_commitments_act 支持 create_commitment/contact_npc_or_venue/"
-                    "advance_due_commitments/generate_world_content_batch）；"
+                    "advance_due_commitments/generate_world_content_batch；"
+                    "v09_daily_living_act 只支持 start_meal/finish_meal/start_sleep/wake_up/"
+                    "attend_class/start_study/finish_study/take_nap/go_to_library/attend_club/"
+                    "go_errand_outing/prepare_meal/take_shower）；"
                     "严禁包含 uid/authority/main_self_verified/actor_side/author_side/"
                     "clear_reservations 等禁止字段，也严禁冒充 partner/user 替伴侣表态或签同意。"
                 ),
@@ -633,6 +659,8 @@ _FIELD_BY_ACTION = {
     # v0.9 真实立场/物品复用/自建分类与世界约定直接写入口（带主体凭据 + CSRF + operation_key）。
     "v09_living_agency_act": frozenset({"action", "payload", "operation_key"}),
     "v09_world_commitments_act": frozenset({"action", "payload", "operation_key"}),
+    # v0.9 24h 日常作息主体直接写入口（带主体凭据 + CSRF + operation_key）。
+    "v09_daily_living_act": frozenset({"action", "payload", "operation_key"}),
 }
 
 
@@ -1261,13 +1289,14 @@ _PARTNER_ONLY_SUBACTIONS: dict[str, frozenset[str]] = {
         "configure_deployer_gate", "set_partner_consent", "partner_respond_consent",
         "set_partner_presence",
     }),
-    "v04_neighborhood": frozenset({"move_partner_to_spot", "invite_walk_together"}),
+    "v04_neighborhood": frozenset({"move_partner_to_spot", "invite_walk_together", "set_smoke_knob"}),
     "v04_elastic_play": frozenset({
         "respond_prepared_surprise",
         "respond_to_desire",
         "pack_moving_carton",
         "import_parallel_postcard",
         "signal_crumpled_draft",
+        "intervene_desire_arc",
     }),
     "v02_agency_depth": frozenset({
         "withdraw_partner_option",
@@ -1288,6 +1317,15 @@ _PARTNER_ONLY_SUBACTIONS: dict[str, frozenset[str]] = {
         "propose_rescaled_copractice",
     }),
     "v02_honest_ux": frozenset({"propose_rescaled_copractice"}),
+    # v0.2 中尺度生态与生长：给火花、回应缺席观察是伴侣自己的动作；主体侧不得代签。
+    "v02_ecology_growth": frozenset({
+        "suggest_ecology_spark", "acknowledge_absence_observation",
+    }),
+    # v0.2 世界消息谱系：登记外部事实源、分层消息、载体适配与意义便签是伴侣侧动作。
+    "v02_world_lineage": frozenset({
+        "register_external_fact_source", "record_layered_news_item",
+        "sync_carrier_profile_and_adapt_habits", "propose_meaning_note",
+    }),
     "v02_recall_projection": frozenset({"tombstone_memory"}),
     "v02_common_ground": frozenset({"record_partner_unseen_move", "resolve_unseen_move_with_partner"}),
     # v0.8 屋里动态贴纸与真物件：留痕/撤痕/伴侣带物来放/挪物/提用法
@@ -1383,11 +1421,25 @@ _V08_EMERGENT_ECHOES_CAPABILITY_SUBACTIONS = frozenset({
 #: 操作键上，且需要本地主体凭据。即使在 ``v08_living_traces`` 的整面白名单之外单独
 #: 加动作，也在这里显式并排列出，避免新动作漏拿幂等键或凭据门。
 _V08_LIVING_TRACES_OPKEY_SUBACTIONS = frozenset({
-    "compose_open_act", "request_loan_extension",
+    "compose_open_act",
+    "request_loan_extension",
+    "name_personal_corner",
+    "pin_corkboard_card",
+    "unpin_corkboard_card",
+    "negotiate_shared_lamp_move",
+    "collect_secondhand_or_reef_curio",
+    "unpack_parcel_at_entrance",
 })
 
 _V08_LIVING_TRACES_CAPABILITY_SUBACTIONS = frozenset({
-    "compose_open_act", "request_loan_extension",
+    "compose_open_act",
+    "request_loan_extension",
+    "name_personal_corner",
+    "pin_corkboard_card",
+    "unpin_corkboard_card",
+    "negotiate_shared_lamp_move",
+    "collect_secondhand_or_reef_curio",
+    "unpack_parcel_at_entrance",
 })
 
 
@@ -1569,13 +1621,13 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
     "autonomy_rhythm": {
         "subject_actions": [
             "declare_refusal", "release_refusal",
-            "hold_subject_topic", "resolve_held_topic", "record_turn_context",
+            "hold_subject_topic", "return_to_thread", "record_turn_context",
         ],
         "core_fields": {
             "declare_refusal": ["topic_label", "category", "reason_summary"],
             "release_refusal": ["lock_id"],
             "hold_subject_topic": ["topic_label", "reason"],
-            "resolve_held_topic": ["thread_id"],
+            "return_to_thread": ["thread_id"],
         },
     },
     "emotional_tension": {
@@ -1679,6 +1731,12 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
             "set_subject_town_state", "advance_town_pulse",
             "visit_third_space", "log_neighbor_favor", "claim_surplus_bag", "greet_or_feed_kitten",
             "leave_drifting_book", "borrow_or_annotate_drifting_book", "post_bulletin_followup",
+            "pick_up_on_way_home", "deliver_carried_item", "claim_or_relay_town_errand",
+            "stamp_station_postmark", "snap_four_frame_photobooth", "observe_regular_taste_note",
+            "attempt_keeper_desire_challenge", "record_street_temptation_witness",
+            "record_secret_grove_desire_witness", "record_act5_plaza_milestone_witness",
+            "start_walking_together", "pause_wait_two_minutes",
+            "start_loop_stroll", "tick_companionship_stroll",
         ],
         "core_fields": {
             "water_or_move_plant": ["operation(water|move)", "plant_id", "target_place_id", "water_amount"],
@@ -1693,6 +1751,32 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
             "leave_drifting_book": ["book_title", "slip_note_cn", "spot_id"],
             "borrow_or_annotate_drifting_book": ["book_id", "op(borrow|return_with_note)", "margin_note_cn"],
             "post_bulletin_followup": ["notice_id", "title_cn", "followup_cn"],
+            "pick_up_on_way_home": ["spot_id", "item_label_cn", "quantity"],
+            "deliver_carried_item": ["target_zone", "item_index", "item_label_cn"],
+            "claim_or_relay_town_errand": ["op(claim|relay_to_subject|complete)", "errand_id", "note_cn"],
+            "stamp_station_postmark": [
+                "spot_id", "press_strength(light|steady|heavy)",
+                "close_notebook_immediately", "elapsed_seconds_before_close",
+            ],
+            "snap_four_frame_photobooth": ["split_mode"],
+            "observe_regular_taste_note": ["regular_id", "taste_note_cn", "open_thread"],
+            "attempt_keeper_desire_challenge": [
+                "regular_id", "desire_id", "challenge_mode", "swap_item_ref", "book_id", "note_cn",
+            ],
+            "record_street_temptation_witness": [
+                "temptation_id", "item_name_cn", "spot_id", "outcome", "desire_id", "price_jpy", "note_cn",
+            ],
+            "record_secret_grove_desire_witness": [
+                "desire_id", "glint_kind", "territory_mode", "carried_kind", "note_cn", "weather_override",
+            ],
+            "record_act5_plaza_milestone_witness": [
+                "milestone_title_cn", "desire_id", "spot_id", "showcase_kind",
+                "eleventh_hour_twist_cn", "resolution_note_cn", "season_index", "witness_regular_ids",
+            ],
+            "start_walking_together": ["origin_location_id", "destination_location_id"],
+            "pause_wait_two_minutes": ["spot_label", "wait_seconds"],
+            "start_loop_stroll": ["center_location_id", "duration_minutes", "destination_required"],
+            "tick_companionship_stroll": ["rain_heavy", "partner_window_closed"],
         },
     },
     "v04_builder_trylive": {
@@ -1711,20 +1795,47 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
     "v04_elastic_play": {
         "subject_actions": [
             "set_day_direction", "append_shared_notebook", "share_reading_notice",
+            "share_distinct_annotation",
             "propose_or_respond_experiment", "save_two_phrasings", "teach_scoped_preference",
             "request_or_answer_practice", "play_temporary_game", "prepare_or_offer_surprise",
             "curate_personal_project", "propose_grounded_alternative", "note_admin_world_change",
+            "draw_tiebreaker_lot", "tear_tiebreaker_lot",
             "record_subject_desire", "resolve_subject_desire",
+            "ignite_desire_mainline", "advance_desire_arc_step",
+            "arbitrate_temptation_collision",
             "settle_morning_dream_pulse", "keep_or_share_dream",
             "tuck_page_note", "advance_reading_page",
             "sketch_window_frost", "trigger_object_chemistry",
             "log_object_patina_or_repair", "propose_arrangement_change",
             "resolve_arrangement_compromise", "unpack_carton_item",
             "mint_parallel_postcard",
+            "log_subject_crumpled_sheet", "unlock_subject_creative_corner",
+            "settle_shared_sanctuary_layout", "mint_act5_commemorative_heirloom",
+            "export_pocket_tape", "import_pocket_tape",
+            "plant_or_import_seed_card", "export_cutting_seed_card", "harvest_herb_leaf",
+            "record_cowork_wrap_sheet", "prepare_special_day_keepsake",
+            "mint_shortwave_callsign", "tune_shortwave_callsign", "record_pitfall_map_note",
         ],
         "core_fields": {
             "set_day_direction": ["direction", "mode", "current_focus"],
             "append_shared_notebook": ["text"],
+            "share_reading_notice": ["material_title", "page", "line_note"],
+            "share_distinct_annotation": [
+                "material_title|source_ref", "page", "noticed_detail_cn",
+                "quote_excerpt_cn", "annotation_ref", "shared_with_partner",
+            ],
+            "propose_or_respond_experiment": [
+                "exp_op(propose|record_take|resolve|pause_keep_both)",
+                "experiment_id", "title", "question", "take_text", "outcome",
+                "target_work_ref", "divergence_memo_cn",
+            ],
+            "save_two_phrasings": [
+                "phrasing_a", "phrasing_b", "chosen(a|b|undecided)",
+                "context_note", "imagined_reply_cn",
+            ],
+            "teach_scoped_preference": ["scope", "instruction"],
+            "draw_tiebreaker_lot": ["option_a", "option_b", "method(window_umbrella|paper_ball)"],
+            "tear_tiebreaker_lot": ["lot_id", "preferred_option"],
             "play_temporary_game": ["game_op", "game_kind", "turn_text"],
             "prepare_or_offer_surprise": ["surprise_op", "title", "content"],
             "curate_personal_project": [
@@ -1737,6 +1848,19 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
             "note_admin_world_change": ["change_summary_cn", "subject_opinion_cn"],
             "record_subject_desire": ["layer(micro_craving|mid_itch|long_aspiration)", "text", "shared"],
             "resolve_subject_desire": ["desire_id", "status(fulfilled|faded|conflicted)", "resolution_note"],
+            "ignite_desire_mainline": [
+                "theme_id", "custom_long_aspiration", "custom_mid_itch", "custom_micro_craving",
+                "saved_reserve_jpy", "target_reserve_jpy", "keeper_id", "secret_spot_id", "shared",
+            ],
+            "advance_desire_arc_step": [
+                "step_note_cn", "keeper_id", "rivalry_stance", "crumpled_sheets_added",
+                "recovery_action", "territory_mode", "secret_spot_id",
+                "twist_resolution", "heirloom_title_cn", "start_next_season",
+            ],
+            "arbitrate_temptation_collision": [
+                "desire_id", "craving_text", "temptation_cost_jpy",
+                "craving_intensity", "resolution_mode", "partner_sponsored", "saved_reserve_jpy",
+            ],
             "keep_or_share_dream": ["kept_in_notebook", "shared_with_partner"],
             "tuck_page_note": ["book_title", "target_page", "note_text"],
             "advance_reading_page": ["book_title", "new_page"],
@@ -1757,6 +1881,40 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
                 "target_zone(desk|window_sill|bedside|hearth_table|entryway_shelf)", "settle_note_cn",
             ],
             "mint_parallel_postcard": ["greeting_cn", "sender_label_cn", "town_name_cn"],
+            "log_subject_crumpled_sheet": [
+                "disposal_kind", "project_label_cn", "private_note_cn", "desire_id", "shared",
+            ],
+            "unlock_subject_creative_corner": [
+                "corner_title_cn", "micro_zone", "visibility_mode", "shared",
+                "public_exterior_cn", "invited_peek_hint_cn", "private_interior_note_cn", "desire_id",
+            ],
+            "settle_shared_sanctuary_layout": [
+                "layout_name_cn", "shared_zones", "ritual_note_cn", "compromise_mode", "desire_id",
+            ],
+            "mint_act5_commemorative_heirloom": [
+                "title_cn", "inscription_cn", "display_zone", "season_index", "arc_summary_cn", "desire_id",
+            ],
+            "export_pocket_tape": [
+                "title_cn", "rain_density", "hearth_crackle", "distant_train_per_hour",
+                "base_freq_hz", "master_gain", "window_open_muffle_factor",
+            ],
+            "import_pocket_tape": ["tape_json"],
+            "plant_or_import_seed_card": [
+                "herb_kind(mint|basil|rosemary|lemon_balm)", "seed_json", "nickname_cn", "grown_days",
+            ],
+            "export_cutting_seed_card": ["pot_id"],
+            "harvest_herb_leaf": ["pot_id", "use_for"],
+            "record_cowork_wrap_sheet": [
+                "duration_minutes", "dialogue_rounds", "focus_topic_cn",
+                "warm_beverage_cn", "next_bookmark_cn",
+            ],
+            "prepare_special_day_keepsake": [
+                "occasion_kind(solar_term|move_in_milestone|declared_birthday)",
+                "title_cn", "declared_birthday_mmdd", "local_date",
+            ],
+            "mint_shortwave_callsign": [],
+            "tune_shortwave_callsign": ["callsign"],
+            "record_pitfall_map_note": ["place_id", "note_cn", "color_mode", "evidence_ref"],
         },
     },
     "v02_agency_depth": {
@@ -1988,12 +2146,69 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
             "resolve_async_contribution": ["contrib_id", "resolution", "note_cn"],
         },
     },
+    "v02_honest_ux": {
+        "subject_actions": [
+            "mark_representation_divergence_seen", "request_forget_scope_hold",
+            "clarify_forget_scope", "confirm_rescaled_copractice",
+            "propose_rescaled_copractice", "explicit_import_representation",
+            "approve_pending_forget_hold", "record_period_snapshot",
+            "salvage_work_scrap", "simplify_personal_tool",
+        ],
+        "core_fields": {
+            "mark_representation_divergence_seen": ["artifact_id"],
+            "request_forget_scope_hold": ["scope_hint", "target_domain"],
+            "clarify_forget_scope": ["case_id", "scope_choice"],
+            "confirm_rescaled_copractice": ["practice_id", "scale_mode"],
+            "propose_rescaled_copractice": ["practice_id", "scale_mode"],
+            "explicit_import_representation": ["artifact_id"],
+            "approve_pending_forget_hold": ["case_id", "resolution"],
+            "record_period_snapshot": ["period_id", "visibility"],
+            "salvage_work_scrap": ["artifact_id"],
+            "simplify_personal_tool": ["tool_id"],
+        },
+    },
+    "v02_ecology_growth": {
+        "subject_actions": [
+            "snapshot_room_expectations", "record_absence_observation",
+            "acknowledge_absence_observation", "record_ecology_chain_link",
+            "suggest_ecology_spark", "record_practice_standard_evolution",
+        ],
+        "core_fields": {
+            "snapshot_room_expectations": ["items", "replace", "shared"],
+            "record_absence_observation": ["observation_id", "item_id", "kind"],
+            "acknowledge_absence_observation": ["observation_id", "who_moved"],
+            "record_ecology_chain_link": ["chain_id", "theme_cn", "step_kind"],
+            "suggest_ecology_spark": ["spark_id", "theme_cn", "spark_text_cn"],
+            "record_practice_standard_evolution": [
+                "evolution_id", "domain", "before_criterion_cn", "after_criterion_cn",
+            ],
+        },
+    },
+    "v02_world_lineage": {
+        "subject_actions": [
+            "register_external_fact_source", "record_layered_news_item",
+            "sync_carrier_profile_and_adapt_habits", "propose_meaning_note",
+            "record_body_history_entry", "record_meaning_version", "record_lineage_branch",
+        ],
+        "core_fields": {
+            "register_external_fact_source": ["title_cn", "source_kind", "source_ref"],
+            "record_layered_news_item": ["layer", "headline_cn", "source_id"],
+            "sync_carrier_profile_and_adapt_habits": ["carrier_kind", "carrier_label_cn"],
+            "propose_meaning_note": ["subject_ref", "item_ref", "note_cn"],
+            "record_body_history_entry": ["period_label", "comfort_summary_cn"],
+            "record_meaning_version": ["item_ref", "current_meaning_cn"],
+            "record_lineage_branch": ["parent_branch_id", "branch_label_cn"],
+        },
+    },
     "v08_living_traces": {
         "subject_actions": [
             "execute_universal_verb", "apply_living_trace", "clear_living_trace",
             "save_personal_routine", "run_personal_routine", "retire_personal_routine",
             "compose_open_act", "request_loan_extension", "respond_proposed_use",
             "preview_placement", "adjust_microzone_comfort",
+            "name_personal_corner", "pin_corkboard_card", "unpin_corkboard_card",
+            "negotiate_shared_lamp_move", "collect_secondhand_or_reef_curio",
+            "unpack_parcel_at_entrance",
         ],
         "core_fields": {
             "execute_universal_verb": ["object_id", "verb"],
@@ -2012,6 +2227,18 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
             "adjust_microzone_comfort": [
                 "window_state", "lamp_on", "lamp_angle", "target_spot_id",
                 "posture_cn", "preserve_work_ref", "preserve_breakpoint_cn",
+            ],
+            "name_personal_corner": ["zone_id", "nickname_cn", "shared_with_partner", "clear"],
+            "pin_corkboard_card": ["card_id", "max_pins"],
+            "unpin_corkboard_card": ["card_id"],
+            "negotiate_shared_lamp_move": ["requested_zone", "subject_using_lamp_at"],
+            "collect_secondhand_or_reef_curio": [
+                "source_kind(reef|bookstore|secondhand)", "day_index",
+                "world_seed", "target_parent_id", "world_theme", "hour",
+            ],
+            "unpack_parcel_at_entrance": [
+                "parcel_id", "order_id", "item_label_cn", "item_kind",
+                "target_parent_id", "cat_present", "delivered_to_entrance",
             ],
         },
         # ``compose_open_act.steps[].op`` 可用的全部原语：原有 7 个通用原语，外加
@@ -2424,14 +2651,28 @@ def _prepare_life_update(args: Mapping[str, Any], key: str) -> tuple[str, str, d
         "set_subject_town_state", "advance_town_pulse",
         "visit_third_space", "log_neighbor_favor", "claim_surplus_bag", "greet_or_feed_kitten",
         "leave_drifting_book", "borrow_or_annotate_drifting_book", "post_bulletin_followup",
+        "pick_up_on_way_home", "deliver_carried_item", "claim_or_relay_town_errand",
+        "stamp_station_postmark", "snap_four_frame_photobooth", "observe_regular_taste_note",
+        "attempt_keeper_desire_challenge", "record_street_temptation_witness",
+        "record_secret_grove_desire_witness", "record_act5_plaza_milestone_witness",
     }:
+        body["action"] = sub_action_lower
         target_path = "/api/phone/v05/living-town"
+    elif surface == "v04_neighborhood" and sub_action_lower in {
+        "start_walking_together", "pause_wait_two_minutes",
+        "start_loop_stroll", "tick_companionship_stroll",
+    }:
+        body["action"] = sub_action_lower
+        target_path = "/api/phone/world/stroll"
     elif surface == "v04_elastic_play" and sub_action_lower in {
         "record_subject_desire", "resolve_subject_desire",
+        "ignite_desire_mainline", "advance_desire_arc_step",
+        "arbitrate_temptation_collision", "intervene_desire_arc",
         "settle_morning_dream_pulse", "keep_or_share_dream",
         "tuck_page_note", "advance_reading_page",
         "sketch_window_frost", "trigger_object_chemistry",
     }:
+        body["action"] = sub_action_lower
         target_path = "/api/phone/v05/inner-spark"
     elif surface == "v04_elastic_play" and sub_action_lower in {
         "log_object_patina_or_repair",
@@ -2439,7 +2680,22 @@ def _prepare_life_update(args: Mapping[str, Any], key: str) -> tuple[str, str, d
         "resolve_arrangement_compromise",
         "unpack_carton_item",
         "mint_parallel_postcard",
+        "log_subject_crumpled_sheet",
+        "unlock_subject_creative_corner",
+        "settle_shared_sanctuary_layout",
+        "mint_act5_commemorative_heirloom",
+        "export_pocket_tape",
+        "import_pocket_tape",
+        "plant_or_import_seed_card",
+        "export_cutting_seed_card",
+        "harvest_herb_leaf",
+        "record_cowork_wrap_sheet",
+        "prepare_special_day_keepsake",
+        "mint_shortwave_callsign",
+        "tune_shortwave_callsign",
+        "record_pitfall_map_note",
     }:
+        body["action"] = sub_action_lower
         target_path = "/api/phone/v05/home-craft"
     elif surface == "v02_runtime_migration" and sub_action_lower == "confirm_rescaled_copractice":
         target_path = "/api/phone/v02/honest-ux"
@@ -2490,7 +2746,7 @@ V09_WORLD_COMMITMENTS_PARTNER_ACTIONS: frozenset[str] = frozenset({
     "operator_generate_shop_arrivals",
 })
 
-#: v0.9 ``v09_world_commitments_act`` TA 侧允许的 4 个主体子动作。
+#: v0.9 ``v09_daily_living_act`` TA 侧允许的 4 个主体子动作。
 V09_WORLD_COMMITMENTS_SUBJECT_ACTIONS: frozenset[str] = frozenset({
     "create_commitment",
     "contact_npc_or_venue",
@@ -2498,9 +2754,49 @@ V09_WORLD_COMMITMENTS_SUBJECT_ACTIONS: frozenset[str] = frozenset({
     "generate_world_content_batch",
 })
 
+#: v0.9 ``v09_daily_living_act`` 伴侣专属子动作：TA 侧在发 HTTP 前直接拒绝。
+#: 这些是伴侣递饭/留言/陪伴/编辑日程的动作，主体不能冒充伴侣替自己签。
+V09_DAILY_LIVING_PARTNER_ACTIONS: frozenset[str] = frozenset({
+    "bring_meal_treat",
+    "leave_sleep_note",
+    "leave_return_note",
+    "leave_after_class_note",
+    "quiet_company",
+    "quiet_study_company",
+    "leave_outing_note",
+    "update_schedule",
+    "update_timetable",
+    "upsert_date_override",
+    "update_sleep_rhythm",
+    "update_llm_control",
+    "llm_plan_today",
+    "llm_replan_now",
+})
+
+#: v0.9 ``v09_daily_living_act`` TA 侧允许的开放式主体日常作息子动作。
+V09_DAILY_LIVING_SUBJECT_ACTIONS: frozenset[str] = frozenset({
+    "start_activity",
+    "finish_activity",
+    "skip_block",
+    "start_meal",
+    "finish_meal",
+    "start_sleep",
+    "wake_up",
+    "attend_class",
+    "start_study",
+    "finish_study",
+    "take_nap",
+    "go_to_library",
+    "attend_club",
+    "go_errand_outing",
+    "prepare_meal",
+    "take_shower",
+})
+
 _V09_ACT_ROUTES: dict[str, str] = {
     "v09_living_agency_act": "/api/phone/v09/living-agency",
     "v09_world_commitments_act": "/api/phone/v09/world-commitments",
+    "v09_daily_living_act": "/api/phone/v09/daily-living",
 }
 
 _V09_FORBIDDEN_SMUGGLED_KEYS: frozenset[str] = frozenset({
@@ -2622,6 +2918,39 @@ _V09_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
             ],
         },
     },
+    "v09_daily_living_act": {
+        "endpoint": "/api/phone/v09/daily-living",
+        "subject_actions": [
+            "start_meal",
+            "finish_meal",
+            "start_sleep",
+            "wake_up",
+            "attend_class",
+            "start_study",
+            "finish_study",
+            "take_nap",
+            "go_to_library",
+            "attend_club",
+            "go_errand_outing",
+            "prepare_meal",
+            "take_shower",
+        ],
+        "core_fields": {
+            "start_meal": ["meal_slot(breakfast|lunch|dinner|meal)"],
+            "finish_meal": [],
+            "start_sleep": [],
+            "wake_up": [],
+            "attend_class": ["course_title(optional)"],
+            "start_study": [],
+            "finish_study": [],
+            "take_nap": [],
+            "go_to_library": [],
+            "attend_club": [],
+            "go_errand_outing": [],
+            "prepare_meal": [],
+            "take_shower": [],
+        },
+    },
 }
 
 
@@ -2730,6 +3059,12 @@ def _prepare_v09_action(
             "子动作 %s 仅限伴侣或操作者侧执行，TA 侧严禁代签或冒充。" % sub_action,
             supported_actions_hint=_v09_supported_hint(action, sub_action),
         )
+    if action == "v09_daily_living_act" and sub_lower in V09_DAILY_LIVING_PARTNER_ACTIONS:
+        raise PhoneToolRefused(
+            "PARTNER_IMPERSONATION_REFUSED",
+            "子动作 %s 仅限伴侣侧执行（递饭/留言/陪伴/编辑课表），TA 侧严禁冒充伴侣。" % sub_action,
+            supported_actions_hint=_v09_supported_hint(action, sub_action),
+        )
 
     # Smuggled identity / actor / forbidden key guard BEFORE HTTP
     smuggled = _scan_v09_forbidden_key(body, _V09_FORBIDDEN_SMUGGLED_KEYS)
@@ -2774,6 +3109,16 @@ def _prepare_v09_action(
             "v09_world_commitments_act 不支持子动作：%s" % sub_action,
             supported_actions_hint=_v09_supported_hint(action, sub_action),
         )
+    if action == "v09_daily_living_act" and sub_lower not in V09_DAILY_LIVING_SUBJECT_ACTIONS:
+        raise PhoneToolRefused(
+            "UNKNOWN_ACTION",
+            "v09_daily_living_act 不支持子动作：%s" % sub_action,
+            supported_actions_hint=_v09_supported_hint(action, sub_action),
+        )
+    if action == "v09_daily_living_act":
+        # Canonicalize mixed-case calls (e.g. "START_MEAL") once the whitelist passes so the
+        # server-side validator only ever sees the canonical lowercase action.
+        body["action"] = sub_lower
 
     # Align outer operation_key with payload.operation_key
     outer_raw = str(args.get("operation_key") or "").strip()
@@ -2789,6 +3134,114 @@ def _prepare_v09_action(
     effective_key = inner_raw or outer_raw or default_key
     body["operation_key"] = effective_key
     return _V09_ACT_ROUTES[action], body, effective_key
+
+
+_REMOTE_IN_ROOM_WORLD_VERBS: frozenset[str] = frozenset({
+    "PICK_UP",
+    "PLACE",
+    "ARRANGE",
+    "TOGGLE_FIXTURE",
+})
+
+_REMOTE_IN_ROOM_LIFE_SUBACTIONS: dict[str, frozenset[str]] = {
+    "stance_containment": frozenset({
+        "propose_copresence",
+        "respond_copresence",
+        "switch_copresence_mode",
+        "exit_copresence",
+        "prepare_table_dish",
+        "take_portion",
+        "clear_table_dish",
+        "register_container",
+        "nest_container",
+        "set_container_open_state",
+        "pick_up_item",
+        "put_in_container",
+        "take_from_container",
+        "pick_and_put_in_container",
+        "place_on_surface",
+        "subject_move_container",
+    }),
+    "body_care": frozenset({
+        "offer",
+        "take",
+        "drink",
+        "use",
+        "stow",
+    }),
+    "adult_intimacy": frozenset({
+        "propose_scene",
+        "respond_scene",
+        "request_widen",
+        "confirm_resume",
+    }),
+    "v03_embodied_social": frozenset({
+        "cook_or_brew",
+        "reheat_dish",
+        "consume_dish",
+        "set_subject_contact_posture",
+        "respond_contact",
+    }),
+}
+
+
+def _classify_channel_mode_safe(channel: Optional[str]) -> str:
+    if not isinstance(channel, str) or not channel.strip():
+        return "IN_ROOM_TOGETHER"
+    try:
+        from . import lived_context_bridge as _lcb
+        classify_fn = getattr(_lcb, "classify_channel_mode", None)
+        if callable(classify_fn):
+            return str(classify_fn(channel))
+    except Exception:
+        pass
+    low = channel.strip().lower()
+    if any(tok in low for tok in ("weixin", "qqbot", "telegram", "wechat", "remote")):
+        return "REMOTE_PHONE_MESSAGE"
+    return "IN_ROOM_TOGETHER"
+
+
+def _is_remote_phone_channel(kwargs: Mapping[str, Any]) -> bool:
+    """Return True only when explicit channel/platform/session resolves to REMOTE_PHONE_MESSAGE."""
+    candidates: list[str] = []
+    raw_channel = kwargs.get("channel")
+    if isinstance(raw_channel, str) and raw_channel.strip():
+        candidates.append(raw_channel.strip())
+    raw_platform = kwargs.get("platform")
+    if isinstance(raw_platform, str) and raw_platform.strip():
+        candidates.append(raw_platform.strip())
+    if not candidates:
+        ctx_plat, ctx_key, _ = _resolve_gateway_session_auth(kwargs.get("session_id"))
+        if isinstance(ctx_plat, str) and ctx_plat.strip():
+            candidates.append(ctx_plat.strip())
+        if isinstance(ctx_key, str) and ctx_key.strip():
+            candidates.append(ctx_key.strip())
+    return any(_classify_channel_mode_safe(cand) == "REMOTE_PHONE_MESSAGE" for cand in candidates)
+
+
+def _enforce_remote_in_room_guard(
+    *,
+    action: str,
+    kwargs: Mapping[str, Any],
+    world_verb: str = "",
+    surface: str = "",
+    sub_action: str = "",
+) -> None:
+    """Refuse physical in-room co-presence mutations when on REMOTE_PHONE_MESSAGE."""
+    if not _is_remote_phone_channel(kwargs):
+        return
+    if action == "world_action" and world_verb in _REMOTE_IN_ROOM_WORLD_VERBS:
+        raise PhoneToolRefused(
+            "REQUIRES_IN_ROOM_PRESENCE",
+            "当前在远程消息渠道，无法隔空执行需要同屋在场的动作。",
+        )
+    if action == "phone_life_update":
+        blocked = _REMOTE_IN_ROOM_LIFE_SUBACTIONS.get(surface, frozenset())
+        if sub_action in blocked:
+            raise PhoneToolRefused(
+                "REQUIRES_IN_ROOM_PRESENCE",
+                "当前在远程消息渠道，无法隔空执行需要同屋在场的动作。",
+            )
 
 
 def phone_handler(args: Mapping[str, Any], **kwargs: Any) -> str:
@@ -2895,8 +3348,33 @@ def phone_handler(args: Mapping[str, Any], **kwargs: Any) -> str:
                            "记忆处于受限模式：读/写私人笔记需要 profile 显式允许 phone.private_artifacts。",
                            reason_code="PHONE_PRIVATE_ARTIFACTS_NOT_PERMITTED")
         v09_prepared: Optional[tuple[str, dict[str, Any], str]] = None
-        if action in ("v09_living_agency_act", "v09_world_commitments_act"):
+        if action in ("v09_living_agency_act", "v09_world_commitments_act",
+                      "v09_daily_living_act"):
             v09_prepared = _prepare_v09_action(action, args, _operation_key(action, args))
+        world_prepared: Optional[tuple[str, str, dict[str, Any], str]] = None
+        if action == "world_action":
+            verb = str(args.get("world_action") or "").strip().upper()
+            if verb not in WORLD_ACTIONS:
+                return _result(False, "rejected", "未知的世界动作。",
+                               reason_code="UNKNOWN_WORLD_ACTION")
+            w_key = _operation_key(action, args)
+            w_body = {"action": verb, "params": _world_params(verb, args.get("params")),
+                      "operation_key": w_key}
+            _enforce_remote_in_room_guard(action="world_action", world_verb=verb, kwargs=kwargs)
+            world_prepared = (verb, "/api/phone/world/actions", w_body, w_key)
+        life_prepared: Optional[tuple[str, str, dict[str, Any], bool, str]] = None
+        if action == "phone_life_update":
+            l_key = _operation_key(action, args)
+            l_surface, l_path, l_body, l_cap_required = _prepare_life_update(args, l_key)
+            if str(l_body.get("operation_key") or "").strip():
+                l_key = str(l_body["operation_key"]).strip()
+            _enforce_remote_in_room_guard(
+                action="phone_life_update",
+                surface=l_surface,
+                sub_action=str(l_body.get("action") or "").strip().lower(),
+                kwargs=kwargs,
+            )
+            life_prepared = (l_surface, l_path, l_body, l_cap_required, l_key)
         _state_doc, csrf = _state(settings)
 
         if action == "reading_material":
@@ -3235,13 +3713,8 @@ def phone_handler(args: Mapping[str, Any], **kwargs: Any) -> str:
             if args.get("item_name") is not None:
                 body["item_name"] = args.get("item_name")
         elif action == "world_action":
-            verb = str(args.get("world_action") or "").strip().upper()
-            if verb not in WORLD_ACTIONS:
-                return _result(False, "rejected", "未知的世界动作。",
-                               reason_code="UNKNOWN_WORLD_ACTION")
-            path = "/api/phone/world/actions"
-            body = {"action": verb, "params": _world_params(verb, args.get("params")),
-                    "operation_key": key}
+            assert world_prepared is not None
+            verb, path, body, key = world_prepared
         elif action == "reading_import":
             # The operator's own text for the artifact this instance is already bound to.  No
             # artifact id, path, URL, title or receipt ever leaves this process.
@@ -3269,11 +3742,11 @@ def phone_handler(args: Mapping[str, Any], **kwargs: Any) -> str:
             path = "/api/phone/claims/observations"
             body = {"operation_key": key}
         elif action == "phone_life_update":
-            life_surface, path, body, cap_required = _prepare_life_update(args, key)
-            if str(body.get("operation_key") or "").strip():
-                key = str(body["operation_key"]).strip()
+            assert life_prepared is not None
+            life_surface, path, body, cap_required, key = life_prepared
             capability = _subject_capability(settings, _state_doc, required=cap_required)
-        elif action in ("v09_living_agency_act", "v09_world_commitments_act"):
+        elif action in ("v09_living_agency_act", "v09_world_commitments_act",
+                        "v09_daily_living_act"):
             assert v09_prepared is not None
             path, body, key = v09_prepared
             capability = _subject_capability(settings, _state_doc, required=True)
@@ -3292,7 +3765,8 @@ def phone_handler(args: Mapping[str, Any], **kwargs: Any) -> str:
                              timeout=req_timeout)
         status = str(doc.get("status") or "unknown")
         result = _summary(doc)
-        if action in ("phone_life_update", "v09_living_agency_act", "v09_world_commitments_act"):
+        if action in ("phone_life_update", "v09_living_agency_act", "v09_world_commitments_act",
+                      "v09_daily_living_act"):
             if action == "phone_life_update" and life_surface == "adult_intimacy" and isinstance(result, Mapping):
                 result = _strip_solo_fields(result)
             if doc.get("ok") is True and status not in ("applied", "already_applied"):
@@ -3402,11 +3876,19 @@ def phone_handler(args: Mapping[str, Any], **kwargs: Any) -> str:
                 message = "同一意图此前已在 v0.9 世界约定与货架面生效，未重复写入。"
             elif status == "rejected":
                 message = "手机服务拒绝了这次 v0.9 世界约定/货架操作，状态未改变。"
+        if action == "v09_daily_living_act":
+            if status == "applied":
+                message = "已提交 TA 侧 v0.9 日常作息操作，当前活动以手机服务快照为准。"
+            elif status == "already_applied":
+                message = "同一意图此前已在 v0.9 日常作息面生效，未重复写入。"
+            elif status == "rejected":
+                message = "手机服务拒绝了这次 v0.9 日常作息操作，作息状态未改变。"
         try:
             from .companion_extras import record_phone_action_receipt
             receipt_args = (
                 {**args, "payload": body}
-                if action in ("phone_life_update", "v09_living_agency_act", "v09_world_commitments_act")
+                if action in ("phone_life_update", "v09_living_agency_act",
+                              "v09_world_commitments_act", "v09_daily_living_act")
                 else args
             )
             receipt_doc = {**doc, "status": status} if isinstance(doc, Mapping) else {"status": status}
@@ -3417,13 +3899,15 @@ def phone_handler(args: Mapping[str, Any], **kwargs: Any) -> str:
             pass
         extra_rc = (
             str(doc.get("reason_code"))
-            if action in ("phone_life_update", "v09_living_agency_act", "v09_world_commitments_act")
+            if action in ("phone_life_update", "v09_living_agency_act",
+                          "v09_world_commitments_act", "v09_daily_living_act")
             and not doc.get("ok")
             and doc.get("reason_code")
             else None
         )
         hint_obj: Optional[dict[str, Any]] = None
-        if action in ("phone_life_update", "v09_living_agency_act", "v09_world_commitments_act") and not doc.get("ok"):
+        if action in ("phone_life_update", "v09_living_agency_act",
+                      "v09_world_commitments_act", "v09_daily_living_act") and not doc.get("ok"):
             rc_up = (extra_rc or "").upper()
             if code == 400 or (
                 rc_up.startswith(("UNKNOWN_FIELD", "INVALID_", "ACTION_", "MISSING_", "NO_DECLARED_"))
@@ -3497,6 +3981,8 @@ __all__ = [
     "V09_LIVING_AGENCY_SUBJECT_ACTIONS",
     "V09_WORLD_COMMITMENTS_PARTNER_ACTIONS",
     "V09_WORLD_COMMITMENTS_SUBJECT_ACTIONS",
+    "V09_DAILY_LIVING_PARTNER_ACTIONS",
+    "V09_DAILY_LIVING_SUBJECT_ACTIONS",
     "WORLD_ACTIONS",
     "WRITE_ACTIONS",
     "entry_allowed",

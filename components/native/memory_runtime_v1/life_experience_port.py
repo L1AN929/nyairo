@@ -47,7 +47,7 @@ from app.evidence import (  # noqa: E402
     utc_now,
 )
 from memory_authority import authority_min_seq_from_env, resolve_authority_path  # noqa: E402
-from memory_control import MemoryControlLedger  # noqa: E402
+from memory_control import MemoryControlLedger, readonly  # noqa: E402
 
 #: Life events live in their own stream, never in a chat conversation.  The M0 schema requires a
 #: conversation_id, so it is named honestly rather than borrowed from a real conversation.
@@ -241,8 +241,31 @@ class LifeExperiencePort:
         if want == 0:
             return []
         self._recovery_check("recent")
-        store = EvidenceStore(self.evidence_db)
-        rows = store.recent_verified_outcomes(memory_owner=self.subject, limit=want, since=since)
+        if not self.evidence_db.exists():
+            return []
+        try:
+            conn = readonly(self.evidence_db)
+            try:
+                if since is None:
+                    raw_rows = conn.execute(
+                        "SELECT * FROM evidence_events WHERE memory_owner=? AND source_origin=? "
+                        "ORDER BY occurred_at DESC, created_at DESC, event_id DESC LIMIT ?",
+                        (self.subject, LIFE_ORIGIN, want),
+                    ).fetchall()
+                else:
+                    raw_rows = conn.execute(
+                        "SELECT * FROM evidence_events WHERE memory_owner=? AND source_origin=? "
+                        "AND occurred_at > ? "
+                        "ORDER BY occurred_at DESC, created_at DESC, event_id DESC LIMIT ?",
+                        (self.subject, LIFE_ORIGIN, since, want),
+                    ).fetchall()
+                rows = [EvidenceStore._row_to_dict(row) for row in raw_rows]
+            finally:
+                conn.close()
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc).lower():
+                return []
+            raise
         rows = [row for row in rows if not int(row.get("payload_erased") or 0)]
         records = [self._to_record(row) for row in rows]
         if not records:

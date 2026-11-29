@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -173,16 +174,348 @@ def declaration_for_category(category: str) -> dict[str, Any]:
     return {}
 
 
-def consumable_declaration_for(category: str, price_tier: str) -> dict[str, Any]:
+ALLOWED_WARMTH_EFFECTS: tuple[str, ...] = ("warming", "cooling", "neutral")
+ALLOWED_CONTAINER_CAPABILITIES: frozenset[str] = frozenset(
+    {"STORE_ITEMS", "ATTACH_LABEL", "ADD_NOTE", "BREW_OR_DRINK"}
+)
+ITEM_META_LEGACY_KEYS: frozenset[str] = frozenset(
+    {"name", "category", "price_tier", "store_id"}
+)
+ITEM_META_OPTIONAL_KEYS: frozenset[str] = frozenset(
+    {
+        "template_id",
+        "catalog_item_id",
+        "aroma_cn",
+        "taste_note_cn",
+        "sweetness_cn",
+        "warmth_cn",
+        "warmth_effect",
+        "ingredients_cn",
+        "portions",
+        "shelf_life_hours",
+        "reusable_container_spec",
+    }
+)
+ITEM_META_ALLOWED_KEYS: frozenset[str] = ITEM_META_LEGACY_KEYS | ITEM_META_OPTIONAL_KEYS
+_SAFE_META_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$")
+
+_FORBIDDEN_META_NON_VEG_CJK: tuple[str, ...] = (
+    "\u732a\u8089",
+    "\u725b\u8089",
+    "\u9e21\u8089",
+    "\u9c7c",
+    "\u867e",
+    "\u8783",
+    "\u87f9",
+    "\u57f9\u6839",
+    "\u706b\u817f",
+    "\u6392\u9aa8",
+    "\u70e4\u9e2d",
+    "\u7f8a\u8089",
+    "\u70b8\u9e21",
+    "\u725b\u8169",
+    "\u6d77\u9c9c",
+    "\u9e2d\u8089",
+    "\u8089\u4e38",
+    "\u8089\u4e1d",
+    "\u8089\u677e",
+    "\u9999\u80a0",
+    "\u814a\u8089",
+    "\u7f8a\u6392",
+    "\u725b\u6392",
+    "\u9e21\u7fc5",
+    "\u9e21\u817f",
+    "\u8d1d\u7c7b",
+    "\u7ea2\u70e7\u8089",
+    "\u4e94\u82b1\u8089",
+    "\u80a5\u725b",
+    "\u9c7f",
+    "\u869d",
+    "\u86e4",
+)
+_FORBIDDEN_META_NON_VEG_EN: frozenset[str] = frozenset(
+    {
+        "\u006d\u0061\u0063\u006b\u0065\u0072\u0065\u006c",
+        "\u0070\u006f\u0072\u006b",
+        "\u0062\u0065\u0065\u0066",
+        "\u0063\u0068\u0069\u0063\u006b\u0065\u006e",
+        "\u0073\u0068\u0072\u0069\u006d\u0070",
+        "\u0063\u0072\u0061\u0062",
+        "\u0073\u0065\u0061\u0066\u006f\u006f\u0064",
+        "\u0062\u0061\u0063\u006f\u006e",
+        "\u0073\u0061\u006c\u006d\u006f\u006e",
+        "\u0074\u0075\u006e\u0061",
+        "\u0073\u0061\u0075\u0073\u0061\u0067\u0065",
+        "\u0073\u0074\u0065\u0061\u006b",
+        "\u006c\u0061\u006d\u0062",
+        "\u0066\u0069\u0073\u0068",
+        "\u006d\u0065\u0061\u0074",
+        "\u0070\u0072\u0061\u0077\u006e",
+        "\u0073\u0071\u0075\u0069\u0064",
+        "\u006c\u006f\u0062\u0073\u0074\u0065\u0072",
+    }
+)
+
+
+#: Canonical location / catalog ID slugs are structural, never dish names: strip them
+#: before the plant-based hygiene scan (the procedural morning-market slug
+#: ``\u0066\u0069\u0073\u0068_market`` must keep working for shops & keepsakes).
+_CANONICAL_SHOP_ID_STRIP_RE = re.compile(
+    r"shop_(?:item|slot):([A-Za-z0-9._-]+):"
+    r"(?:food|ingredient|drink|reading|daily|furnish|snack):[A-Za-z0-9]+"
+)
+WHITELISTED_LOCATION_SLUGS: tuple[str, ...] = ("\u0066\u0069\u0073\u0068_market",)
+_WHITELISTED_SLUG_STRIP_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    + "|".join(re.escape(s) for s in WHITELISTED_LOCATION_SLUGS)
+    + r")(?:[_-][0-9]{1,3})?(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+
+
+def strip_canonical_location_ids(text: str) -> str:
+    """Remove canonical ``shop_item:`` / ``shop_slot:`` IDs and whitelisted location slugs."""
+    if not text:
+        return ""
+    reduced = _CANONICAL_SHOP_ID_STRIP_RE.sub(lambda m: f" {m.group(1)} ", str(text))
+    return _WHITELISTED_SLUG_STRIP_RE.sub(" ", reduced)
+
+
+def _contains_non_veg_text(text: str) -> bool:
+    if not text:
+        return False
+    text = strip_canonical_location_ids(text)
+    if any(tok in text for tok in _FORBIDDEN_META_NON_VEG_CJK):
+        return True
+    words = re.findall(r"[a-z]+", text.lower())
+    return any(w in _FORBIDDEN_META_NON_VEG_EN for w in words)
+
+
+def _has_emoji_or_ctrl(text: str) -> bool:
+    for ch in text:
+        cat = unicodedata.category(ch)
+        if cat == "So" or cat.startswith("C"):
+            return True
+    return False
+
+
+def _clean_meta_str(raw: Any, *, max_len: int) -> Optional[str]:
+    if not isinstance(raw, str) or any(ch in raw for ch in "\r\n\x00"):
+        return None
+    out: list[str] = []
+    for ch in raw:
+        cat = unicodedata.category(ch)
+        if cat == "So" or cat.startswith("C"):
+            continue
+        out.append(ch)
+    cleaned = " ".join("".join(out).split()).strip()
+    if not cleaned:
+        return None
+    return cleaned[:max_len]
+
+
+def _infer_warmth_effect_from_hints(
+    explicit_effect: Any = None,
+    *,
+    thermal: Any = None,
+    warmth_cn: Any = None,
+) -> Optional[str]:
+    if isinstance(explicit_effect, str):
+        eff = explicit_effect.strip().lower()
+        if eff in ALLOWED_WARMTH_EFFECTS:
+            return eff
+    if isinstance(thermal, str):
+        th = thermal.strip().lower()
+        if th in ("warm", "hot"):
+            return "warming"
+        if th in ("cold", "cool", "chilled", "iced", "frozen"):
+            return "cooling"
+    if isinstance(warmth_cn, str) and warmth_cn.strip():
+        wtxt = warmth_cn.strip()
+        has_warm = any(tok in wtxt for tok in ("温", "热", "烫", "暖"))
+        has_cool = any(tok in wtxt for tok in ("冰", "凉", "冷"))
+        if has_warm and not has_cool:
+            return "warming"
+        if has_cool and not has_warm:
+            return "cooling"
+    return None
+
+
+def _validate_reusable_container_spec_meta(raw: Any) -> tuple[bool, Optional[dict[str, Any]]]:
+    if raw is None:
+        return True, None
+    if not isinstance(raw, Mapping):
+        return False, None
+    allowed_keys = frozenset(
+        {
+            "container_kind",
+            "label_cn",
+            "capacity_slots",
+            "drinkware",
+            "supported_capabilities",
+            "material_cn",
+        }
+    )
+    if not set(raw.keys()).issubset(allowed_keys):
+        return False, None
+    ckind = raw.get("container_kind")
+    if not isinstance(ckind, str) or not _SAFE_META_ID_RE.fullmatch(ckind.strip()) or len(ckind.strip()) > 48:
+        return False, None
+    label_cn = raw.get("label_cn")
+    if (
+        not isinstance(label_cn, str)
+        or not label_cn.strip()
+        or len(label_cn.strip()) > 48
+        or _has_emoji_or_ctrl(label_cn)
+        or _contains_non_veg_text(label_cn)
+    ):
+        return False, None
+    cap = raw.get("capacity_slots", 4)
+    if isinstance(cap, bool) or not isinstance(cap, int) or not (1 <= cap <= 12):
+        return False, None
+    drinkware = raw.get("drinkware", False)
+    if not isinstance(drinkware, bool):
+        return False, None
+    raw_caps = raw.get("supported_capabilities")
+    if raw_caps is None:
+        caps = ["STORE_ITEMS", "ATTACH_LABEL", "ADD_NOTE"]
+        if drinkware:
+            caps.append("BREW_OR_DRINK")
+    else:
+        if not isinstance(raw_caps, Sequence) or isinstance(raw_caps, (str, bytes)):
+            return False, None
+        caps = []
+        for item in raw_caps:
+            if not isinstance(item, str) or item not in ALLOWED_CONTAINER_CAPABILITIES:
+                return False, None
+            if item not in caps:
+                caps.append(item)
+        if not caps:
+            return False, None
+    cleaned: dict[str, Any] = {
+        "container_kind": ckind.strip(),
+        "label_cn": label_cn.strip(),
+        "capacity_slots": int(cap),
+        "drinkware": bool(drinkware),
+        "supported_capabilities": caps,
+    }
+    if "material_cn" in raw and raw["material_cn"] is not None:
+        mat = raw["material_cn"]
+        if (
+            not isinstance(mat, str)
+            or len(mat.strip()) > 32
+            or _has_emoji_or_ctrl(mat)
+            or _contains_non_veg_text(mat)
+        ):
+            return False, None
+        if mat.strip():
+            cleaned["material_cn"] = mat.strip()
+    return True, cleaned
+
+
+def build_sensory_profile(
+    *,
+    item_meta: Optional[Mapping[str, Any]] = None,
+    matter_profile: Optional[Mapping[str, Any]] = None,
+) -> dict[str, Any]:
+    """Build a clean, vegetarian-safe optional sensory profile dict without touching need keys."""
+
+    meta = item_meta if isinstance(item_meta, Mapping) else {}
+    mp = matter_profile if isinstance(matter_profile, Mapping) else {}
+    nested_mp = meta.get("matter_profile") if isinstance(meta.get("matter_profile"), Mapping) else {}
+
+    def _pick(key: str) -> Any:
+        for src in (meta, mp, nested_mp):
+            if key in src and src[key] is not None:
+                return src[key]
+        return None
+
+    profile: dict[str, Any] = {}
+    for field_name, limit in (
+        ("aroma_cn", 80),
+        ("taste_note_cn", 120),
+        ("sweetness_cn", 40),
+        ("warmth_cn", 40),
+    ):
+        val = _clean_meta_str(_pick(field_name), max_len=limit)
+        if val and not _contains_non_veg_text(val):
+            profile[field_name] = val
+
+    raw_ing = _pick("ingredients_cn")
+    if isinstance(raw_ing, Sequence) and not isinstance(raw_ing, (str, bytes)):
+        ing_list: list[str] = []
+        for elem in raw_ing:
+            cleaned_ing = _clean_meta_str(elem, max_len=40)
+            if cleaned_ing and not _contains_non_veg_text(cleaned_ing) and cleaned_ing not in ing_list:
+                ing_list.append(cleaned_ing)
+            if len(ing_list) >= 8:
+                break
+        if ing_list:
+            profile["ingredients_cn"] = ing_list
+
+    inferred_effect = _infer_warmth_effect_from_hints(
+        _pick("warmth_effect"),
+        thermal=_pick("thermal"),
+        warmth_cn=profile.get("warmth_cn") or _pick("warmth_cn"),
+    )
+    if inferred_effect is not None:
+        profile["warmth_effect"] = inferred_effect
+
+    raw_portions = _pick("portions")
+    if isinstance(raw_portions, int) and not isinstance(raw_portions, bool) and 1 <= raw_portions <= 24:
+        profile["portions"] = int(raw_portions)
+
+    raw_shelf_life = _pick("shelf_life_hours")
+    if isinstance(raw_shelf_life, int) and not isinstance(raw_shelf_life, bool) and 1 <= raw_shelf_life <= 8760:
+        profile["shelf_life_hours"] = int(raw_shelf_life)
+
+    return profile
+
+
+def consumable_declaration_for(
+    category: str,
+    price_tier: str,
+    *,
+    item_meta: Optional[Mapping[str, Any]] = None,
+    matter_profile: Optional[Mapping[str, Any]] = None,
+) -> dict[str, Any]:
     effects = TIER_NEED_EFFECTS.get((category, price_tier))
     if not effects:
         return {}
-    return {
+    decl: dict[str, Any] = {
         "consumable": True,
         "free_to_consume": False,
         "consumption_permit": "owned_purchase",
         "lived_need_effects": dict(effects),
     }
+    if item_meta is not None or matter_profile is not None:
+        sensory = build_sensory_profile(item_meta=item_meta, matter_profile=matter_profile)
+        if sensory:
+            decl["sensory_profile"] = sensory
+    return decl
+
+
+def resolve_consumable_declaration(
+    category: str = "",
+    price_tier: str = "standard",
+    *,
+    item_meta: Optional[Mapping[str, Any]] = None,
+    matter_profile: Optional[Mapping[str, Any]] = None,
+) -> dict[str, Any]:
+    """Resolve a consumable declaration preserving ``[0, 1]`` need effects + optional sensory_profile."""
+
+    eff_cat = str(category or "").strip()
+    eff_tier = str(price_tier or "").strip() or "standard"
+    if not eff_cat and isinstance(item_meta, Mapping):
+        eff_cat = str(item_meta.get("category") or "").strip()
+        if item_meta.get("price_tier"):
+            eff_tier = str(item_meta.get("price_tier") or "standard").strip()
+    return consumable_declaration_for(
+        eff_cat,
+        eff_tier,
+        item_meta=item_meta,
+        matter_profile=matter_profile,
+    )
 
 
 def price_range_for(category: str, price_tier: str) -> tuple[int, int]:
@@ -265,8 +598,11 @@ def build_item_meta(entry: Mapping[str, Any]) -> dict[str, Any]:
     price_tier = str(entry.get("price_tier") or "standard")
     if price_tier not in PRICE_TIERS:
         price_tier = "standard"
-    name = " ".join(str(entry.get("name") or "").split())[:80] or "商店物件"
+    raw_name = entry.get("name") if entry.get("name") is not None else entry.get("name_cn")
+    name = _clean_meta_str(raw_name, max_len=80) or "商店物件"
     store_id = str(entry.get("store_id") or "").strip()[:96]
+    if any(ch in store_id for ch in "\r\n\x00"):
+        store_id = ""
     meta: dict[str, Any] = {
         "name": name,
         "category": category,
@@ -274,6 +610,77 @@ def build_item_meta(entry: Mapping[str, Any]) -> dict[str, Any]:
     }
     if store_id:
         meta["store_id"] = store_id
+
+    mp = entry.get("matter_profile") if isinstance(entry.get("matter_profile"), Mapping) else {}
+    cdecl = entry.get("consumable_declaration") if isinstance(entry.get("consumable_declaration"), Mapping) else {}
+    sprof = cdecl.get("sensory_profile") if isinstance(cdecl.get("sensory_profile"), Mapping) else {}
+
+    def _pick_opt(key: str) -> Any:
+        for src in (entry, mp, sprof):
+            if key in src and src[key] is not None:
+                return src[key]
+        return None
+
+    raw_tid = _pick_opt("template_id")
+    if isinstance(raw_tid, str) and raw_tid.strip() and len(raw_tid.strip()) <= 64 and _SAFE_META_ID_RE.fullmatch(raw_tid.strip()):
+        meta["template_id"] = raw_tid.strip()
+
+    raw_cid = entry.get("catalog_item_id")
+    if isinstance(raw_cid, str) and raw_cid.strip() and len(raw_cid.strip()) <= 96 and _SAFE_META_ID_RE.fullmatch(raw_cid.strip()):
+        if (
+            bool(entry.get("is_dynamic_catalog_item"))
+            or "template_id" in meta
+            or not set(entry.keys()).issubset(ITEM_META_LEGACY_KEYS | {"catalog_item_id", "price", "price_min", "price_max", "currency", "description", "usable_kind", "capability", "declaration", "consumable_declaration", "channels", "is_open_store_item", "open_order", "custom_price"})
+            or set(entry.keys()).issubset(ITEM_META_ALLOWED_KEYS)
+        ):
+            meta["catalog_item_id"] = raw_cid.strip()
+
+    for text_field, max_chars in (
+        ("aroma_cn", 80),
+        ("taste_note_cn", 120),
+        ("sweetness_cn", 40),
+        ("warmth_cn", 40),
+    ):
+        cleaned_txt = _clean_meta_str(_pick_opt(text_field), max_len=max_chars)
+        if cleaned_txt and not _contains_non_veg_text(cleaned_txt):
+            meta[text_field] = cleaned_txt
+
+    has_rich_context = bool(mp or sprof or "warmth_effect" in entry or "warmth_cn" in meta)
+    if has_rich_context:
+        eff_warmth = _infer_warmth_effect_from_hints(
+            _pick_opt("warmth_effect"),
+            thermal=_pick_opt("thermal"),
+            warmth_cn=meta.get("warmth_cn") or _pick_opt("warmth_cn"),
+        )
+        if eff_warmth is not None:
+            meta["warmth_effect"] = eff_warmth
+
+    raw_ing = _pick_opt("ingredients_cn")
+    if isinstance(raw_ing, Sequence) and not isinstance(raw_ing, (str, bytes)):
+        cleaned_ings: list[str] = []
+        for raw_elem in raw_ing:
+            item_txt = _clean_meta_str(raw_elem, max_len=40)
+            if item_txt and not _contains_non_veg_text(item_txt) and item_txt not in cleaned_ings:
+                cleaned_ings.append(item_txt)
+            if len(cleaned_ings) >= 8:
+                break
+        if cleaned_ings:
+            meta["ingredients_cn"] = cleaned_ings
+
+    raw_portions = _pick_opt("portions")
+    if isinstance(raw_portions, int) and not isinstance(raw_portions, bool) and 1 <= raw_portions <= 24:
+        meta["portions"] = int(raw_portions)
+
+    raw_shelf = _pick_opt("shelf_life_hours")
+    if isinstance(raw_shelf, int) and not isinstance(raw_shelf, bool) and 1 <= raw_shelf <= 8760:
+        meta["shelf_life_hours"] = int(raw_shelf)
+
+    raw_rcspec = _pick_opt("reusable_container_spec")
+    if raw_rcspec is not None:
+        ok_rc, cleaned_rc = _validate_reusable_container_spec_meta(raw_rcspec)
+        if ok_rc and cleaned_rc is not None:
+            meta["reusable_container_spec"] = cleaned_rc
+
     return meta
 
 
@@ -282,13 +689,12 @@ def validate_item_meta(raw: Any) -> tuple[bool, dict[str, Any]]:
 
     if not isinstance(raw, Mapping):
         return False, {}
-    allowed = frozenset({"name", "category", "price_tier", "store_id"})
-    if not set(raw).issubset(allowed):
+    if not set(raw).issubset(ITEM_META_ALLOWED_KEYS):
         return False, {}
     name = raw.get("name")
     if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
         return False, {}
-    if any(ch in name for ch in "\r\n\x00"):
+    if any(ch in name for ch in "\r\n\x00") or _has_emoji_or_ctrl(name):
         return False, {}
     category = raw.get("category")
     price_tier = raw.get("price_tier")
@@ -306,6 +712,92 @@ def validate_item_meta(raw: Any) -> tuple[bool, dict[str, Any]]:
         if any(ch in sid for ch in "\r\n\x00"):
             return False, {}
         cleaned["store_id"] = sid.strip()
+
+    if "template_id" in raw and raw["template_id"] is not None:
+        tid = raw["template_id"]
+        if (
+            not isinstance(tid, str)
+            or not tid.strip()
+            or len(tid.strip()) > 64
+            or not _SAFE_META_ID_RE.fullmatch(tid.strip())
+        ):
+            return False, {}
+        cleaned["template_id"] = tid.strip()
+
+    if "catalog_item_id" in raw and raw["catalog_item_id"] is not None:
+        cid = raw["catalog_item_id"]
+        if (
+            not isinstance(cid, str)
+            or not cid.strip()
+            or len(cid.strip()) > 96
+            or not _SAFE_META_ID_RE.fullmatch(cid.strip())
+        ):
+            return False, {}
+        cleaned["catalog_item_id"] = cid.strip()
+
+    for text_field, max_chars in (
+        ("aroma_cn", 80),
+        ("taste_note_cn", 120),
+        ("sweetness_cn", 40),
+        ("warmth_cn", 40),
+    ):
+        if text_field in raw and raw[text_field] is not None:
+            val = raw[text_field]
+            if (
+                not isinstance(val, str)
+                or not val.strip()
+                or len(val.strip()) > max_chars
+                or _has_emoji_or_ctrl(val)
+                or _contains_non_veg_text(val)
+            ):
+                return False, {}
+            cleaned[text_field] = val.strip()
+
+    if "warmth_effect" in raw and raw["warmth_effect"] is not None:
+        weff = raw["warmth_effect"]
+        if not isinstance(weff, str) or weff.strip() not in ALLOWED_WARMTH_EFFECTS:
+            return False, {}
+        cleaned["warmth_effect"] = weff.strip()
+
+    if "ingredients_cn" in raw and raw["ingredients_cn"] is not None:
+        raw_ings = raw["ingredients_cn"]
+        if (
+            not isinstance(raw_ings, Sequence)
+            or isinstance(raw_ings, (str, bytes))
+            or len(raw_ings) > 8
+        ):
+            return False, {}
+        ing_out: list[str] = []
+        for elem in raw_ings:
+            if (
+                not isinstance(elem, str)
+                or not elem.strip()
+                or len(elem.strip()) > 40
+                or _has_emoji_or_ctrl(elem)
+                or _contains_non_veg_text(elem)
+            ):
+                return False, {}
+            ing_out.append(elem.strip())
+        cleaned["ingredients_cn"] = ing_out
+
+    if "portions" in raw and raw["portions"] is not None:
+        portions = raw["portions"]
+        if isinstance(portions, bool) or not isinstance(portions, int) or not (1 <= portions <= 24):
+            return False, {}
+        cleaned["portions"] = int(portions)
+
+    if "shelf_life_hours" in raw and raw["shelf_life_hours"] is not None:
+        slh = raw["shelf_life_hours"]
+        if isinstance(slh, bool) or not isinstance(slh, int) or not (1 <= slh <= 8760):
+            return False, {}
+        cleaned["shelf_life_hours"] = int(slh)
+
+    if "reusable_container_spec" in raw and raw["reusable_container_spec"] is not None:
+        ok_rc, cleaned_rc = _validate_reusable_container_spec_meta(raw["reusable_container_spec"])
+        if not ok_rc or cleaned_rc is None:
+            return False, {}
+        cleaned["reusable_container_spec"] = cleaned_rc
+
     return True, cleaned
 
 
@@ -390,11 +882,16 @@ def _dynamic_catalog_shelf_entry(item: Mapping[str, Any]) -> dict[str, Any]:
     if "relocatable" not in decl:
         decl["relocatable"] = bool(cat == "furnish")
     cap = dict(item.get("capability") or capability_for_category(cat))
+    raw_mp = item.get("matter_profile") if isinstance(item.get("matter_profile"), Mapping) else None
     consumable = (
         dict(item.get("consumable_declaration"))
         if isinstance(item.get("consumable_declaration"), Mapping)
-        else consumable_declaration_for(cat, tier)
+        else consumable_declaration_for(cat, tier, item_meta=item, matter_profile=raw_mp)
     )
+    if consumable and "sensory_profile" not in consumable:
+        derived_sensory = build_sensory_profile(item_meta=item, matter_profile=raw_mp)
+        if derived_sensory:
+            consumable["sensory_profile"] = derived_sensory
     stock_rem = int(item.get("stock_remaining", 0))
     entry: dict[str, Any] = {
         "catalog_item_id": str(item.get("catalog_item_id") or stable_shop_item_id(loc_id, name, cat)),
@@ -422,12 +919,41 @@ def _dynamic_catalog_shelf_entry(item: Mapping[str, Any]) -> dict[str, Any]:
         "stock_remaining": stock_rem,
         "out_of_stock": stock_rem <= 0,
     }
-    if isinstance(item.get("matter_profile"), Mapping):
-        entry["matter_profile"] = dict(item["matter_profile"])
+    if raw_mp is not None:
+        entry["matter_profile"] = dict(raw_mp)
     if isinstance(item.get("reusable_container_spec"), Mapping):
         entry["reusable_container_spec"] = dict(item["reusable_container_spec"])
     if item.get("light_band") is not None:
         entry["light_band"] = item["light_band"]
+    built_meta = build_item_meta(entry)
+    for opt_k in (
+        "aroma_cn",
+        "taste_note_cn",
+        "sweetness_cn",
+        "warmth_cn",
+        "warmth_effect",
+        "ingredients_cn",
+        "portions",
+        "shelf_life_hours",
+        "freshness",
+    ):
+        if opt_k in built_meta:
+            entry[opt_k] = built_meta[opt_k]
+    fresh_val = str(
+        item.get("freshness")
+        or (raw_mp.get("freshness") if isinstance(raw_mp, Mapping) else "")
+        or entry.get("freshness")
+        or ""
+    ).strip().lower()
+    if fresh_val:
+        entry["freshness"] = fresh_val
+    if (
+        item.get("spoiled") is True
+        or (isinstance(raw_mp, Mapping) and raw_mp.get("spoiled") is True)
+        or fresh_val == "spoiled"
+    ):
+        entry["spoiled"] = True
+        entry.setdefault("freshness", "spoiled")
     return entry
 
 
@@ -540,7 +1066,7 @@ def resolve_world_sources(
             if isinstance(obj, Mapping) and (obj.get("id") or obj.get("object_id")):
                 editor_objects.append(dict(obj))
 
-    return {
+    sources_out: dict[str, Any] = {
         "package_dir": str(package_dir) if package_dir is not None else None,
         "day_root": str(resolved_day_root) if resolved_day_root is not None else None,
         "has_dynamic_catalog": has_dynamic_catalog,
@@ -551,6 +1077,8 @@ def resolve_world_sources(
         "editor_rooms": editor_rooms,
         "editor_objects": editor_objects,
     }
+    sources_out["effective_theme"] = resolve_effective_theme_for_sources(sources_out)
+    return sources_out
 
 
 def room_hours_for(
@@ -1436,10 +1964,24 @@ def customize_open_catalog_entry(
     custom_item_name: Any = None,
     estimated_price: Any = None,
     allow_out_of_stock: bool = False,
+    day_root: Optional[Path | str] = None,
+    now_iso: Optional[str] = None,
+    operation_key: Optional[str] = None,
 ) -> tuple[Optional[dict[str, Any]], Optional[str]]:
-    """Specialize a ``shop_slot:*`` or ``shop_item:*`` catalog entry for one purchase."""
+    """Specialize a ``shop_slot:*`` or ``shop_item:*`` catalog entry for one purchase.
+
+    When ``day_root`` is given (an actual purchase at a bootstrapped town), a gentle
+    ``<=128B`` taste observation is appended to the venue regular's thin notebook.
+    """
 
     result = dict(entry)
+    _mp_res = result.get("matter_profile") if isinstance(result.get("matter_profile"), Mapping) else {}
+    if (
+        result.get("spoiled") is True
+        or _mp_res.get("spoiled") is True
+        or str(result.get("freshness") or _mp_res.get("freshness") or "").strip().lower() == "spoiled"
+    ):
+        return None, "ITEM_SPOILED"
     if (
         not allow_out_of_stock
         and result.get("is_dynamic_catalog_item")
@@ -1490,7 +2032,167 @@ def customize_open_catalog_entry(
         custom_price=fixed_price if isinstance(fixed_price, int) else None,
         estimated_price=est_int,
     )
+    if day_root is not None:
+        result["regular_taste_observation"] = observe_regular_taste_on_purchase(
+            day_root,
+            result,
+            now_iso=now_iso,
+            operation_key=operation_key,
+        )
     return result, None
+
+
+# ---------------------------------------------------------------------------
+# Ch.128 regular thin-notebook taste observation on purchase & Ch.69 theme bridge
+# ---------------------------------------------------------------------------
+
+_TASTE_OBSERVATION_CATEGORIES: frozenset[str] = frozenset({"food", "drink", "ingredient"})
+MAX_TASTE_NOTE_CHARS = 16
+MAX_TASTE_OBSERVATION_BYTES = 128
+
+
+def _living_town_module() -> Any:
+    try:
+        from components.world.scripts import v05_living_town_engine as _lt
+
+        return _lt
+    except ImportError:
+        try:
+            import v05_living_town_engine as _lt  # type: ignore[no-redef]
+
+            return _lt
+        except ImportError:
+            return None
+
+
+def _instance_paths_module() -> Any:
+    try:
+        from components.world.scripts import instance_paths as _ip
+
+        return _ip
+    except ImportError:
+        try:
+            import instance_paths as _ip  # type: ignore[no-redef]
+
+            return _ip
+        except ImportError:
+            return None
+
+
+def resolve_effective_theme_for_sources(
+    sources: Optional[Mapping[str, Any]],
+    *,
+    short: bool = False,
+) -> str:
+    """Resolve the active world theme (procedural ``biome_mix`` aware) for storefront sources."""
+    if not isinstance(sources, Mapping):
+        return ""
+    ip = _instance_paths_module()
+    if ip is None:
+        return ""
+    theme = ""
+    for key in ("package_dir", "day_root"):
+        raw = sources.get(key)
+        if raw:
+            try:
+                theme = ip.resolve_effective_world_theme(raw)
+            except Exception:
+                theme = ""
+            if theme:
+                break
+    if not short or not theme:
+        return theme
+    for short_form, long_form in ip.SHORT_THEME_TO_LONG.items():
+        if theme in (short_form, long_form) or theme.startswith(f"{short_form}_"):
+            return short_form
+    return theme
+
+
+def venue_spot_id_for(location_id: str, sources: Optional[Mapping[str, Any]] = None) -> str:
+    """Map a storefront venue to its core living-town spot using topology ``kind`` when known."""
+    loc_id = str(location_id or "").strip()
+    ip = _instance_paths_module()
+    if not loc_id or ip is None:
+        return "home"
+    kind = None
+    if isinstance(sources, Mapping):
+        loc_row = (sources.get("locations") or {}).get(loc_id) or (sources.get("editor_rooms") or {}).get(loc_id)
+        if isinstance(loc_row, Mapping) and loc_row.get("kind"):
+            kind = str(loc_row.get("kind"))
+    return str(ip.map_world_place_to_slices(loc_id, topology_kind=kind).get("v05_spot_id") or "home")
+
+
+def observe_regular_taste_on_purchase(
+    day_root: Path | str,
+    entry: Mapping[str, Any],
+    *,
+    now_iso: Optional[str] = None,
+    operation_key: Optional[str] = None,
+) -> dict[str, Any]:
+    """Gently note a regular's taste (``<=128B``) when buying food/drink at that regular's venue.
+
+    Never bootstraps anything: an unbootstrapped town (no living-town state file) stays
+    100% zero-write.  Non-vegetarian names are never recorded.
+    """
+    out: dict[str, Any] = {"observed": False, "llm_calls": 0}
+    if day_root is None or not isinstance(entry, Mapping):
+        out["reason_code"] = "NO_PURCHASE_CONTEXT"
+        return out
+    category = str(entry.get("category") or "")
+    if category not in _TASTE_OBSERVATION_CATEGORIES:
+        out["reason_code"] = "CATEGORY_NOT_TASTE_RELEVANT"
+        return out
+    name = _clean_meta_str(entry.get("name"), max_len=80)
+    if not name or _contains_non_veg_text(name) or _has_emoji_or_ctrl(name):
+        out["reason_code"] = "ITEM_NAME_NOT_ELIGIBLE"
+        return out
+    store_id = str(entry.get("store_id") or "").strip().lower()
+    town = _living_town_module()
+    if town is None or not store_id:
+        out["reason_code"] = "TOWN_UNAVAILABLE"
+        return out
+    root = Path(str(day_root))
+    try:
+        town_state = town._state_path(root)
+        if root.is_symlink() or town_state.is_symlink() or not town_state.is_file():
+            out["reason_code"] = "TOWN_STATE_ABSENT"
+            return out
+        regular_id = town.regular_id_for_venue_zero_write(root, store_id, now_iso=now_iso)
+    except Exception:
+        out["reason_code"] = "TOWN_UNAVAILABLE"
+        return out
+    if not regular_id:
+        out["reason_code"] = "NO_REGULAR_AT_VENUE"
+        return out
+    taste_note = f"常买{name}"[:MAX_TASTE_NOTE_CHARS]
+    while len(taste_note.encode("utf-8")) > MAX_TASTE_OBSERVATION_BYTES:
+        taste_note = taste_note[:-1]
+    try:
+        receipt = town.observe_regular_taste_note(
+            root,
+            regular_id=regular_id,
+            taste_note_cn=taste_note,
+            actor_side="partner",
+            operation_key=operation_key,
+            now_iso=now_iso,
+        )
+    except Exception as exc:  # noqa: BLE001 - an observation never blocks a purchase
+        out["reason_code"] = str(getattr(exc, "reason_code", "") or "TASTE_NOTE_REJECTED")
+        return out
+    thin_nb = receipt.get("thin_notebook") if isinstance(receipt.get("thin_notebook"), Mapping) else {}
+    out.update(
+        {
+            "observed": True,
+            "regular_id": regular_id,
+            "store_id": store_id,
+            "taste_note_cn": taste_note,
+            "taste_note_bytes": len(taste_note.encode("utf-8")),
+            "observation_count": int(receipt.get("observation_count") or 0),
+            "learned": bool(receipt.get("learned")),
+            "thin_notebook_bytes": int(thin_nb.get("compact_notebook_bytes") or 0),
+        }
+    )
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1627,6 +2329,44 @@ def _passing_cart_slot_entry() -> dict[str, Any]:
     }
 
 
+def _is_world_director_calm_quiet_zero_write(
+    day_root: Optional[Path | str],
+    dt: datetime,
+) -> bool:
+    if day_root is None:
+        return False
+    try:
+        raw_root = Path(day_root).expanduser()
+        if raw_root.is_symlink():
+            return False
+        resolved_root = _resolve_day_root_zero_write(raw_root)
+        if resolved_root.is_symlink():
+            return False
+        world_dir = resolved_root / "world"
+        if world_dir.is_symlink() or not world_dir.is_dir():
+            return False
+        wd_file = world_dir / "v05_world_director.json"
+        if wd_file.is_symlink() or not wd_file.is_file():
+            return False
+        doc = _read_json_dict(wd_file)
+        if not isinstance(doc, Mapping):
+            return False
+        calm_gate = doc.get("calm_gate")
+        if isinstance(calm_gate, Mapping) and calm_gate.get("is_quiet_day") is True:
+            sheet = doc.get("daily_sheet")
+            local_date = dt.astimezone(_PASSING_CART_TZ).strftime("%Y-%m-%d")
+            if not isinstance(sheet, Mapping) or str(sheet.get("local_date") or local_date) == local_date:
+                return True
+        day_history = doc.get("day_history")
+        if isinstance(day_history, Mapping):
+            local_date = dt.astimezone(_PASSING_CART_TZ).strftime("%Y-%m-%d")
+            if day_history.get(local_date) == "quiet":
+                return True
+    except Exception:
+        return False
+    return False
+
+
 def project_passing_street_stall(
     world_seed: str,
     *,
@@ -1635,6 +2375,8 @@ def project_passing_street_stall(
     current_location: str,
     window_state: str = "closed",
     day_index: Optional[int] = None,
+    calm_quiet: bool = False,
+    day_root: Optional[Path | str] = None,
 ) -> dict[str, Any]:
     """Pure zero-write projection of the 15-minute passing alley cart.
 
@@ -1643,6 +2385,8 @@ def project_passing_street_stall(
     - Outdoors at ``home_alley`` (or street junction): opens purchasable
       ``shop_slot:home_alley:snack:budget`` (``passed_cart:sweet_potato``) at
       ``260 JPY`` strictly within the 15-minute window.
+    - Quiet calm days (``calm_quiet=True`` or WorldDirector calm gate): holds back
+      the passing cart cleanly with zero push and zero writes.
     - Outside the 15-minute window or outside autumn/winter: cleanly unavailable.
     """
 
@@ -1653,20 +2397,29 @@ def project_passing_street_stall(
     loc_norm = str(current_location or "").strip().lower()
     win_norm = str(window_state or "closed").strip().lower()
 
-    window = compute_daily_passing_cart_window(world_seed, resolved_day, season_norm)
-    active = is_passing_cart_active(window, minute_of_day)
+    effective_calm_quiet = bool(calm_quiet) or _is_world_director_calm_quiet_zero_write(day_root, dt)
+    window = (
+        None
+        if effective_calm_quiet
+        else compute_daily_passing_cart_window(world_seed, resolved_day, season_norm)
+    )
+    active = False if effective_calm_quiet else is_passing_cart_active(window, minute_of_day)
 
     at_cart_junction = loc_norm in PASSING_CART_OUTDOOR_LOCATIONS
     outdoors_other = loc_norm in PASSING_CART_OTHER_OUTDOOR
-    indoors = not at_cart_junction and not outdoors_other
 
     audible = False
     purchasable = False
     bell_cue_cn = ""
     catalog: list[dict[str, Any]] = []
     reason_code: Optional[str] = None
+    suppression_reason: Optional[str] = None
 
-    if not active:
+    if effective_calm_quiet:
+        reason_code = "CALM_QUIET_DAY"
+        suppression_reason = "calm_quiet"
+        status = "unavailable"
+    elif not active:
         if season_norm not in PASSING_CART_SEASONS:
             reason_code = "SEASON_UNAVAILABLE"
         elif window is None:
@@ -1695,12 +2448,14 @@ def project_passing_street_stall(
         reason_code = "WINDOW_CLOSED_OR_INDOORS"
         status = "unavailable"
 
-    return {
+    out: dict[str, Any] = {
         "status": status,
         "available": bool(purchasable),
         "active": bool(active),
         "purchasable": bool(purchasable),
         "audible": bool(audible),
+        "calm_quiet": bool(effective_calm_quiet),
+        "held_back_by_calm_gate": bool(effective_calm_quiet),
         "bell_cue_cn": bell_cue_cn,
         "season": season_norm,
         "day_index": resolved_day,
@@ -1717,6 +2472,9 @@ def project_passing_street_stall(
         "read_is_pure": True,
         "llm_calls": 0,
     }
+    if suppression_reason is not None:
+        out["suppression_reason"] = suppression_reason
+    return out
 
 
 def resolve_passing_cart_purchase(
@@ -1727,6 +2485,8 @@ def resolve_passing_cart_purchase(
     current_location: str,
     custom_item_name: Any = None,
     day_index: Optional[int] = None,
+    calm_quiet: bool = False,
+    day_root: Optional[Path | str] = None,
 ) -> tuple[Optional[dict[str, Any]], Optional[str]]:
     """Zero-write purchase resolution for the 15-minute passing alley cart."""
 
@@ -1737,6 +2497,8 @@ def resolve_passing_cart_purchase(
         current_location=current_location,
         window_state="closed",
         day_index=day_index,
+        calm_quiet=calm_quiet,
+        day_root=day_root,
     )
     if not proj["purchasable"] or not proj["catalog"]:
         return None, str(proj.get("reason_code") or "PASSING_CART_UNAVAILABLE")
@@ -1752,8 +2514,12 @@ def resolve_passing_cart_purchase(
 
 
 __all__ = [
+    "ALLOWED_WARMTH_EFFECTS",
     "COMMERCIAL_LOCATION_KINDS",
     "CURRENCY",
+    "ITEM_META_ALLOWED_KEYS",
+    "ITEM_META_LEGACY_KEYS",
+    "ITEM_META_OPTIONAL_KEYS",
     "PASSING_CART_DURATION_MINUTES",
     "PASSING_CART_ITEM_KEY",
     "PASSING_CART_PRICE_JPY",
@@ -1765,6 +2531,7 @@ __all__ = [
     "TIER_PRICE_RANGES_JPY",
     "all_open_slots_for_location",
     "build_item_meta",
+    "build_sensory_profile",
     "capability_for_category",
     "classify_good_phrase",
     "compute_daily_passing_cart_window",
@@ -1786,6 +2553,7 @@ __all__ = [
     "price_for",
     "price_range_for",
     "project_passing_street_stall",
+    "resolve_consumable_declaration",
     "resolve_item_price_jpy",
     "resolve_passing_cart_purchase",
     "resolve_world_sources",

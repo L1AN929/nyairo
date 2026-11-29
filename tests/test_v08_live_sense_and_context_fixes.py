@@ -299,7 +299,7 @@ class TestV08LiveSenseAndContextFixes(unittest.TestCase):
             self.assertNotIn("秋意", dumped_ssm)
 
     def test_05_lived_context_bridge_chinese_enums_clear_weather_ellipsis_dedup_and_hygiene(self) -> None:
-        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 2800)
 
         with tempfile.TemporaryDirectory(prefix="v08-lcb-quality-") as td:
             root = Path(td)

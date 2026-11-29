@@ -31,6 +31,7 @@ for _entry in (str(REPO_ROOT), str(_LIFE_SCRIPTS), str(_WORLD_SCRIPTS)):
 
 from components.life.scripts import v02_representation_lease_forget as _rlf
 from components.life.scripts import v05_dreams_desires_foreshadow as dd_engine
+from components.life.scripts import v06_desire_mainline_engine as ml_engine
 
 ENDPOINT_PATH = "/api/phone/v05/inner-spark"
 VIEW_SCHEMA = "nyairo.v05.inner_spark.v1"
@@ -55,20 +56,28 @@ FORBIDDEN_IDENTITY_KEYS: frozenset[str] = frozenset({
 
 PARTNER_ALLOWED_ACTIONS: frozenset[str] = frozenset({
     "respond_to_desire",
+    "intervene_desire_arc",
     "tuck_page_note",
     "advance_reading_page",
     "sketch_window_frost",
     "trigger_object_chemistry",
 })
 
+PARTNER_ONLY_ACTIONS: frozenset[str] = frozenset({
+    "intervene_desire_arc",
+})
+
 SUBJECT_ONLY_ACTIONS: frozenset[str] = frozenset({
     "record_subject_desire",
     "resolve_subject_desire",
+    "ignite_desire_mainline",
+    "advance_desire_arc_step",
+    "arbitrate_temptation_collision",
     "settle_morning_dream_pulse",
     "keep_or_share_dream",
 })
 
-SUBJECT_ALLOWED_ACTIONS: frozenset[str] = PARTNER_ALLOWED_ACTIONS | SUBJECT_ONLY_ACTIONS
+SUBJECT_ALLOWED_ACTIONS: frozenset[str] = (PARTNER_ALLOWED_ACTIONS - PARTNER_ONLY_ACTIONS) | SUBJECT_ONLY_ACTIONS
 
 ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
     "respond_to_desire": frozenset({
@@ -76,6 +85,15 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "desire_id",
         "partner_note",
         "note_cn",
+        "operation_key",
+    }),
+    "intervene_desire_arc": frozenset({
+        "action",
+        "mode",
+        "note_cn",
+        "partner_note",
+        "supply_item_cn",
+        "sponsor_amount_jpy",
         "operation_key",
     }),
     "tuck_page_note": frozenset({
@@ -126,6 +144,67 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "resolution_note",
         "operation_key",
     }),
+    "ignite_desire_mainline": frozenset({
+        "action",
+        "theme_id",
+        "custom_long_aspiration",
+        "custom_mid_itch",
+        "custom_micro_craving",
+        "long_aspiration_text",
+        "mid_itch_text",
+        "micro_craving_text",
+        "custom_seed_text",
+        "drawer_seeds",
+        "saved_reserve_jpy",
+        "target_reserve_jpy",
+        "keeper_id",
+        "secret_spot_id",
+        "shared",
+        "private_monologue_cn",
+        "monologue_shared",
+        "start_new_season",
+        "sync_inner_spark",
+        "operation_key",
+    }),
+    "advance_desire_arc_step": frozenset({
+        "action",
+        "step_note_cn",
+        "note_cn",
+        "private_monologue_cn",
+        "monologue_shared",
+        "keeper_id",
+        "rivalry_stance",
+        "crumpled_sheets_added",
+        "recovery_action",
+        "patience_delta",
+        "territory_mode",
+        "secret_spot_id",
+        "private_corner_secret_cn",
+        "invited_peek_note_cn",
+        "shared_territory_note_cn",
+        "corner_shared",
+        "twist_resolution",
+        "heirloom_title_cn",
+        "share_heirloom",
+        "start_next_season",
+        "next_theme_id",
+        "sync_inner_spark",
+        "operation_key",
+    }),
+    "arbitrate_temptation_collision": frozenset({
+        "action",
+        "desire_id",
+        "craving_text",
+        "temptation_cost_jpy",
+        "craving_intensity",
+        "resolution_mode",
+        "partner_sponsored",
+        "saved_reserve_jpy",
+        "private_monologue_cn",
+        "monologue_shared",
+        "sync_inner_spark",
+        "operation_key",
+    }),
     "settle_morning_dream_pulse": frozenset({
         "action",
         "recent_echoes",
@@ -153,6 +232,7 @@ _MIRRORED_DATA_KEYS: tuple[str, ...] = (
     "viewer_side",
     "season_solar",
     "desires",
+    "desire_mainline",
     "sleep_wake_state",
     "dream_notebook",
     "foreshadow_books",
@@ -257,17 +337,29 @@ def _apply_forget_barrier(
     """Filter all inner-spark desires, dreams, foreshadow books, frost, and sparks through the zero-write forget barrier."""
     out = copy.deepcopy(dict(projected))
     fail_closed = bool(barrier.get("fail_closed"))
+    barrier_active = bool(barrier.get("barrier_active") or fail_closed)
+    blocked_keeper_tokens = dd_engine._blocked_keeper_text_tokens(barrier) if barrier_active else ()
+
+    def _filter_desire_rows(rows: list[Any]) -> list[Any]:
+        kept = _rlf.filter_collection_by_barrier(rows, barrier)
+        if not blocked_keeper_tokens:
+            return kept
+        return [
+            it
+            for it in kept
+            if not (isinstance(it, Mapping) and dd_engine._desire_mentions_blocked_keeper(it, blocked_keeper_tokens))
+        ]
 
     desires = out.get("desires")
     if isinstance(desires, dict):
         orig_items = desires.get("items") if isinstance(desires.get("items"), list) else []
-        filtered_items = _rlf.filter_collection_by_barrier(orig_items, barrier)
+        filtered_items = _filter_desire_rows(orig_items)
         desires["items"] = filtered_items
         layers = desires.get("layers")
         if isinstance(layers, dict):
             for lk, lv in list(layers.items()):
                 if isinstance(lv, list):
-                    layers[lk] = _rlf.filter_collection_by_barrier(lv, barrier)
+                    layers[lk] = _filter_desire_rows(lv)
             if len(filtered_items) != len(orig_items) or fail_closed or barrier.get("barrier_active"):
                 active_counts: dict[str, int] = {}
                 counts: dict[str, int] = {}
@@ -299,6 +391,182 @@ def _apply_forget_barrier(
         if fail_closed or _rlf.is_entity_forget_blocked(out["window_frost"], barrier):
             out["window_frost"] = None
 
+    if "desire_mainline" in out:
+        viewer_is_subject = str(out.get("viewer_side") or "") == "subject"
+        out["desire_mainline"] = ml_engine.filter_desire_mainline_by_barrier(
+            out.get("desire_mainline"),
+            barrier,
+            has_subject_capability=viewer_is_subject,
+        )
+
+    return out
+
+
+_RECEIPT_PRESERVE_KEYS: tuple[str, ...] = (
+    "ok",
+    "action",
+    "revision",
+    "llm_calls",
+    "frustration_debt",
+    "status_unchanged",
+    "accepted",
+    "boundary_preserved",
+    "idempotent_replay",
+    "season_index",
+    "season_completed",
+    "transitioned",
+    "act_index",
+    "act_step",
+    "prev_act",
+    "current_act",
+    "keeper_progress_steps",
+    "keeper_obsession_unlocked",
+    "crumpled_draft_count",
+    "recovery_stage",
+    "territory_mode",
+    "eleventh_hour_twist_resolved",
+    "saved_reserve_jpy",
+    "reserve_delta_jpy",
+    "grit_level",
+    "mood_tension",
+    "outcome",
+    "temptation_collisions_count",
+    "sponsor_credit_jpy",
+    "patience_level",
+    "carried_echoes_count",
+    "seed_mode",
+    "theme_rotated_non_repeating",
+    "newly_revealed_count",
+    "previous_page",
+    "current_page",
+    "total_pages",
+    "active_counts",
+    "counts",
+    "date_key",
+    "dream_occurred",
+    "already_rolled_today",
+    "suppressed",
+    "suppression_reason",
+    "retention_scope",
+    "roll_bps",
+    "threshold_bps",
+    "status",
+    "target_page",
+    "item_kind",
+    "book_title",
+    "layer",
+)
+
+
+def _mask_receipt_private_fields(node: Any) -> Any:
+    """Recursively mask private monologues and unshared/private_nook internals for partner viewers."""
+    if isinstance(node, list):
+        return [_mask_receipt_private_fields(x) for x in node]
+    if not isinstance(node, Mapping):
+        return node
+    out = copy.deepcopy(dict(node))
+    if "private_monologue_cn" in out and not bool(out.get("monologue_shared", False)):
+        out["private_monologue_cn"] = None
+    if "private_inner_monologue_cn" in out and not bool(out.get("monologue_shared", False)):
+        out["private_inner_monologue_cn"] = None
+    if out.get("territory_mode") == "private_nook" and not bool(out.get("corner_shared", False)):
+        for priv_k in (
+            "secret_spot_id",
+            "private_corner_secret_cn",
+            "invited_peek_note_cn",
+            "shared_territory_note_cn",
+        ):
+            if priv_k in out:
+                out[priv_k] = None
+    if isinstance(out.get("open_drawer"), Mapping):
+        masked_drawer: dict[str, Any] = {}
+        for lyr, item in out["open_drawer"].items():
+            if isinstance(item, Mapping):
+                if not bool(item.get("shared", True)) or item.get("category") == "intimate_warmth":
+                    masked_drawer[lyr] = None
+                else:
+                    masked_drawer[lyr] = _mask_receipt_private_fields(item)
+            else:
+                masked_drawer[lyr] = item
+        out["open_drawer"] = masked_drawer
+    if isinstance(out.get("heirloom_seed"), Mapping) and not bool(out["heirloom_seed"].get("shared", True)):
+        out["heirloom_seed"] = None
+    if isinstance(out.get("desire"), Mapping) and not bool(out["desire"].get("shared", True)):
+        out["desire"] = None
+    if isinstance(out.get("dream"), Mapping) and not bool(out["dream"].get("shared_with_partner", False)):
+        out["dream"] = None
+    if isinstance(out.get("morning_dream"), Mapping) and not bool(out["morning_dream"].get("shared_with_partner", False)):
+        out["morning_dream"] = None
+    for k, v in list(out.items()):
+        if isinstance(v, (Mapping, list)):
+            out[k] = _mask_receipt_private_fields(v)
+    return out
+
+
+def _sanitize_action_receipt(
+    receipt: Mapping[str, Any],
+    barrier: Mapping[str, Any],
+    *,
+    has_subject_capability: bool,
+    projected: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Apply Forget Barrier and partner privacy masking to write action_receipt."""
+    fail_closed = bool(barrier.get("fail_closed"))
+    if fail_closed:
+        return {
+            "ok": bool(receipt.get("ok", True)),
+            "action": receipt.get("action"),
+            "redacted_by_forget_barrier": True,
+            "barrier_fail_closed": True,
+            "llm_calls": 0,
+        }
+
+    out = copy.deepcopy(dict(receipt))
+    if not has_subject_capability:
+        out = _mask_receipt_private_fields(out)
+        ml_proj = projected.get("desire_mainline")
+        if (
+            out.get("action") == "intervene_desire_arc"
+            and isinstance(ml_proj, Mapping)
+            and ml_proj.get("current_season") is None
+        ):
+            out["act_unchanged"] = None
+            out["territory_mode_unchanged"] = None
+            out["intervention"] = None
+
+    if bool(barrier.get("barrier_active")):
+        blocked_keeper_tokens = dd_engine._blocked_keeper_text_tokens(barrier)
+        filtered = _rlf.filter_document_by_barrier(
+            out,
+            barrier,
+            preserve_keys=_RECEIPT_PRESERVE_KEYS,
+            nullable_entity_keys=(
+                "desire",
+                "dream",
+                "morning_dream",
+                "window_frost",
+                "spark",
+                "collision",
+                "intervention",
+                "culmination_milestone",
+                "heirloom_seed",
+                "next_season_started",
+            ),
+        )
+        if isinstance(filtered, dict):
+            out = filtered
+        if isinstance(out.get("open_drawer"), dict):
+            for lyr, ditem in list(out["open_drawer"].items()):
+                if isinstance(ditem, Mapping) and (
+                    _rlf.is_entity_forget_blocked(ditem, barrier)
+                    or dd_engine._desire_mentions_blocked_keeper(ditem, blocked_keeper_tokens)
+                ):
+                    out["open_drawer"][lyr] = None
+        if blocked_keeper_tokens:
+            for txt_key in ("summary_cn", "partner_note"):
+                val = out.get(txt_key)
+                if isinstance(val, str) and any(tok in val for tok in blocked_keeper_tokens):
+                    out[txt_key] = None
     return out
 
 
@@ -350,10 +618,11 @@ def handle_v05_inner_spark_action(
             raise dd_engine.V05InnerSparkError(400, "INVALID_FIELDS", f"Unknown action: {action!r}")
         allowed_actions = SUBJECT_ALLOWED_ACTIONS if has_subject_capability else PARTNER_ALLOWED_ACTIONS
         if action not in allowed_actions:
+            owner_scope = "partner-only" if action in PARTNER_ONLY_ACTIONS else "subject-only"
             return _error_response(
                 403,
                 "FORBIDDEN_ACTOR_SIDE",
-                f"Action {action!r} is subject-only and forbidden for actor_side={actor_side!r}",
+                f"Action {action!r} is {owner_scope} and forbidden for actor_side={actor_side!r}",
             )
         unknown = sorted(set(payload.keys()) - ACTION_ALLOWED_FIELDS[action])
         if unknown:
@@ -364,7 +633,104 @@ def handle_v05_inner_spark_action(
             )
 
         receipt: dict[str, Any]
-        if action == "respond_to_desire":
+        if action == "intervene_desire_arc":
+            intv_note = payload.get("note_cn") if payload.get("note_cn") is not None else payload.get("partner_note")
+            receipt = ml_engine.intervene_desire_arc(
+                day_root,
+                mode=str(payload.get("mode") or ""),
+                note_cn=(str(intv_note) if intv_note is not None else None),
+                supply_item_cn=payload.get("supply_item_cn"),
+                sponsor_amount_jpy=payload.get("sponsor_amount_jpy"),
+                operation_key=payload.get("operation_key"),
+                now_iso=now_iso,
+                actor_side=actor_side,
+            )
+        elif action == "ignite_desire_mainline":
+            eff_long = payload.get("custom_long_aspiration")
+            if eff_long is None:
+                eff_long = payload.get("long_aspiration_text")
+            if eff_long is None:
+                eff_long = payload.get("custom_seed_text")
+            eff_mid = payload.get("custom_mid_itch")
+            if eff_mid is None:
+                eff_mid = payload.get("mid_itch_text")
+            eff_micro = payload.get("custom_micro_craving")
+            if eff_micro is None:
+                eff_micro = payload.get("micro_craving_text")
+            receipt = ml_engine.ignite_desire_mainline(
+                day_root,
+                theme_id=payload.get("theme_id"),
+                custom_long_aspiration=eff_long,
+                custom_mid_itch=eff_mid,
+                custom_micro_craving=eff_micro,
+                drawer_seeds=payload.get("drawer_seeds"),
+                saved_reserve_jpy=(
+                    payload["saved_reserve_jpy"]
+                    if "saved_reserve_jpy" in payload and payload.get("saved_reserve_jpy") is not None
+                    else ml_engine.DEFAULT_SAVED_RESERVE_JPY
+                ),
+                target_reserve_jpy=(
+                    payload["target_reserve_jpy"]
+                    if "target_reserve_jpy" in payload and payload.get("target_reserve_jpy") is not None
+                    else ml_engine.DEFAULT_TARGET_RESERVE_JPY
+                ),
+                keeper_id=payload.get("keeper_id"),
+                secret_spot_id=payload.get("secret_spot_id"),
+                shared=payload.get("shared", True),
+                private_monologue_cn=payload.get("private_monologue_cn"),
+                monologue_shared=payload.get("monologue_shared", False),
+                start_new_season=payload.get("start_new_season", False),
+                sync_inner_spark=bool(payload.get("sync_inner_spark", True)),
+                operation_key=payload.get("operation_key"),
+                now_iso=now_iso,
+                actor_side="subject",
+            )
+        elif action == "advance_desire_arc_step":
+            step_note = payload.get("step_note_cn") if payload.get("step_note_cn") is not None else payload.get("note_cn")
+            receipt = ml_engine.advance_desire_arc_step(
+                day_root,
+                step_note_cn=step_note,
+                private_monologue_cn=payload.get("private_monologue_cn"),
+                monologue_shared=payload.get("monologue_shared"),
+                keeper_id=payload.get("keeper_id"),
+                rivalry_stance=payload.get("rivalry_stance"),
+                crumpled_sheets_added=payload.get("crumpled_sheets_added"),
+                recovery_action=payload.get("recovery_action"),
+                patience_delta=payload.get("patience_delta"),
+                territory_mode=payload.get("territory_mode"),
+                secret_spot_id=payload.get("secret_spot_id"),
+                private_corner_secret_cn=payload.get("private_corner_secret_cn"),
+                invited_peek_note_cn=payload.get("invited_peek_note_cn"),
+                shared_territory_note_cn=payload.get("shared_territory_note_cn"),
+                corner_shared=payload.get("corner_shared"),
+                twist_resolution=payload.get("twist_resolution"),
+                heirloom_title_cn=payload.get("heirloom_title_cn"),
+                share_heirloom=payload.get("share_heirloom"),
+                start_next_season=payload.get("start_next_season", False),
+                next_theme_id=payload.get("next_theme_id"),
+                sync_inner_spark=bool(payload.get("sync_inner_spark", True)),
+                operation_key=payload.get("operation_key"),
+                now_iso=now_iso,
+                actor_side="subject",
+            )
+        elif action == "arbitrate_temptation_collision":
+            receipt = ml_engine.arbitrate_temptation_collision(
+                day_root,
+                desire_id=payload.get("desire_id"),
+                craving_text=payload.get("craving_text"),
+                temptation_cost_jpy=payload.get("temptation_cost_jpy"),
+                craving_intensity=payload.get("craving_intensity"),
+                resolution_mode=payload.get("resolution_mode"),
+                partner_sponsored=payload.get("partner_sponsored", False),
+                saved_reserve_jpy=payload.get("saved_reserve_jpy"),
+                private_monologue_cn=payload.get("private_monologue_cn"),
+                monologue_shared=payload.get("monologue_shared", False),
+                sync_inner_spark=bool(payload.get("sync_inner_spark", True)),
+                operation_key=payload.get("operation_key"),
+                now_iso=now_iso,
+                actor_side="subject",
+            )
+        elif action == "respond_to_desire":
             note = payload.get("partner_note") if payload.get("partner_note") is not None else payload.get("note_cn")
             receipt = dd_engine.respond_to_desire(
                 day_root,
@@ -457,17 +823,27 @@ def handle_v05_inner_spark_action(
         else:
             raise dd_engine.V05InnerSparkError(400, "INVALID_FIELDS", f"Unsupported action: {action!r}")
 
-        projected = dd_engine.project_v05_inner_spark_state(
-            day_root,
+        barrier = _rlf.load_unified_forget_barrier_readonly(day_root)
+        projected = _apply_forget_barrier(
+            dd_engine.project_v05_inner_spark_state(
+                day_root,
+                has_subject_capability=bool(has_subject_capability),
+                now_iso=now_iso,
+            ),
+            barrier,
+        )
+        safe_receipt = _sanitize_action_receipt(
+            receipt,
+            barrier,
             has_subject_capability=bool(has_subject_capability),
-            now_iso=now_iso,
+            projected=projected,
         )
         return 200, _compose_envelope(
             projected,
             has_subject_capability=bool(has_subject_capability),
             read_only=False,
             command_status="APPLIED",
-            action_receipt=receipt,
+            action_receipt=safe_receipt,
         )
     except dd_engine.V05InnerSparkError as exc:
         return _error_response(exc.status_code, exc.reason_code, exc.message)
@@ -500,6 +876,7 @@ __all__ = [
     "ENDPOINT_PATH",
     "FORBIDDEN_IDENTITY_KEYS",
     "PARTNER_ALLOWED_ACTIONS",
+    "PARTNER_ONLY_ACTIONS",
     "SUBJECT_ALLOWED_ACTIONS",
     "SUBJECT_ONLY_ACTIONS",
     "VIEW_SCHEMA",

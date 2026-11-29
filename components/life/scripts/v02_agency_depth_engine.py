@@ -1609,6 +1609,336 @@ def _handle_share_incubation_clue(
     state["open_incubations"] = incubations[:80]
 
 
+_INCUBATION_CJK_FILLER_RE = re.compile(
+    r"[的了是在我你这那有和也就都不人要会说看去来好吧呢啊哦嘛呀吗着过把被让给到从很太更最再又还只才对向跟为因于与及或而但将]"
+)
+_INCUBATION_CJK_SPAN_RE = re.compile(r"[\u4e00-\u9fff]+")
+_INCUBATION_ASCII_WORD_RE = re.compile(r"[a-z0-9][a-z0-9_-]{2,}")
+_INCUBATION_STOP_TOKENS: frozenset[str] = frozenset({
+    # Generic CJK conversational fillers
+    "今天", "明天", "昨天", "晚上", "早上", "下午", "上午", "时候", "东西", "地方",
+    "问题", "事情", "觉得", "感觉", "好像", "大概", "可能", "应该", "需要", "喜欢",
+    "想要", "希望", "知道", "明白", "记得", "发现", "开始", "结束", "一直", "一起",
+    "一点", "一些", "一下", "有点", "没有", "不是", "还是", "或者", "而且", "不过",
+    "虽然", "因为", "所以", "如果", "那么", "怎么", "什么", "哪里", "这样", "那样",
+    "自己", "伴侣", "大家", "平时", "最近", "现在", "刚才", "以后", "以前", "这里",
+    "那里", "这边", "那边", "然后", "接着", "后来", "终于", "其实", "确实", "真的",
+    "非常", "特别", "比较", "稍微", "本来", "原来", "为什么", "怎么样", "有没有",
+    "是不是", "可以", "能够", "已经", "就是", "一个", "一些", "一下", "关于", "正在",
+    # Generic ASCII stopwords
+    "the", "and", "for", "with", "that", "this", "from", "have", "just", "about",
+    "what", "when", "where", "which", "would", "could", "should", "there", "their",
+    "then", "than", "into", "onto", "over", "under", "some", "more", "most", "very",
+    "also", "only", "been", "being", "were", "will", "your", "ours", "here", "does",
+})
+
+
+def _tokenize_incubation_cues(texts: list[str] | tuple[str, ...]) -> set[str]:
+    """Extract meaningful CJK bigrams/chunks (>=2 chars, filler-stripped) & ASCII words."""
+    tokens: set[str] = set()
+    for raw in texts:
+        if not isinstance(raw, str):
+            continue
+        cleaned = raw.strip()
+        if not cleaned:
+            continue
+        lowered = cleaned.lower()
+        for w in _INCUBATION_ASCII_WORD_RE.findall(lowered):
+            if w not in _INCUBATION_STOP_TOKENS and not w.isdigit():
+                tokens.add(w)
+        # Split CJK stretches after stripping single-char filler particles
+        stripped = _INCUBATION_CJK_FILLER_RE.sub(" ", cleaned)
+        for span in _INCUBATION_CJK_SPAN_RE.findall(stripped):
+            if len(span) < 2:
+                continue
+            if len(span) <= 6 and span not in _INCUBATION_STOP_TOKENS:
+                tokens.add(span)
+            for idx in range(len(span) - 1):
+                bg = span[idx : idx + 2]
+                if bg not in _INCUBATION_STOP_TOKENS:
+                    tokens.add(bg)
+            if len(span) >= 3:
+                for idx in range(len(span) - 2):
+                    tg = span[idx : idx + 3]
+                    if tg not in _INCUBATION_STOP_TOKENS:
+                        tokens.add(tg)
+    return tokens
+
+
+def _collect_incubation_target_texts(inc: Mapping[str, Any]) -> list[str]:
+    texts: list[str] = []
+    for key in ("topic", "question", "note_cn", "latest_clue"):
+        val = inc.get(key)
+        if isinstance(val, str) and val.strip():
+            texts.append(val.strip())
+    kw = inc.get("keywords")
+    if isinstance(kw, str) and kw.strip():
+        texts.append(kw.strip())
+    elif isinstance(kw, (list, tuple)):
+        for item in kw:
+            if isinstance(item, str) and item.strip():
+                texts.append(item.strip())
+    for clue_key in ("clues", "partner_clues"):
+        raw_clues = inc.get(clue_key)
+        if isinstance(raw_clues, (list, tuple)):
+            for row in raw_clues:
+                if isinstance(row, Mapping):
+                    ct = row.get("clue_text") or row.get("text")
+                    if isinstance(ct, str) and ct.strip():
+                        texts.append(ct.strip())
+                elif isinstance(row, str) and row.strip():
+                    texts.append(row.strip())
+    return texts
+
+
+def _load_agency_forget_barrier_readonly(day_root: Path | str) -> dict[str, Any]:
+    """Zero-write lookup of Unified Forget Barrier (fail-closed on unreadable ledger)."""
+    paths = _resolve_paths_zero_write(day_root)
+    try:
+        try:
+            from components.life.scripts import v02_representation_lease_forget as _rlf
+        except ImportError:
+            import v02_representation_lease_forget as _rlf  # type: ignore[no-redef]
+        loaded = _rlf.load_unified_forget_barrier_readonly(paths.day_root)
+        return dict(loaded) if isinstance(loaded, Mapping) else {"fail_closed": True, "blocked_ids": set()}
+    except Exception:
+        return {"fail_closed": True, "blocked_ids": set()}
+
+
+def _is_incubation_forget_blocked(inc: Mapping[str, Any], barrier: Mapping[str, Any]) -> bool:
+    if barrier.get("fail_closed"):
+        return True
+    blocked_ids = set(barrier.get("blocked_ids") or ())
+    qid = str(inc.get("question_id") or "").strip()
+    if qid and qid in blocked_ids:
+        return True
+    try:
+        try:
+            from components.life.scripts import v02_representation_lease_forget as _rlf
+        except ImportError:
+            import v02_representation_lease_forget as _rlf  # type: ignore[no-redef]
+        return bool(_rlf.is_entity_forget_blocked(inc, barrier))
+    except Exception:
+        return bool(blocked_ids)
+
+
+def _find_incubation_cue_matches(
+    state: Mapping[str, Any],
+    *,
+    clean_ref: str,
+    clue_summary: str,
+    cue_tokens: set[str],
+    barrier: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Pure in-memory cue match & fingerprint dedup check (strictly zero-write)."""
+    open_incs = state.get("open_incubations")
+    if not isinstance(open_incs, list) or not open_incs or not cue_tokens:
+        return []
+    norm_ref = " ".join(clean_ref.lower().split())
+    norm_cue = " ".join(clue_summary.lower().split())
+    fp_ev = _evidence_fp(f"ev:{clean_ref}") if clean_ref else ""
+    fp_cl = _evidence_fp(f"clue:{clue_summary}") if clue_summary else ""
+
+    matches: list[dict[str, Any]] = []
+    for inc in open_incs:
+        if not isinstance(inc, Mapping):
+            continue
+        status = str(inc.get("status") or "").strip().lower()
+        if status not in ("open", "incubating", "ready_to_revisit"):
+            continue
+        qid = str(inc.get("question_id") or "").strip()
+        if not qid:
+            continue
+        if _is_incubation_forget_blocked(inc, barrier):
+            continue
+        target_tokens = _tokenize_incubation_cues(_collect_incubation_target_texts(inc))
+        if not target_tokens:
+            continue
+        overlap = sorted(cue_tokens & target_tokens)
+        if not overlap:
+            continue
+        matched_sig = ",".join(overlap[:12])
+        fp_combined = _evidence_fp(f"cue_match:{norm_ref}|{matched_sig}|{norm_cue}")
+        fp_content = _evidence_fp(f"cue_content:{matched_sig}|{norm_cue}")
+        existing_fps = set(str(x) for x in (inc.get("evidence_fingerprints") or []) if x)
+        if (
+            fp_combined in existing_fps
+            or fp_content in existing_fps
+            or (fp_cl and fp_cl in existing_fps)
+            or (fp_ev and fp_ev in existing_fps)
+        ):
+            continue
+        matches.append({
+            "question_id": qid,
+            "prev_status": status,
+            "overlap": overlap[:12],
+            "fp_combined": fp_combined,
+            "fp_content": fp_content,
+        })
+    return matches
+
+
+def match_and_unlock_incubations_from_cues(
+    day_root: Path | str,
+    *,
+    evidence_ref: str,
+    cue_texts: list[str] | tuple[str, ...],
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Ch.131 P03: zero-LLM cue-driven open-incubation matching and revisit unlock.
+
+    Strictly zero-write when the agency depth state file is absent, when no open
+    or incubating records exist, when no cues match, when identical cues repeat
+    (deduped via ``evidence_fingerprints``), or when the Unified Forget Barrier
+    is ``fail_closed``.
+    """
+    raw_root = Path(day_root)
+    if raw_root.is_symlink():
+        return {
+            "ok": False,
+            "reason_code": "UNSAFE_SYMLINK",
+            "matched_ids": [],
+            "unlocked_ids": [],
+            "llm_calls": 0,
+        }
+
+    cleaned_cues: list[str] = []
+    if isinstance(cue_texts, (list, tuple)):
+        for raw_txt in cue_texts:
+            if isinstance(raw_txt, str):
+                seg = " ".join(raw_txt.replace("\x00", "").split()).strip()
+                if seg:
+                    cleaned_cues.append(seg)
+    if not cleaned_cues:
+        return {
+            "ok": True,
+            "matched_ids": [],
+            "unlocked_ids": [],
+            "llm_calls": 0,
+        }
+
+    clean_ref = " ".join(str(evidence_ref or "").replace("\x00", "").split()).strip()[:240]
+    clue_summary = " / ".join(cleaned_cues)[:360]
+    cue_tokens = _tokenize_incubation_cues(cleaned_cues)
+    if not cue_tokens:
+        return {
+            "ok": True,
+            "matched_ids": [],
+            "unlocked_ids": [],
+            "llm_calls": 0,
+        }
+
+    barrier = _load_agency_forget_barrier_readonly(raw_root)
+    if barrier.get("fail_closed"):
+        return {
+            "ok": False,
+            "reason_code": "FORGET_BARRIER_FAIL_CLOSED",
+            "barrier_fail_closed": True,
+            "matched_ids": [],
+            "unlocked_ids": [],
+            "llm_calls": 0,
+        }
+
+    try:
+        exists, pre_state = _load_state_readonly(raw_root)
+    except V02AgencyDepthError as exc:
+        return {
+            "ok": False,
+            "reason_code": exc.reason_code,
+            "matched_ids": [],
+            "unlocked_ids": [],
+            "llm_calls": 0,
+        }
+    if not exists:
+        return {
+            "ok": True,
+            "matched_ids": [],
+            "unlocked_ids": [],
+            "llm_calls": 0,
+        }
+
+    # Pre-check strictly in memory before acquiring any lock (guarantees 0-write on miss/dedup)
+    pre_matches = _find_incubation_cue_matches(
+        pre_state,
+        clean_ref=clean_ref,
+        clue_summary=clue_summary,
+        cue_tokens=cue_tokens,
+        barrier=barrier,
+    )
+    if not pre_matches:
+        return {
+            "ok": True,
+            "matched_ids": [],
+            "unlocked_ids": [],
+            "llm_calls": 0,
+        }
+
+    obs_iso = _now_iso_str(now_iso)
+    matched_ids: list[str] = []
+    unlocked_ids: list[str] = []
+
+    with _tx_guard.state_file_lock(_state_lock_path(raw_root)):
+        locked_exists, state = _load_state_readonly(raw_root)
+        if not locked_exists:
+            return {
+                "ok": True,
+                "matched_ids": [],
+                "unlocked_ids": [],
+                "llm_calls": 0,
+            }
+        live_matches = _find_incubation_cue_matches(
+            state,
+            clean_ref=clean_ref,
+            clue_summary=clue_summary,
+            cue_tokens=cue_tokens,
+            barrier=barrier,
+        )
+        if not live_matches:
+            return {
+                "ok": True,
+                "matched_ids": [],
+                "unlocked_ids": [],
+                "llm_calls": 0,
+            }
+
+        for m in live_matches:
+            qid = m["question_id"]
+            prev_status = m["prev_status"]
+            add_payload: dict[str, Any] = {
+                "inc_op": "add_evidence",
+                "question_id": qid,
+                "clue_text": clue_summary,
+            }
+            if clean_ref:
+                add_payload["evidence_ref"] = clean_ref
+            _handle_manage_open_incubation(state, add_payload, obs_iso)
+
+            # Persist normalized cue-match fingerprints to block identical-cue replays
+            for inc in state.get("open_incubations") or []:
+                if isinstance(inc, dict) and inc.get("question_id") == qid:
+                    fps = list(inc.get("evidence_fingerprints") or [])
+                    for extra_fp in (m["fp_combined"], m["fp_content"]):
+                        if extra_fp not in fps:
+                            fps.append(extra_fp)
+                    inc["evidence_fingerprints"] = fps[-48:]
+                    matched_ids.append(qid)
+                    if prev_status in ("open", "incubating") and inc.get("status") == "ready_to_revisit":
+                        unlocked_ids.append(qid)
+                    break
+
+        if matched_ids:
+            state["revision"] = int(state.get("revision") or 0) + 1
+            state["updated_at"] = obs_iso
+            _atomic_write_state(raw_root, state)
+
+    return {
+        "ok": True,
+        "matched_ids": matched_ids,
+        "unlocked_ids": unlocked_ids,
+        "llm_calls": 0,
+    }
+
+
 def _effective_inquiry_step_budget(value: Any) -> int:
     """读侧兜底：老数据缺省或越界时回落到默认步骤预算，绝不因历史格式报错。"""
     if _is_strict_int(value) and MIN_INQUIRY_STEP_BUDGET <= int(value) <= MAX_INQUIRY_STEP_BUDGET:
@@ -2626,7 +2956,7 @@ def _handle_review_gentle_responsibility(
     if target is None:
         raise V02NotFoundError("RESPONSIBILITY_NOT_FOUND", f"Gentle responsibility not found: {resp_id!r}")
 
-    # 铁律：对他人共同承诺不可单方面宣布退役，必须完成伴侣协同确认。
+    # 铁律：对伴侣共同承诺不可单方面宣布退役，必须完成伴侣协同确认。
     if (
         target.get("target_kind") == "shared_partner_commitment"
         and decision == "retire_keep_history"
@@ -3672,6 +4002,7 @@ __all__ = [
     "apply_agency_depth_mutation",
     "conclude_or_stop_inquiry",
     "evaluate_second_order_constraints",
+    "match_and_unlock_incubations_from_cues",
     "open_bounded_inquiry",
     "project_v02_agency_depth",
     "record_inquiry_evidence",

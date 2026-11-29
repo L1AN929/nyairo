@@ -67,6 +67,22 @@ except ImportError:  # pragma: no cover - flat import fallback
         _sys_world_paths.path.insert(0, str(_WORLD_PATHS_DIR))
     import instance_paths as _instance_paths  # type: ignore[no-redef]
 
+try:  # package import
+    from ..world.scripts import v08_composable_body as _composable_body  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - flat import fallback
+    try:
+        import v08_composable_body as _composable_body  # type: ignore[no-redef]
+    except ImportError:
+        _composable_body = None  # type: ignore[assignment]
+
+try:  # package import
+    from ..life.scripts import v02_representation_lease_forget as _rlf  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - flat import fallback
+    try:
+        import v02_representation_lease_forget as _rlf  # type: ignore[no-redef]
+    except ImportError:
+        _rlf = None  # type: ignore[assignment]
+
 STATE_SCHEMA_VERSION = 1
 STATE_DIRNAME = "phone"
 STATE_FILENAME = "somatic_comfort.json"
@@ -103,6 +119,67 @@ CARE_POSITIONS = ("hand_side", "desk_side")
 DRINK_STATES = ("available", "taken", "consumed", "stowed", "withdrawn")
 CUSHION_STATES = ("available", "in_use", "stowed", "withdrawn")
 TEMPERATURE_BANDS = ("warm", "tepid", "room_temp")
+THERMAL_PULSE_EFFECTS = ("warming", "cooling")
+MAX_THERMAL_PULSE_KEYS = 32
+
+_FORBIDDEN_SOMATIC_NON_VEG_CJK: tuple[str, ...] = (
+    "\u732a\u8089",
+    "\u725b\u8089",
+    "\u9e21\u8089",
+    "\u9c7c",
+    "\u867e",
+    "\u8783",
+    "\u87f9",
+    "\u57f9\u6839",
+    "\u706b\u817f",
+    "\u6392\u9aa8",
+    "\u70e4\u9e2d",
+    "\u7f8a\u8089",
+    "\u70b8\u9e21",
+    "\u725b\u8169",
+    "\u6d77\u9c9c",
+    "\u9e2d\u8089",
+    "\u8089\u4e38",
+    "\u8089\u4e1d",
+    "\u8089\u677e",
+    "\u9999\u80a0",
+    "\u814a\u8089",
+    "\u7f8a\u6392",
+    "\u725b\u6392",
+    "\u9e21\u7fc5",
+    "\u9e21\u817f",
+    "\u8d1d\u7c7b",
+)
+_FORBIDDEN_SOMATIC_NON_VEG_EN: frozenset[str] = frozenset(
+    {
+        "\u006d\u0061\u0063\u006b\u0065\u0072\u0065\u006c",
+        "\u0070\u006f\u0072\u006b",
+        "\u0062\u0065\u0065\u0066",
+        "\u0063\u0068\u0069\u0063\u006b\u0065\u006e",
+        "\u0073\u0068\u0072\u0069\u006d\u0070",
+        "\u0063\u0072\u0061\u0062",
+        "\u0073\u0065\u0061\u0066\u006f\u006f\u0064",
+        "\u0062\u0061\u0063\u006f\u006e",
+        "\u0073\u0061\u006c\u006d\u006f\u006e",
+        "\u0074\u0075\u006e\u0061",
+        "\u0073\u0061\u0075\u0073\u0061\u0067\u0065",
+        "\u0073\u0074\u0065\u0061\u006b",
+        "\u006c\u0061\u006d\u0062",
+        "\u0066\u0069\u0073\u0068",
+        "\u006d\u0065\u0061\u0074",
+    }
+)
+
+
+def _contains_non_veg_somatic(text: str) -> bool:
+    if not text:
+        return False
+    if any(tok in text for tok in _FORBIDDEN_SOMATIC_NON_VEG_CJK):
+        return True
+    import re as _re_som
+
+    words = _re_som.findall(r"[a-z]+", text.lower())
+    return any(w in _FORBIDDEN_SOMATIC_NON_VEG_EN for w in words)
 
 #: 固定有界速率：挂起来的微潮外衣 6 小时确定性干燥；温饮 30 分钟回室温。
 #: 两条都只按 elapsed 派生，不落盘、不刷新、不因聊天结束瞬变。
@@ -196,6 +273,63 @@ def empty_state() -> dict[str, Any]:
                     "wetted_at": None, "exposure_operation_keys": [],
                     "hang_position": None, "drying": None},
         "care": {"drink": None, "cushion": None},
+        "sanctioned_messy_date": None,
+        "sanctioned_messy_note_cn": None,
+        "bedside_low_table_ready": False,
+        "thermal_pulse": None,
+    }
+
+
+def _validate_thermal_pulse(raw: Any) -> Optional[dict[str, Any]]:
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("invalid thermal_pulse")
+    eff = str(raw.get("warmth_effect") or "").strip().lower()
+    if eff not in THERMAL_PULSE_EFFECTS:
+        raise ValueError("invalid thermal_pulse warmth_effect")
+    quality = str(raw.get("quality") or ("warm" if eff == "warming" else "cool")).strip().lower()
+    if quality not in ("warm", "cool"):
+        raise ValueError("invalid thermal_pulse quality")
+    applied_at = _iso(raw.get("applied_at"))
+    if applied_at is None:
+        raise ValueError("invalid thermal_pulse applied_at")
+    cooling_sec = _int_or_none(raw.get("cooling_seconds")) or COOLING_SECONDS
+    if cooling_sec <= 0:
+        raise ValueError("invalid thermal_pulse cooling_seconds")
+    import math as _m_tp
+
+    raw_lvl = raw.get("warmth_level", 0.5)
+    if isinstance(raw_lvl, bool) or not isinstance(raw_lvl, (int, float)) or not _m_tp.isfinite(float(raw_lvl)):
+        raise ValueError("invalid thermal_pulse warmth_level")
+    lvl = max(0.0, min(1.0, float(raw_lvl)))
+
+    raw_delta = raw.get("warmth_delta", 0.0)
+    if isinstance(raw_delta, bool) or not isinstance(raw_delta, (int, float)) or not _m_tp.isfinite(float(raw_delta)):
+        raise ValueError("invalid thermal_pulse warmth_delta")
+    delta = max(-1.0, min(1.0, float(raw_delta)))
+
+    raw_tend = raw.get("temperature_tendency", 0.0)
+    if isinstance(raw_tend, bool) or not isinstance(raw_tend, (int, float)) or not _m_tp.isfinite(float(raw_tend)):
+        raise ValueError("invalid thermal_pulse temperature_tendency")
+    tend = max(-1.0, min(1.0, float(raw_tend)))
+
+    raw_ops = raw.get("operation_keys")
+    ops_out = (
+        [str(x).strip()[:160] for x in raw_ops if isinstance(x, str) and x.strip()][-MAX_THERMAL_PULSE_KEYS:]
+        if isinstance(raw_ops, list)
+        else []
+    )
+    return {
+        "warmth_effect": eff,
+        "quality": quality,
+        "item_title": _optional_text(raw.get("item_title"), MAX_LABEL),
+        "warmth_level": round(lvl, 4),
+        "warmth_delta": round(delta, 4),
+        "temperature_tendency": round(tend, 4),
+        "applied_at": applied_at,
+        "cooling_seconds": int(cooling_sec),
+        "operation_keys": ops_out,
     }
 
 
@@ -318,6 +452,10 @@ def _validate_state(raw: Any) -> dict[str, Any]:
             "drink": _validate_offer(care_raw.get("drink"), "drink"),
             "cushion": _validate_offer(care_raw.get("cushion"), "cushion"),
         },
+        "sanctioned_messy_date": _optional_text(raw.get("sanctioned_messy_date"), 10),
+        "sanctioned_messy_note_cn": _optional_text(raw.get("sanctioned_messy_note_cn"), 80),
+        "bedside_low_table_ready": bool(raw.get("bedside_low_table_ready")),
+        "thermal_pulse": _validate_thermal_pulse(raw.get("thermal_pulse")),
     }
 
 
@@ -1204,9 +1342,149 @@ def _seasonal_context_readonly(
     }
 
 
+def _load_somatic_forget_barrier_zero_write(root: Path | str) -> dict[str, Any]:
+    if _rlf is None:
+        return {"fail_closed": True, "barrier_active": True}
+    try:
+        loader = getattr(_rlf, "load_unified_forget_barrier", None)
+        if callable(loader):
+            try:
+                barrier = loader(root, fail_closed=True)
+            except TypeError:
+                barrier = loader(root)
+        else:
+            barrier = _rlf.load_unified_forget_barrier_readonly(root)
+        if not isinstance(barrier, Mapping):
+            return {"fail_closed": True, "barrier_active": True}
+        return dict(barrier)
+    except Exception:
+        return {"fail_closed": True, "barrier_active": True}
+
+
+def project_composable_somatic_hints_zero_write(
+    root: Path | str,
+    *,
+    has_subject_capability: bool = False,
+    now_iso: Optional[str] = None,
+    weather_summary: Optional[str] = None,
+    season: Optional[str] = None,
+    window_state: Optional[str] = None,
+    room_chill: Optional[Any] = None,
+    sleep_debt: Optional[Any] = None,
+) -> dict[str, Any]:
+    """Zero-write gentle opt-in somatic hints from Ch.51 composable body modules.
+
+    Strictly subject-private by default; partner perspective sees nothing unless an
+    active enabled module explicitly opted into ``share_general_discomfort_hint=True``,
+    in which case only the neutral general discomfort hint is surfaced.
+    """
+    perspective = "subject" if has_subject_capability else "partner"
+    barrier = _load_somatic_forget_barrier_zero_write(root)
+    if bool(barrier.get("fail_closed")):
+        return {
+            "perspective": perspective,
+            "available": False,
+            "hints": [],
+            "general_discomfort_hint_cn": None,
+            "private_to_subject": not has_subject_capability,
+            "fail_closed": True,
+            "llm_calls": 0,
+        }
+    if _composable_body is None:
+        return {
+            "perspective": perspective,
+            "available": False,
+            "hints": [],
+            "general_discomfort_hint_cn": None,
+            "private_to_subject": True,
+            "fail_closed": False,
+            "llm_calls": 0,
+        }
+
+    projected = _composable_body.read_composable_body_zero_write(
+        root,
+        has_subject_capability=bool(has_subject_capability),
+        now_iso=now_iso,
+        weather_summary=weather_summary,
+        season=season,
+        window_state=window_state,
+        room_chill=room_chill,
+        sleep_debt=sleep_debt,
+    )
+    barrier_active = bool(barrier.get("barrier_active") or barrier.get("blocked_ids"))
+
+    def _blocked(item: Any) -> bool:
+        if not barrier_active or _rlf is None:
+            return False
+        return bool(_rlf.is_entity_forget_blocked(item, barrier))
+
+    raw_general = projected.get("general_discomfort_hint_cn")
+    general_hint = (
+        str(raw_general).strip()
+        if isinstance(raw_general, str) and raw_general.strip() and not _blocked(raw_general)
+        else None
+    )
+
+    if not has_subject_capability:
+        partner_hints = (
+            [{"kind": "general_discomfort_hint", "hint_cn": general_hint}]
+            if general_hint
+            else []
+        )
+        return {
+            "perspective": "partner",
+            "available": bool(general_hint),
+            "hints": partner_hints,
+            "general_discomfort_hint_cn": general_hint,
+            "private_to_subject": False if general_hint else True,
+            "fail_closed": False,
+            "llm_calls": 0,
+        }
+
+    hints: list[dict[str, Any]] = []
+    menstrual = projected.get("menstrual_cycle")
+    if isinstance(menstrual, Mapping) and menstrual.get("enabled"):
+        m_feeling = str(menstrual.get("current_feeling_cn") or "").strip()
+        if m_feeling and not _blocked(m_feeling):
+            hints.append({
+                "pack_id": "menstrual_cycle",
+                "hint_cn": m_feeling,
+                "phase": "active" if menstrual.get("in_active_window") else "pre_window",
+            })
+
+    opt_mods = projected.get("optional_modules")
+    if isinstance(opt_mods, Mapping):
+        for mod_id, mod in opt_mods.items():
+            if not isinstance(mod, Mapping):
+                continue
+            if not (mod.get("enabled") and mod.get("active")):
+                continue
+            line = str(mod.get("current_feeling_cn") or "").strip()
+            if line and not _blocked(line):
+                hints.append({
+                    "pack_id": str(mod_id),
+                    "hint_cn": line,
+                    "trigger_cues": list(mod.get("trigger_cues") or []),
+                })
+
+    return {
+        "perspective": "subject",
+        "available": bool(hints),
+        "hints": hints,
+        "general_discomfort_hint_cn": general_hint,
+        "private_to_subject": True,
+        "fail_closed": False,
+        "llm_calls": 0,
+    }
+
+
 def somatic_block(*, world_result: Mapping[str, Any], body_view: Mapping[str, Any],
                   state: Mapping[str, Any], state_reason: Optional[str],
-                  now_iso: Any, soundscape: Optional[Mapping[str, Any]] = None
+                  now_iso: Any, soundscape: Optional[Mapping[str, Any]] = None,
+                  root: Optional[Path | str] = None,
+                  has_subject_capability: bool = False,
+                  weather_summary: Optional[str] = None,
+                  sleep_debt: Optional[Any] = None,
                   ) -> dict[str, Any]:
     """The pure four-layer read: real owners + this instance's explicit simulation."""
 
@@ -1255,6 +1533,30 @@ def somatic_block(*, world_result: Mapping[str, Any], body_view: Mapping[str, An
                          "world:area:%s" % (world.get("area_id") or "unknown")],
             simulation=True,
             limitation="cool is a bounded local projection, not a temperature measurement")
+
+    tp_raw = state.get("thermal_pulse")
+    if (
+        thermal.get("status") != "available"
+        and world.get("status") == "available"
+        and isinstance(tp_raw, Mapping)
+        and tp_raw.get("warmth_effect") in THERMAL_PULSE_EFFECTS
+    ):
+        tp_elapsed = _elapsed_seconds(tp_raw.get("applied_at"), now_iso)
+        tp_total = _int_or_none(tp_raw.get("cooling_seconds")) or COOLING_SECONDS
+        if tp_elapsed is not None and 0.0 <= tp_elapsed < float(tp_total):
+            tp_eff = str(tp_raw.get("warmth_effect"))
+            tp_qual = "warm" if tp_eff == "warming" else "cool"
+            tp_sal = "medium" if tp_elapsed < (tp_total / 2.0) else "low"
+            thermal = _modality(
+                "thermal",
+                status="available",
+                quality=tp_qual,
+                salience=tp_sal,
+                region=region,
+                source_refs=["local:thermal_pulse:%s" % tp_eff],
+                simulation=True,
+                limitation="consumed drink/food thermal sensation is a bounded fading projection",
+            )
 
     # -- moisture: only a worn outerwear she explicitly declared.  Rain sound is not wetness.
     if garment.get("status") != "available":
@@ -1389,7 +1691,8 @@ def somatic_block(*, world_result: Mapping[str, Any], body_view: Mapping[str, An
     world_block = (world_data.get("world")
                    if isinstance(world_data, Mapping)
                    and isinstance(world_data.get("world"), Mapping) else {})
-    return {
+    seasonal_ctx = _seasonal_context_readonly(world_result, world, now_iso)
+    result: dict[str, Any] = {
         "schema": SOMATIC_SCHEMA,
         "read_only": True,
         "observed_at": _iso(now_iso),
@@ -1408,7 +1711,7 @@ def somatic_block(*, world_result: Mapping[str, Any], body_view: Mapping[str, An
         "ambient": ambient,
         "weather": {"value": None, "status": "unavailable",
                     "reason_code": NO_WEATHER_AUTHORITY, "is_weather_authority": False},
-        "seasonal_context": _seasonal_context_readonly(world_result, world, now_iso),
+        "seasonal_context": seasonal_ctx,
         "modalities": modalities,
         "modality_count": len(MODALITIES),
         "available_modalities": [name for name in MODALITIES
@@ -1436,6 +1739,18 @@ def somatic_block(*, world_result: Mapping[str, Any], body_view: Mapping[str, An
         "private_text_included": False,
         "local_only": True,
     }
+    if root is not None:
+        result["composable_body_hints"] = project_composable_somatic_hints_zero_write(
+            root,
+            has_subject_capability=bool(has_subject_capability),
+            now_iso=_iso(now_iso),
+            weather_summary=weather_summary,
+            season=str(seasonal_ctx.get("season") or "") or None,
+            window_state=str(window_state) if isinstance(window_state, str) else None,
+            room_chill=state.get("room_chill"),
+            sleep_debt=sleep_debt,
+        )
+    return result
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1556,6 +1871,7 @@ ALL_SOMATIC_ACTIONS = frozenset({
     "use",
     "stow",
     "withdraw",
+    "declare_sanctioned_messy_day",
 })
 
 
@@ -1958,15 +2274,385 @@ def apply_lived_needs_relief(
         return ack_record
 
 
-def is_cup_occupied_by_stationery(root: Path | str, container_id: str = "ceramic_mug") -> bool:
-    """Zero-write check: True if ``container_id`` currently holds stationery/writing_tool/pen."""
+def apply_thermal_drink_or_food_pulse(
+    day_root: Path | str,
+    *,
+    warmth_effect: str,
+    item_title: str = "",
+    freshness: str = "fresh",
+    operation_key: Optional[str] = None,
+    receipt_id: Optional[str] = None,
+    now_iso: Optional[str] = None,
+    auto_initialize: bool = True,
+) -> dict[str, Any]:
+    """Record bounded thermal sensation / relief from a fresh warming or cooling consumable.
+
+    Pure deterministic (``llm_calls == 0``), zero effect and zero disk writes when
+    ``freshness == "spoiled"`` or ``warmth_effect not in ("warming", "cooling")``.
+    When a canonical ``body_runtime`` authority exists, applies a legal ``ENVIRONMENT``
+    temperature_tendency pulse clamped to ``[0.0, 1.0]`` under ``BodyStore`` lock.
+    """
+    rpath = Path(day_root)
+    try:
+        if rpath.is_symlink():
+            return {
+                "ok": False,
+                "applied": False,
+                "changed": False,
+                "replayed": False,
+                "warmth_delta": 0.0,
+                "comfort_delta": 0.0,
+                "reason_code": "SOMATIC_STATE_SYMLINK",
+                "zero_write": True,
+                "llm_calls": 0,
+            }
+    except OSError:
+        return {
+            "ok": False,
+            "applied": False,
+            "changed": False,
+            "replayed": False,
+            "warmth_delta": 0.0,
+            "comfort_delta": 0.0,
+            "reason_code": "SOMATIC_STATE_UNREADABLE",
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    paths = _instance_paths.resolve_instance_paths(rpath)
+    resolved_day_root = paths.day_root
+    if resolved_day_root.is_symlink():
+        return {
+            "ok": False,
+            "applied": False,
+            "changed": False,
+            "replayed": False,
+            "warmth_delta": 0.0,
+            "comfort_delta": 0.0,
+            "reason_code": "SOMATIC_STATE_SYMLINK",
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    norm_freshness = str(freshness or "fresh").strip().lower()
+    norm_effect = str(warmth_effect or "").strip().lower()
+    import unicodedata as _ud_tp
+
+    clean_chars = [
+        ch for ch in str(item_title or "")
+        if _ud_tp.category(ch) != "So" and not _ud_tp.category(ch).startswith("C")
+    ]
+    clean_title = " ".join("".join(clean_chars).split()).strip()[:MAX_LABEL]
+
+    if norm_freshness == "spoiled":
+        return {
+            "ok": False,
+            "applied": False,
+            "changed": False,
+            "replayed": False,
+            "freshness": norm_freshness,
+            "warmth_effect": norm_effect,
+            "item_title": clean_title,
+            "warmth_delta": 0.0,
+            "comfort_delta": 0.0,
+            "reason_code": "ITEM_SPOILED",
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    if norm_effect not in THERMAL_PULSE_EFFECTS:
+        return {
+            "ok": True,
+            "applied": False,
+            "changed": False,
+            "replayed": False,
+            "freshness": norm_freshness,
+            "warmth_effect": norm_effect,
+            "item_title": clean_title,
+            "warmth_delta": 0.0,
+            "comfort_delta": 0.0,
+            "reason_code": "NO_THERMAL_EFFECT",
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    if clean_title and _contains_non_veg_somatic(clean_title):
+        return {
+            "ok": False,
+            "applied": False,
+            "changed": False,
+            "replayed": False,
+            "freshness": norm_freshness,
+            "warmth_effect": norm_effect,
+            "item_title": "",
+            "warmth_delta": 0.0,
+            "comfort_delta": 0.0,
+            "reason_code": "NON_VEGETARIAN_FORBIDDEN",
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    eff_now = _iso(now_iso) or datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    clean_op_key = _optional_text(operation_key if operation_key is not None else receipt_id, 160)
+    tendency = 0.65 if norm_effect == "warming" else -0.65
+    quality = "warm" if norm_effect == "warming" else "cool"
+
+    import math as _math_tp
+
+    def _step_warmth(before_w: float, before_c: float) -> tuple[float, float]:
+        bw = max(0.0, min(1.0, float(before_w)))
+        bc = max(0.0, min(1.0, float(before_c)))
+        target_w = max(0.0, min(1.0, 0.50 + 0.40 * tendency))
+        factor = 1.0 - _math_tp.exp(-0.90 * 0.25)
+        approached = bw + (target_w - bw) * factor
+        if norm_effect == "warming":
+            aw = min(1.0, max(bw + 0.03, approached))
+            c_step = 0.03 if bw < 0.45 else 0.02
+        else:
+            aw = max(0.0, min(bw - 0.03, approached))
+            c_step = 0.03 if bw > 0.55 else 0.02
+        aw = max(0.0, min(1.0, aw))
+        ac = max(0.0, min(1.0, bc + c_step))
+        return aw, ac
+
+    target_state_path = state_path(resolved_day_root)
+    if target_state_path.parent.is_symlink() or target_state_path.is_symlink():
+        return {
+            "ok": False,
+            "applied": False,
+            "changed": False,
+            "replayed": False,
+            "warmth_delta": 0.0,
+            "comfort_delta": 0.0,
+            "reason_code": "SOMATIC_STATE_SYMLINK",
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    with _tx.state_file_lock(target_state_path):
+        current, state_reason = read_state(resolved_day_root)
+        if state_reason is not None:
+            return {
+                "ok": False,
+                "applied": False,
+                "changed": False,
+                "replayed": False,
+                "warmth_delta": 0.0,
+                "comfort_delta": 0.0,
+                "reason_code": state_reason,
+                "zero_write": True,
+                "llm_calls": 0,
+            }
+
+        existing_tp = current.get("thermal_pulse") if isinstance(current.get("thermal_pulse"), Mapping) else None
+        existing_ops = list((existing_tp or {}).get("operation_keys") or [])
+        if clean_op_key is not None and clean_op_key in existing_ops:
+            cur_lvl = float((existing_tp or {}).get("warmth_level", 0.5))
+            return {
+                "ok": True,
+                "applied": True,
+                "changed": False,
+                "replayed": True,
+                "warmth_effect": norm_effect,
+                "quality": quality,
+                "item_title": clean_title,
+                "freshness": norm_freshness,
+                "temperature_tendency": tendency,
+                "before_warmth": round(cur_lvl, 4),
+                "after_warmth": round(cur_lvl, 4),
+                "warmth_level": round(cur_lvl, 4),
+                "warmth_delta": 0.0,
+                "comfort_delta": 0.0,
+                "reason_code": "ALREADY_APPLIED",
+                "revision": current.get("revision"),
+                "occurred_at": (existing_tp or {}).get("applied_at") or eff_now,
+                "llm_calls": 0,
+            }
+
+        authority_body_dir, authority_runtime_path = _resolve_runtime_authority(rpath, paths)
+        br = _load_br_module() if (authority_body_dir is not None and authority_runtime_path is not None) else None
+        used_body_runtime = False
+        transition_id: Optional[str] = None
+        body_version: Optional[int] = None
+
+        if (
+            br is not None
+            and authority_body_dir is not None
+            and authority_runtime_path is not None
+            and (authority_runtime_path.is_file() or auto_initialize)
+        ):
+            legal_env_inputs = br.normalize_inputs(
+                [{"class": br.INPUT_CLASS_ENVIRONMENT, "temperature_tendency": tendency}]
+            )
+            store = br.BodyStore(authority_body_dir)
+            with br._locked(store.runtime_path):
+                if store.runtime_path.is_file() and not store.runtime_path.is_symlink():
+                    loaded_rt, _mig = store.load_runtime_with_migration()
+                    before_rt = br.validate_runtime(loaded_rt) if loaded_rt is not None else br.initial_runtime(at=eff_now)
+                else:
+                    before_rt = br.initial_runtime(at=eff_now)
+
+                before_warmth = float(before_rt["somatic"]["warmth"])
+                before_comfort = float(before_rt["somatic"]["comfort"])
+                after_warmth, after_comfort = _step_warmth(before_warmth, before_comfort)
+
+                after_rt = dict(before_rt)
+                next_somatic = dict(before_rt["somatic"])
+                next_somatic["warmth"] = after_warmth
+                next_somatic["comfort"] = after_comfort
+                after_rt["somatic"] = next_somatic
+                after_rt["version"] = int(before_rt["version"]) + 1
+                after_rt = br.validate_runtime(after_rt)
+                br._atomic_write(store.runtime_path, after_rt)
+                body_version = int(after_rt["version"])
+                used_body_runtime = True
+
+            transition = br.build_transition(
+                before_rt,
+                after_rt,
+                at=eff_now,
+                cause_class=br.CAUSE_ENVIRONMENT,
+                input_summary={
+                    "environment": legal_env_inputs,
+                    "warmth_effect": norm_effect,
+                    "item_title": clean_title,
+                    "operation_key": clean_op_key,
+                },
+            )
+            store.append_transition(transition)
+            transition_id = str(transition["transition_id"])
+        else:
+            prev_active_w = 0.50
+            if isinstance(existing_tp, Mapping):
+                tp_el = _elapsed_seconds(existing_tp.get("applied_at"), eff_now)
+                tp_tot = _int_or_none(existing_tp.get("cooling_seconds")) or COOLING_SECONDS
+                if tp_el is not None and 0.0 <= tp_el < float(tp_tot):
+                    prev_active_w = float(existing_tp.get("warmth_level", 0.50))
+            before_warmth = prev_active_w
+            before_comfort = 0.70
+            after_warmth, after_comfort = _step_warmth(before_warmth, before_comfort)
+
+        warmth_delta = round(after_warmth - before_warmth, 4)
+        comfort_delta = round(after_comfort - before_comfort, 4)
+        next_ops = list(existing_ops)
+        if clean_op_key is not None:
+            next_ops.append(clean_op_key)
+            next_ops = next_ops[-MAX_THERMAL_PULSE_KEYS:]
+
+        next_state = _validate_state(dict(current))
+        next_state["thermal_pulse"] = {
+            "warmth_effect": norm_effect,
+            "quality": quality,
+            "item_title": clean_title or None,
+            "warmth_level": round(after_warmth, 4),
+            "warmth_delta": warmth_delta,
+            "temperature_tendency": tendency,
+            "applied_at": eff_now,
+            "cooling_seconds": COOLING_SECONDS,
+            "operation_keys": next_ops,
+        }
+        bumped = _bump(next_state, eff_now)
+        written = write_state(resolved_day_root, bumped)
+
+        out: dict[str, Any] = {
+            "ok": True,
+            "applied": True,
+            "changed": True,
+            "replayed": False,
+            "warmth_effect": norm_effect,
+            "quality": quality,
+            "item_title": clean_title,
+            "freshness": norm_freshness,
+            "temperature_tendency": tendency,
+            "before_warmth": round(before_warmth, 4),
+            "after_warmth": round(after_warmth, 4),
+            "warmth_level": round(after_warmth, 4),
+            "warmth_delta": warmth_delta,
+            "comfort_delta": comfort_delta,
+            "authority": "body_runtime" if used_body_runtime else SIMULATION_SOURCE,
+            "revision": written.get("revision"),
+            "occurred_at": eff_now,
+            "llm_calls": 0,
+        }
+        if transition_id is not None:
+            out["transition_id"] = transition_id
+            out["body_version"] = body_version
+        return out
+
+
+def _load_rlf_module() -> Optional[Any]:
+    try:
+        from components.life.scripts import v02_representation_lease_forget as _rlf
+        return _rlf
+    except Exception:
+        try:
+            import v02_representation_lease_forget as _rlf  # type: ignore[no-redef]
+            return _rlf
+        except Exception:
+            return None
+
+
+def _is_regular_non_symlink(rpath: Path, target: Path) -> bool:
+    """Zero-write symlink check for target and intermediate dirs up to rpath."""
+    try:
+        cur = target
+        while True:
+            if cur.is_symlink():
+                return False
+            if cur == rpath or cur.parent == cur:
+                break
+            cur = cur.parent
+        return target.is_file()
+    except OSError:
+        return False
+
+
+def is_cup_occupied_by_stationery(
+    root: Path | str,
+    container_id: str = "ceramic_mug",
+    *,
+    include_matter_space: bool = True,
+) -> bool:
+    """Zero-write cross-store check: True if ``container_id`` holds stationery/non-drink items.
+
+    Checks three sources with 0 disk writes and Unified Forget Barrier enforcement:
+    1. ``life/attention_stance_containment.json`` & ``phone/stance_containment.json``
+    2. ``personal_objects_taxonomy.check_vessel_ready_for_drink_zero_write``
+    3. ``world/v08_matter_space.json`` active non-drink child objects of the same vessel ID
+    """
+    cid = str(container_id or "").strip()
+    if not cid:
+        return False
     rpath = Path(root)
+    _rlf = _load_rlf_module()
+    barrier: Optional[Mapping[str, Any]] = None
+    if _rlf is not None:
+        try:
+            barrier = _rlf.load_unified_forget_barrier_readonly(rpath)
+        except Exception:
+            barrier = {"fail_closed": True}
+    if isinstance(barrier, Mapping):
+        if bool(barrier.get("fail_closed")):
+            return False
+        if _rlf is not None and _rlf.is_entity_forget_blocked(cid, barrier):
+            return False
+
+    def _blocked(entity: Any, extra_id: str = "") -> bool:
+        if _rlf is None or not isinstance(barrier, Mapping):
+            return False
+        if _rlf.is_entity_forget_blocked(entity, barrier):
+            return True
+        if extra_id and _rlf.is_entity_forget_blocked(extra_id, barrier):
+            return True
+        return False
+
     stationery_classes = {"writing_tool", "stationery", "pen", "clip"}
+    # Source 1: stance containment JSON files (zero-write)
     for candidate in (
         rpath / "life" / "attention_stance_containment.json",
         rpath / "phone" / "stance_containment.json",
     ):
-        if not candidate.exists() or candidate.is_symlink():
+        if not _is_regular_non_symlink(rpath, candidate):
             continue
         try:
             doc = json.loads(candidate.read_text(encoding="utf-8"))
@@ -1986,11 +2672,16 @@ def is_cup_occupied_by_stationery(root: Path | str, container_id: str = "ceramic
             if not isinstance(it, Mapping):
                 continue
             parent_cid = str(it.get("parent_container_id") or it.get("container_id") or "")
-            if it.get("placement_kind") == "container" and parent_cid == container_id:
+            if it.get("placement_kind") == "container" and parent_cid == cid:
+                iid_raw = str(it.get("item_id") or "").strip()
+                if _blocked(it, iid_raw):
+                    continue
                 iclass = str(it.get("item_class") or "").lower()
-                iid = str(it.get("item_id") or "").lower()
-                if iclass in stationery_classes or "pen" in iid or "pencil" in iid:
+                iid = iid_raw.lower()
+                if iclass in stationery_classes or "pen" in iid or "pencil" in iid or "brush" in iid:
                     return True
+
+    # Source 2: personal_objects_taxonomy (already zero-write + Forget Barrier)
     try:
         from components.world.scripts import personal_objects_taxonomy as _pot
     except ImportError:
@@ -1999,9 +2690,32 @@ def is_cup_occupied_by_stationery(root: Path | str, container_id: str = "ceramic
         except ImportError:
             _pot = None  # type: ignore[assignment]
     if _pot is not None:
-        ready, reason, _ = _pot.check_vessel_ready_for_drink_zero_write(rpath, container_id)
+        ready, reason, _ = _pot.check_vessel_ready_for_drink_zero_write(rpath, cid)
         if not ready and reason == "VESSEL_OCCUPIED_BY_STORED_ITEMS":
             return True
+
+    # Source 3: world/v08_matter_space.json non-drink active child objects (zero-write)
+    if include_matter_space:
+        matter_path = rpath / "world" / "v08_matter_space.json"
+        if _is_regular_non_symlink(rpath, matter_path):
+            try:
+                mstate = json.loads(matter_path.read_text(encoding="utf-8"))
+            except Exception:
+                mstate = None
+            mobjs = mstate.get("matter_objects") if isinstance(mstate, Mapping) else None
+            if isinstance(mobjs, Mapping):
+                for moid, mobj in mobjs.items():
+                    if not isinstance(mobj, Mapping):
+                        continue
+                    if bool(mobj.get("discarded")) or bool(mobj.get("consumed")):
+                        continue
+                    if str(mobj.get("parent_id") or "").strip() != cid:
+                        continue
+                    if _blocked(mobj, str(moid)):
+                        continue
+                    mk = str(mobj.get("item_kind") or "").strip().lower()
+                    if mk not in ("drink", "beverage", "liquid"):
+                        return True
     return False
 
 
@@ -2059,6 +2773,8 @@ def _drink_care_locked(
             "ok": False,
             "reason_code": "CUP_OCCUPIED_BY_STATIONERY",
             "container_id": target_cup,
+            "remedy_hint_cn": "粗陶马克杯里还插着笔，先把笔拿出来，或者换备用空杯倒水吧",
+            "changes_relationship": False,
             "consumed": False,
         }
 
@@ -2077,6 +2793,8 @@ def _drink_care_locked(
                 "ok": False,
                 "reason_code": "CUP_OCCUPIED_BY_STATIONERY",
                 "container_id": "ceramic_mug",
+                "remedy_hint_cn": "粗陶马克杯里还插着笔，先把笔拿出来，或者换备用空杯倒水吧",
+                "changes_relationship": False,
                 "consumed": False,
             }
 
@@ -2221,12 +2939,16 @@ def _mutate_somatic_comfort_view_locked(
         "set_local_position": frozenset({"action", "zone"}),
         "wear_outerwear": frozenset({"action", "garment_id", "label", "dryness"}),
         "hang_outerwear": frozenset({"action", "garment_id", "hang_position", "dryness"}),
-        "offer": frozenset({"action", "slot", "kind", "actor_side", "position", "bound_item"}),
+        "offer": frozenset({
+            "action", "slot", "kind", "actor_side", "position",
+            "bound_item", "container_id", "use_spare_cup", "spare_cup_id",
+        }),
         "take": frozenset({"action", "slot"}),
         "drink": frozenset({"action", "slot", "container_id", "operation_key"}),
         "use": frozenset({"action", "slot"}),
         "stow": frozenset({"action", "slot"}),
         "withdraw": frozenset({"action", "slot"}),
+        "declare_sanctioned_messy_day": frozenset({"action", "local_date", "note_cn", "operation_key"}),
     }
     extra = sorted(set(payload.keys()) - allowed_by_action[action])
     if extra:
@@ -2257,6 +2979,7 @@ def _mutate_somatic_comfort_view_locked(
         if actor_side not in ("her", "subject"):
             return 403, {"ok": False, "reason_code": "CAPABILITY_REQUIRED"}
 
+    offer_extra_meta: dict[str, Any] = {}
     if action == "set_window":
         new_state, changed, error = set_window(current, payload.get("state"), eff_now)
         offer = None
@@ -2289,10 +3012,59 @@ def _mutate_somatic_comfort_view_locked(
             offer_actor = "her"
         if offer_actor == "her" and actor_side not in ("her", "subject"):
             return 403, {"ok": False, "reason_code": "CAPABILITY_REQUIRED"}
-        if payload.get("slot") == "drink" and is_cup_occupied_by_stationery(rpath, "ceramic_mug"):
-            bound_map = payload.get("bound_item") if isinstance(payload.get("bound_item"), Mapping) else {}
-            if str(bound_map.get("item_instance_id") or "") == "ceramic_mug":
-                return 409, {"ok": False, "reason_code": "CUP_OCCUPIED_BY_STATIONERY"}
+        effective_bound_item: Optional[Mapping[str, Any]] = (
+            payload.get("bound_item") if isinstance(payload.get("bound_item"), Mapping) else None
+        )
+        offer_extra_meta["changes_relationship"] = False
+        if payload.get("slot") == "drink":
+            bound_map = effective_bound_item if isinstance(effective_bound_item, Mapping) else {}
+            explicit_cup_id = str(
+                bound_map.get("item_instance_id") or payload.get("container_id") or ""
+            ).strip()
+            raw_use_spare = payload.get("use_spare_cup", False)
+            if not isinstance(raw_use_spare, bool):
+                return 400, {"ok": False, "reason_code": "USE_SPARE_CUP_INVALID"}
+            use_spare = raw_use_spare
+            spare_cup_id = str(payload.get("spare_cup_id") or "").strip()
+            if explicit_cup_id:
+                if not use_spare and is_cup_occupied_by_stationery(rpath, explicit_cup_id):
+                    return 409, {
+                        "ok": False,
+                        "reason_code": "CUP_OCCUPIED_BY_STATIONERY",
+                        "container_id": explicit_cup_id,
+                        "remedy_hint_cn": "粗陶马克杯里还插着笔，先把笔拿出来，或者换备用空杯倒水吧",
+                        "changes_relationship": False,
+                    }
+                if use_spare:
+                    if spare_cup_id and is_cup_occupied_by_stationery(rpath, spare_cup_id):
+                        return 409, {
+                            "ok": False,
+                            "reason_code": "CUP_OCCUPIED_BY_STATIONERY",
+                            "container_id": spare_cup_id,
+                            "remedy_hint_cn": "备用杯里也插着笔或小物，先把笔拿出来，或者换一只空杯倒水吧",
+                            "changes_relationship": False,
+                        }
+                    effective_bound_item = (
+                        {"item_instance_id": spare_cup_id, "label": "备用空杯"}
+                        if spare_cup_id
+                        else None
+                    )
+                elif effective_bound_item is None:
+                    effective_bound_item = {"item_instance_id": explicit_cup_id, "label": None}
+            else:
+                if use_spare and spare_cup_id and is_cup_occupied_by_stationery(rpath, spare_cup_id):
+                    return 409, {
+                        "ok": False,
+                        "reason_code": "CUP_OCCUPIED_BY_STATIONERY",
+                        "container_id": spare_cup_id,
+                        "remedy_hint_cn": "备用杯里也插着笔或小物，先把笔拿出来，或者换一只空杯倒水吧",
+                        "changes_relationship": False,
+                    }
+                if use_spare and spare_cup_id:
+                    effective_bound_item = {"item_instance_id": spare_cup_id, "label": "备用空杯"}
+                elif is_cup_occupied_by_stationery(rpath, "ceramic_mug"):
+                    offer_extra_meta["desk_cup_occupied"] = True
+                    offer_extra_meta["remedy_hint_cn"] = "桌边粗陶马克杯里正插着笔，已改用备用空杯递上温水"
         new_state, changed, error, offer = offer_care(
             current,
             slot=payload.get("slot"),
@@ -2302,7 +3074,7 @@ def _mutate_somatic_comfort_view_locked(
             place_id=place_id,
             area_id=area_id,
             now_iso=eff_now,
-            bound_item=payload.get("bound_item") if isinstance(payload.get("bound_item"), Mapping) else None,
+            bound_item=effective_bound_item,
         )
     elif action == "take":
         if payload.get("slot") != "drink":
@@ -2318,6 +3090,60 @@ def _mutate_somatic_comfort_view_locked(
         new_state, changed, error, offer = stow_care(current, slot=payload.get("slot"), now_iso=eff_now)
     elif action == "withdraw":
         new_state, changed, error, offer = withdraw_care(current, slot=payload.get("slot"), now_iso=eff_now)
+    elif action == "declare_sanctioned_messy_day":
+        from datetime import timedelta as _td
+        _LOCAL_TZ = timezone(_td(hours=8))
+        raw_date = payload.get("local_date")
+        if raw_date is not None:
+            if not isinstance(raw_date, str) or len(raw_date.strip()) != 10:
+                return 400, {"ok": False, "reason_code": "LOCAL_DATE_INVALID"}
+            local_date = raw_date.strip()
+            # validate YYYY-MM-DD format
+            try:
+                datetime.strptime(local_date, "%Y-%m-%d")
+            except ValueError:
+                return 400, {"ok": False, "reason_code": "LOCAL_DATE_INVALID"}
+        else:
+            local_date = datetime.now(tz=_LOCAL_TZ).strftime("%Y-%m-%d")
+        raw_note = payload.get("note_cn")
+        if raw_note is not None:
+            if not isinstance(raw_note, str):
+                return 400, {"ok": False, "reason_code": "NOTE_CN_INVALID"}
+            note_cn = " ".join(raw_note.split()).strip()
+            if len(note_cn) > 80 or not note_cn:
+                return 400, {"ok": False, "reason_code": "NOTE_CN_INVALID"}
+        else:
+            note_cn = None
+        raw_opk = payload.get("operation_key")
+        if raw_opk is not None:
+            if not isinstance(raw_opk, str) or not raw_opk.strip():
+                return 400, {"ok": False, "reason_code": "OPERATION_KEY_INVALID"}
+        if (
+            current.get("sanctioned_messy_date") == local_date
+            and current.get("bedside_low_table_ready") is True
+        ):
+            return 200, {
+                "ok": True,
+                "status": "already_applied",
+                "action": action,
+                "changed": False,
+                "revision": current.get("revision"),
+                "sanctioned_messy_date": local_date,
+            }
+        current["sanctioned_messy_date"] = local_date
+        current["sanctioned_messy_note_cn"] = note_cn
+        current["bedside_low_table_ready"] = True
+        new_state = _bump(current, eff_now)
+        written = write_state(rpath, new_state)
+        return 200, {
+            "ok": True,
+            "status": "applied",
+            "action": action,
+            "changed": True,
+            "revision": written.get("revision"),
+            "sanctioned_messy_date": local_date,
+            "bedside_low_table_ready": True,
+        }
     else:
         return 400, {"ok": False, "reason_code": "CARE_ACTION_UNSUPPORTED"}
 
@@ -2326,7 +3152,7 @@ def _mutate_somatic_comfort_view_locked(
         return http_code, {"ok": False, "reason_code": error}
 
     if not changed:
-        return 200, {
+        out_unchanged: dict[str, Any] = {
             "ok": True,
             "status": "already_applied",
             "action": action,
@@ -2334,9 +3160,11 @@ def _mutate_somatic_comfort_view_locked(
             "revision": current.get("revision"),
             "offer": offer,
         }
+        out_unchanged.update(offer_extra_meta)
+        return 200, out_unchanged
 
     written = write_state(rpath, new_state)
-    return 200, {
+    out_written: dict[str, Any] = {
         "ok": True,
         "status": "applied",
         "action": action,
@@ -2344,6 +3172,8 @@ def _mutate_somatic_comfort_view_locked(
         "revision": written.get("revision"),
         "offer": offer,
     }
+    out_written.update(offer_extra_meta)
+    return 200, out_written
 
 
 __all__ = [
@@ -2378,10 +3208,12 @@ __all__ = [
     "STATE_FILENAME",
     "STATE_SCHEMA_VERSION",
     "TEMPERATURE_BANDS",
+    "THERMAL_PULSE_EFFECTS",
     "VERIFIED_OUTDOOR_EXPOSURE_SOURCE",
     "WINDOW_STATES",
     "WORLD_READ_SOURCE",
     "apply_lived_needs_relief",
+    "apply_thermal_drink_or_food_pulse",
     "body_context",
     "care_offering_block",
     "derive_care",
@@ -2395,6 +3227,7 @@ __all__ = [
     "mutate_somatic_comfort_view",
     "offer_care",
     "parse_instant",
+    "project_composable_somatic_hints_zero_write",
     "read_lived_needs_snapshot",
     "read_state",
     "record_outdoor_weather_exposure",
@@ -2410,4 +3243,5 @@ __all__ = [
     "withdraw_care",
     "world_context",
     "write_state",
+    "declare_sanctioned_messy_day",
 ]

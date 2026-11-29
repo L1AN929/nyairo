@@ -177,18 +177,19 @@ class TestV09InstallManualZipAndBootstrapParity(unittest.TestCase):
         self.assertEqual(boot, web, "scripts/bootstrap.sh must remain byte-identical to website/install.sh")
 
     def test_install_md_way3_and_user_guide_record_source_sha256_before_bootstrap(self) -> None:
+        rel_ver = json.loads((ROOT / "scripts" / "release.json").read_text(encoding="utf-8"))["version"]
         install_md = (ROOT / "INSTALL.md").read_text(encoding="utf-8")
         block = _extract_way3_bash_block(install_md)
 
         expected_sha_cmd = (
-            'awk \'NR==1 {print tolower($1)}\' nyairo-v0.8.0.zip.sha256 '
-            '> "$HOME/.local/share/nyairo/v0.8.0.source-sha256"'
+            f'awk \'NR==1 {{print tolower($1)}}\' nyairo-{rel_ver}.zip.sha256 '
+            f'> "$HOME/.local/share/nyairo/{rel_ver}.source-sha256"'
         )
-        expected_boot_cmd = 'cd "$HOME/.local/share/nyairo/releases/v0.8.0" && bash scripts/bootstrap.sh'
+        expected_boot_cmd = f'cd "$HOME/.local/share/nyairo/releases/{rel_ver}" && bash scripts/bootstrap.sh'
 
-        self.assertIn("sha256sum -c nyairo-v0.8.0.zip.sha256", block)
-        self.assertIn('python3 -m zipfile -e nyairo-v0.8.0.zip "$HOME/.local/share/nyairo/releases/v0.8.0"', block)
-        self.assertIn('python3 "$HOME/.local/share/nyairo/releases/v0.8.0/scripts/verify_manifest.py"', block)
+        self.assertIn(f"sha256sum -c nyairo-{rel_ver}.zip.sha256", block)
+        self.assertIn(f'python3 -m zipfile -e nyairo-{rel_ver}.zip "$HOME/.local/share/nyairo/releases/{rel_ver}"', block)
+        self.assertIn(f'python3 "$HOME/.local/share/nyairo/releases/{rel_ver}/scripts/verify_manifest.py"', block)
         self.assertIn(expected_sha_cmd, block)
         self.assertIn(expected_boot_cmd, block)
         self.assertLess(
@@ -226,11 +227,12 @@ class TestV09InstallManualZipAndBootstrapParity(unittest.TestCase):
             workdir = base / "downloads"
             workdir.mkdir()
 
-            # Build a realistic local nyairo-v0.8.0.zip with real verify_manifest.py & valid MANIFEST.json
+            # Build a realistic local nyairo-<rel_ver>.zip with real verify_manifest.py & valid MANIFEST.json
+            rel_ver = json.loads((ROOT / "scripts" / "release.json").read_text(encoding="utf-8"))["version"]
             staging = base / "pkg"
             (staging / "scripts").mkdir(parents=True)
             rel_json = staging / "scripts" / "release.json"
-            rel_json.write_text('{"version": "v0.8.0"}\n', encoding="utf-8")
+            rel_json.write_text(json.dumps({"version": rel_ver}) + "\n", encoding="utf-8")
             verify_src = ROOT / "scripts" / "verify_manifest.py"
             verify_dst = staging / "scripts" / "verify_manifest.py"
             verify_dst.write_bytes(verify_src.read_bytes())
@@ -241,7 +243,7 @@ class TestV09InstallManualZipAndBootstrapParity(unittest.TestCase):
             }
             tree_lines = "".join(f"{digest}  {name}\n" for name, digest in sorted(files_map.items()))
             manifest = {
-                "version": "0.8.0",
+                "version": rel_ver.removeprefix("v"),
                 "status": "SOURCE_REVIEWED_TARGETED_TESTS_PASSED",
                 "files": files_map,
                 "file_count": len(files_map),
@@ -249,7 +251,7 @@ class TestV09InstallManualZipAndBootstrapParity(unittest.TestCase):
             }
             (staging / "MANIFEST.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
-            zip_path = workdir / "nyairo-v0.8.0.zip"
+            zip_path = workdir / f"nyairo-{rel_ver}.zip"
             with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 for file_path in sorted(staging.rglob("*")):
                     if file_path.is_file():
@@ -257,8 +259,8 @@ class TestV09InstallManualZipAndBootstrapParity(unittest.TestCase):
 
             archive_sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
             # Use UPPERCASE hex in .sha256 to prove awk tolower($1) normalizes cleanly.
-            (workdir / "nyairo-v0.8.0.zip.sha256").write_text(
-                f"{archive_sha.upper()}  nyairo-v0.8.0.zip\n", encoding="utf-8"
+            (workdir / f"nyairo-{rel_ver}.zip.sha256").write_text(
+                f"{archive_sha.upper()}  nyairo-{rel_ver}.zip\n", encoding="utf-8"
             )
 
             # Execute INSTALL.md `## 方式三` steps 2 & 3 verbatim.
@@ -274,8 +276,8 @@ class TestV09InstallManualZipAndBootstrapParity(unittest.TestCase):
             self.assertEqual(step_res.returncode, 0, step_res.stdout + step_res.stderr)
             self.assertIn('"valid": true', step_res.stdout)
 
-            release_dir = home / ".local" / "share" / "nyairo" / "releases" / "v0.8.0"
-            state_file = home / ".local" / "share" / "nyairo" / "v0.8.0.source-sha256"
+            release_dir = home / ".local" / "share" / "nyairo" / "releases" / rel_ver
+            state_file = home / ".local" / "share" / "nyairo" / f"{rel_ver}.source-sha256"
             self.assertTrue(release_dir.is_dir())
             self.assertTrue(state_file.is_file())
             self.assertEqual(state_file.read_text(encoding="utf-8").strip(), archive_sha)
@@ -302,7 +304,7 @@ class TestV09InstallManualZipAndBootstrapParity(unittest.TestCase):
                 'done\n'
                 f'printf "%s\\n" "$url" >> "{curl_log}"\n'
                 'if [[ "$url" == *.zip.sha256 ]]; then\n'
-                f'  printf "{archive_sha}  nyairo-v0.8.0.zip\\n" > "$out"\n'
+                f'  printf "{archive_sha}  nyairo-{rel_ver}.zip\\n" > "$out"\n'
                 '  exit 0\n'
                 'fi\n'
                 'printf "UNEXPECTED_ZIP_REDOWNLOAD: %s\\n" "$url" >&2\n'
@@ -348,7 +350,7 @@ class TestV09InstallManualZipAndBootstrapParity(unittest.TestCase):
 
             urls = [u for u in curl_log.read_text(encoding="utf-8").splitlines() if u.strip()]
             self.assertEqual(len(urls), 1, f"expected only .sha256 check, got {urls}")
-            self.assertTrue(urls[0].endswith("/nyairo-v0.8.0.zip.sha256"), urls)
+            self.assertTrue(urls[0].endswith(f"/nyairo-{rel_ver}.zip.sha256"), urls)
             self.assertFalse((home / ".local" / "share" / "nyairo" / ".install-lock").exists())
 
             # Negative control: removing .source-sha256 MUST trigger the bootstrap.sh:118-122 refusal.

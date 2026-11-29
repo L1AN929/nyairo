@@ -162,6 +162,8 @@ def upsert_shared_phrase(
     meaning: str,
     origin: str = "",
     phrase_id: str = "",
+    compact_cue: str = "",
+    neighborhood_isolated: bool = True,
 ) -> dict[str, Any]:
     clean_phrase = _clean_text(phrase, 48)
     clean_meaning = _clean_text(meaning, 280)
@@ -170,6 +172,15 @@ def upsert_shared_phrase(
         raise ValueError("共同说法词条不能为空（最多 48 字）。")
     if not clean_meaning:
         raise ValueError("请写明这个说法在你们之间的具体含义（最多 280 字）。")
+
+    # Build compact_cue < 100 UTF-8 bytes if not provided.
+    if not compact_cue:
+        raw_cue = f"{clean_phrase}: {clean_meaning}"
+        cue_bytes = raw_cue.encode("utf-8")
+        if len(cue_bytes) < 100:
+            compact_cue = raw_cue
+        else:
+            compact_cue = cue_bytes[:99].decode("utf-8", errors="ignore").rstrip()
 
     path = shared_phrases_path(profile_home)
     items = list_shared_phrases(profile_home)
@@ -190,6 +201,8 @@ def upsert_shared_phrase(
                 "origin": clean_origin if origin is not None else row.get("origin", ""),
                 "created_at": row.get("created_at") or now,
                 "updated_at": now,
+                "compact_cue": compact_cue,
+                "neighborhood_isolated": bool(neighborhood_isolated),
             }
             new_items.append(updated_entry)
         elif same_id or same_phrase:
@@ -205,6 +218,8 @@ def upsert_shared_phrase(
             "origin": clean_origin,
             "created_at": now,
             "updated_at": now,
+            "compact_cue": compact_cue,
+            "neighborhood_isolated": bool(neighborhood_isolated),
         }
         new_items.insert(0, updated_entry)
 
@@ -266,9 +281,17 @@ def render_matched_phrases_block(matches: list[dict[str, Any]]) -> str:
         return ""
     lines = ["【双方约定的共同说法（仅用于理解当前话语的私人默契含义，不代表自动执行固定指令或义务）】"]
     for m in matches:
+        compact_cue = str(m.get("compact_cue") or "")
+        # Ensure compact_cue < 100 UTF-8 bytes.
+        if compact_cue and len(compact_cue.encode("utf-8")) >= 100:
+            compact_cue = compact_cue.encode("utf-8")[:99].decode("utf-8", errors="ignore").rstrip()
         line = f"- 「{m['phrase']}」：{m['meaning']}"
         if m.get("origin"):
             line += f"（来历备注：{m['origin']}）"
+        if compact_cue:
+            line += f"  [compact: {compact_cue}]"
+        if m.get("neighborhood_isolated"):
+            line += "  [neighborhood_isolated]"
         lines.append(line)
     return "\n".join(lines)
 

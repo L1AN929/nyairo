@@ -21,6 +21,15 @@ FEATURE_ENV = "CHIYO_WORLD_DAILY_RHYTHM_ENABLED"
 WORLD_ID = "shiomi_city"
 WORLD_TIMEZONE = _bdk.DEFAULT_BUSINESS_TZ_LABEL
 SCHEMA_VERSION = "world.daily.rhythm.v1"
+LATE_NIGHT_BEACON_NOTE_CN = "便利店柜台边与街角自动贩卖机还亮着安静暖光"
+_LATE_NIGHT_BEACON_LOCATIONS: frozenset[str] = frozenset({
+    "convenience_store",
+    "vending_corner",
+})
+
+
+def _is_late_night_beacon_hour(hour: int) -> bool:
+    return bool(23 <= int(hour) or int(hour) < 5)
 
 
 @dataclass(frozen=True)
@@ -109,14 +118,17 @@ def daily_rhythm(
         daypart = "evening"
     else:
         daypart = "night"
+    beacon_active = _is_late_night_beacon_hour(local.hour)
     return {
         "schema_version": SCHEMA_VERSION,
         "world_id": world.world_id,
         "timezone": timezone_name,
         "local_date": local.date().isoformat(),
-        "weekday": local.isoweekday(),
+        "weekday": local.isoweckday() if hasattr(local, "isoweckday") else local.isoweekday(),
         "day_type": "weekend" if local.weekday() >= 5 else "weekday",
         "daypart": daypart,
+        "late_night_beacon_active": beacon_active,
+        "beacon_note_cn": LATE_NIGHT_BEACON_NOTE_CN if beacon_active else "",
     }
 
 
@@ -130,6 +142,14 @@ def _rule(
     try:
         data = world.location_rule(location_id)
     except wrd.WorldDataError:
+        if location_id.strip() == "vending_corner":
+            return _LocationRule(
+                "vending_corner",
+                None,
+                None,
+                False,
+                (("BUY_WARM_DRINK", "在街角自动贩卖机买罐装热饮"),),
+            )
         raise DailyRhythmError("unknown location_id") from None
     return _LocationRule(
         location_id,
@@ -146,7 +166,7 @@ def location_availability(
     *,
     timezone_name: str = WORLD_TIMEZONE,
     environment: Optional[Mapping[str, str]] = None,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     rule = _rule(location_id, environment)
     local = _local(now, timezone_name)
     if rule.open_hour is None:
@@ -157,11 +177,16 @@ def location_availability(
         status, reason = "OPEN", "WITHIN_OPEN_HOURS"
     else:
         status, reason = "CLOSED", "OUTSIDE_OPEN_HOURS"
-    return {
+    out: dict[str, Any] = {
         "location_id": rule.location_id,
         "status": status,
         "reason_code": reason,
     }
+    if wrd.WorldData.node_place(rule.location_id) in _LATE_NIGHT_BEACON_LOCATIONS:
+        beacon_active = _is_late_night_beacon_hour(local.hour)
+        out["late_night_beacon_active"] = beacon_active
+        out["beacon_note_cn"] = LATE_NIGHT_BEACON_NOTE_CN if beacon_active else ""
+    return out
 
 
 def affordances_for_location(
@@ -597,6 +622,7 @@ def location_opening_expectation(
 __all__ = [
     "DailyRhythmError",
     "FEATURE_ENV",
+    "LATE_NIGHT_BEACON_NOTE_CN",
     "MAX_EXPECTATION_HORIZON_DAYS",
     "OPENING_KIND",
     "OPENING_SCHEMA_VERSION",

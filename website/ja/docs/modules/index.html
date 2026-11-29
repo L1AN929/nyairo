@@ -34,7 +34,7 @@
       "description": "CLI のみの環境やサーバー環境で、独立推論アドバイス（/chiyo_consider）、読み取り専用ワールド位置サービス、および独立した原稿ワークスペースを手動で有効化する方法を解説します。",
       "url": "https://nyairo.com/ja/docs/modules/",
       "inLanguage": "ja",
-      "dateModified": "2026-11-22",
+      "dateModified": "2026-11-29",
       "isPartOf": {
         "@type": "WebSite",
         "name": "nyairo",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../../style.css?v=20261122-v080-59">
+  <link rel="stylesheet" href="../../../style.css?v=20261129-v090-71">
   <link rel="icon" href="../../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../../assets/favicon-16.png">
@@ -120,7 +120,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v0.8.0</span>
+            <span class="brand-tag font-mono">v0.9.0</span>
           </span>
         </a>
 
@@ -134,6 +134,15 @@
       </div>
 
       <div class="header-right">
+        <a href="../#search" id="search-trigger" class="search-trigger" title="全25章のドキュメントを検索 (Ctrl+K または /)" aria-label="ドキュメントを検索">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <span>検索</span>
+          <kbd class="search-kbd">Ctrl K</kbd>
+        </a>
+
         <div class="lang-dropdown" id="lang-dropdown">
           <button type="button" class="icon-btn lang-btn" id="lang-btn" aria-expanded="false" aria-haspopup="true" title="言語を選択 · 中文 / English / 日本語" aria-label="言語を選択">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -475,7 +484,7 @@
         <article class="markdown-body">
           <h2 id="modules-section-1">軽量ワールド位置サービスの手動マウント</h2>
 <p><strong>Windows デスクトップ版</strong>では、街区での経路移動、室内の部屋移動、照明操作が最初から自動設定されています（マップのビジュアル編集方法は「<a href="../world-editor/">マップエディタとワールドパック</a>」をご覧ください）。<strong>純粋な手動 CLI インストール</strong>をお使いで、軽量かつ読み取り専用の位置・姿勢サービスだけを単独で動かしたい場合は、手動で初期化して起動できます。</p>
-<div class="code-block"><div class="code-header"><span>bash</span><button class="copy-btn" type="button">コピー</button></div><pre><code>REL="$HOME/.local/share/nyairo/releases/v0.8.0"
+<div class="code-block"><div class="code-header"><span>bash</span><button class="copy-btn" type="button">コピー</button></div><pre><code>REL="$HOME/.local/share/nyairo/releases/v0.9.0"
 PYTHONPATH="$REL:$REL/vendor/hermes" "$REL/vendor/hermes/.venv/bin/python" \
   -m chiyo_bundle.world_read_service init --home "$HOME/.nyairo-world"
 PYTHONPATH="$REL:$REL/vendor/hermes" "$REL/vendor/hermes/.venv/bin/python" \
@@ -525,7 +534,7 @@ PYTHONPATH="$REL:$REL/vendor/hermes" "$REL/vendor/hermes/.venv/bin/python" \
     <aside class="docs-aside" aria-label="このページの内容">
       <div class="aside-title">このページの内容</div>
       <ul id="toc-list" class="toc-list"><li class="toc-active-rail" id="toc-active-rail" aria-hidden="true"></li>
-    <li class="toc-item">
+        <li class="toc-item">
       <a href="#modules-section-1" class="toc-link active" data-anchor="modules-section-1">軽量ワールド位置サービスの手動マウント</a>
     </li>
     <li class="toc-item">
@@ -780,6 +789,14 @@ PYTHONPATH="$REL:$REL/vendor/hermes" "$REL/vendor/hermes/.venv/bin/python" \
       }
     }, { passive: true });
     if (topBtn) topBtn.addEventListener('click', function () { window.scrollTo({ top: 0, behavior: rm() ? 'auto' : 'smooth' }); });
+    window.addEventListener('keydown', function (e) {
+      var ae = document.activeElement;
+      var inEd = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable);
+      if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') || (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !inEd)) {
+        e.preventDefault();
+        window.location.href = '../#search';
+      }
+    });
   })();
   </script>
 </body>

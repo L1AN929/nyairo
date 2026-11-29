@@ -1037,6 +1037,9 @@ __all__ = [
     "pause_wait_two_minutes",
     "plan_travel",
     "read_companionship_stroll_zero_write",
+    "companionship_stroll_path",
+    "pause_wait_two_minutes",
+    "read_companionship_stroll_zero_write",
     "realize_due_travel",
     "route_duration_seconds",
     "route_id_for",
@@ -1044,6 +1047,7 @@ __all__ = [
     "start_travel",
     "start_walking_together",
     "state_path",
+    "tick_companionship_stroll",
     "timeline_path",
     "travel_enabled",
     "validate_state",
@@ -1214,3 +1218,328 @@ def start_loop_stroll(
         doc["ops"][op_k] = out
     _save_stroll_atomic(path, doc)
     return out
+
+
+def _resolve_existing_stroll_file(root_path: Optional[Path | str]) -> tuple[Optional[Path], Path]:
+    """Locate an existing world_companionship_stroll.json across direct and managed layouts (zero-write)."""
+    base = _home(root_path)
+    if base.is_symlink():
+        raise TravelDeliveryError("companionship stroll root symlink refused")
+    candidates = (
+        base / "data" / "world" / "world_companionship_stroll.json",
+        base / "one-day" / "world-home" / "data" / "world" / "world_companionship_stroll.json",
+        base / "world" / "world_companionship_stroll.json",
+    )
+    for cand in candidates:
+        if cand.is_symlink() or (cand.parent.exists() and cand.parent.is_symlink()):
+            raise TravelDeliveryError("companionship stroll symlink refused")
+        if cand.is_file():
+            return cand, base
+    return None, base
+
+
+def _settle_carried_warm_drink_to_desk(base: Path, now_iso: Optional[str]) -> tuple[list[str], str]:
+    """Place any carried warm/hot drink safely onto home_desk when v08_matter_space.json exists.
+
+    Strictly zero-write on matter when v08_matter_space.json is absent.
+    """
+    default_cue = "自己顺着街边慢慢走回家，顺手带的温热饮品已稳稳搁在书桌上"
+    matter_roots: list[Path] = [base]
+    try:
+        import instance_paths as _ip
+        resolved = _ip.resolve_instance_paths(base).day_root
+        if resolved not in matter_roots:
+            matter_roots.insert(0, resolved)
+    except Exception:
+        pass
+    if base.name == "world-home" and len(base.parents) >= 2:
+        cand_parent = base.parents[1]
+        if cand_parent not in matter_roots:
+            matter_roots.append(cand_parent)
+
+    target_root: Optional[Path] = None
+    for cand_root in matter_roots:
+        mfile = cand_root / "world" / "v08_matter_space.json"
+        try:
+            if not cand_root.is_symlink() and not mfile.parent.is_symlink() and not mfile.is_symlink() and mfile.is_file():
+                target_root = cand_root
+                break
+        except OSError:
+            continue
+
+    if target_root is None:
+        return [], default_cue
+
+    try:
+        import v08_universal_matter as _matter
+    except ImportError:
+        try:
+            from components.world.scripts import v08_universal_matter as _matter  # type: ignore[no-redef]
+        except ImportError:
+            return [], default_cue
+
+    placed_ids: list[str] = []
+    labels: list[str] = []
+    with _matter.state_file_lock(_matter.state_path(target_root)):
+        if not _matter._state_file_exists(target_root):
+            return [], default_cue
+        _, now_text = _matter._resolve_now(now_iso)
+        m_state = _matter._read_state_zero_write(target_root)
+        objects = m_state.get("matter_objects")
+        zones = m_state.get("zones") if isinstance(m_state.get("zones"), Mapping) else {}
+        if not isinstance(objects, dict):
+            return [], default_cue
+        journey_doc = _matter._read_neighborhood_journey_zero_write(target_root)
+
+        for oid in sorted(objects):
+            obj = objects[oid]
+            if not isinstance(obj, dict) or not _matter._is_active(obj):
+                continue
+            is_warm_drink = (
+                str(obj.get("item_kind") or "") == "drink"
+                and str(obj.get("thermal") or "room") in ("hot", "warm")
+            )
+            is_warm_cup = (
+                str(obj.get("item_kind") or "") == "vessel"
+                and (
+                    str(obj.get("thermal") or "room") in ("hot", "warm")
+                    or any(
+                        str((objects.get(cid) or {}).get("item_kind") or "") == "drink"
+                        and str((objects.get(cid) or {}).get("thermal") or "room") in ("hot", "warm")
+                        for cid in _matter._children_of(m_state, oid)
+                    )
+                )
+            )
+            if not (is_warm_drink or is_warm_cup):
+                continue
+            parent_id = str(obj.get("parent_id") or "")
+            if parent_id in ("home_desk", "home_staging_corner") and not obj.get("held_by") and not obj.get("carried_on_journey"):
+                continue
+            loc = _matter._derive_effective_location_readonly(
+                oid,
+                objects,
+                zones_by_id=zones,
+                perspective="partner",
+                journey_doc=journey_doc,
+            )
+            parent_obj = objects.get(parent_id) if parent_id in objects else None
+            if is_warm_drink and isinstance(parent_obj, Mapping) and str(parent_obj.get("item_kind") or "") == "vessel":
+                # If inside a carried cup/thermos, let the vessel branch move the cup whole.
+                continue
+            in_bag = bool(
+                parent_id in _matter.OUTING_CARRIER_DEFAULTS
+                or (isinstance(parent_obj, Mapping) and str(parent_obj.get("kind") or "") == "bag")
+            )
+            carried = bool(
+                obj.get("held_by")
+                or obj.get("carried_on_journey")
+                or loc["carried_on_journey"]
+                or in_bag
+            )
+            if not carried:
+                continue
+
+            desk_cap = int((_matter._zone(m_state, "home_desk") or {}).get("capacity_slots") or 4)
+            desk_occ = len(_matter._children_of(m_state, "home_desk"))
+            dest_zone = "home_desk" if desk_occ < desk_cap else "home_staging_corner"
+            obj["parent_id"] = dest_zone
+            obj["held_by"] = None
+            obj["carried_on_journey"] = False
+            obj["placement_relation"] = "on"
+            obj["placed_at"] = now_text
+            _matter._refresh_subject_belief(obj)
+            placed_ids.append(oid)
+            labels.append(str(obj.get("label_cn") or oid))
+
+        if placed_ids:
+            _matter._bump(m_state, now_text)
+            _matter._bump_subject_view(m_state)
+            _matter._atomic_write_state(target_root, m_state)
+            return placed_ids, f"自己顺着街边慢慢走回家，把带在手边的「{labels[0]}」稳稳搁在书桌上"
+
+    return [], default_cue
+
+
+def tick_companionship_stroll(
+    root_path: Optional[Path | str],
+    *,
+    now_iso: Optional[str] = None,
+    rain_heavy: bool = False,
+    partner_window_closed: bool = False,
+) -> dict[str, Any]:
+    """Advance companionship stroll lifecycle deterministically (llm_calls == 0).
+
+    - 100% zero-write when ``world_companionship_stroll.json`` is absent.
+    - Enforces Unified Forget Barrier ``fail_closed`` before reading or mutating.
+    - ``partner_window_closed=True`` mid-stroll settles ``completed_solo_return``
+      and places any carried warm drink safely on desk cue.
+    - Outdoors (``WALKING_TOGETHER`` / ``LOOP_STROLL``) + ``rain_heavy=True``
+      switches cleanly to ``WAITING_UNDER_EAVES`` (``impatience_penalty=0``).
+    - ``LOOP_STROLL`` elapsed by ``now_iso`` completes calmly back to ``"home"``.
+    """
+    existing_path, base = _resolve_existing_stroll_file(root_path)
+
+    try:
+        from components.life.scripts import v02_representation_lease_forget as _rlf
+    except Exception:
+        try:
+            import v02_representation_lease_forget as _rlf  # type: ignore[no-redef]
+        except Exception:
+            _rlf = None  # type: ignore[assignment]
+    if _rlf is not None:
+        try:
+            barrier = _rlf.load_unified_forget_barrier_readonly(base)
+        except Exception:
+            barrier = {"fail_closed": True}
+        if not isinstance(barrier, Mapping) or barrier.get("fail_closed"):
+            return {
+                "ok": False,
+                "status": "fail_closed",
+                "reason": "FORGET_BARRIER_CLOSED",
+                "fail_closed": True,
+                "changed": False,
+                "active": None,
+                "impatience_penalty": 0,
+                "llm_calls": 0,
+            }
+
+    if existing_path is None:
+        return {
+            "ok": True,
+            "status": "skipped_absent",
+            "changed": False,
+            "active": None,
+            "impatience_penalty": 0,
+            "llm_calls": 0,
+        }
+
+    doc = _read_stroll_readonly(existing_path)
+    active = doc.get("active")
+    if not isinstance(active, Mapping):
+        return {
+            "ok": True,
+            "status": "idle",
+            "changed": False,
+            "active": None,
+            "impatience_penalty": 0,
+            "llm_calls": 0,
+        }
+
+    now_dt = _instant(now_iso, "now_iso")
+    now_ts = _timestamp(now_dt, "now_iso")
+    mode = str(active.get("mode") or "").strip().upper()
+
+    # 1) Partner closed window mid-stroll -> gentle solo return home + warm drink on desk cue
+    if bool(partner_window_closed) and mode in (
+        "WALKING_TOGETHER",
+        "LOOP_STROLL",
+        "WAITING_OUTSIDE",
+        "WAITING_UNDER_EAVES",
+    ):
+        placed_ids, desk_cue_cn = _settle_carried_warm_drink_to_desk(base, now_iso=now_iso)
+        solo_session = {
+            **dict(active),
+            "previous_mode": mode,
+            "mode": "COMPLETED_SOLO_RETURN",
+            "status": "completed_solo_return",
+            "return_to": "home",
+            "returned_to": "home",
+            "current_location_id": "home",
+            "completed_at": now_ts,
+            "impatience_penalty": 0,
+            "desk_cue_cn": desk_cue_cn,
+            "placed_on_desk_ids": placed_ids,
+            "llm_calls": 0,
+        }
+        doc["active"] = None
+        doc["last_completed"] = solo_session
+        doc["history"] = [*list(doc.get("history") or [])[-31:], dict(solo_session)]
+        doc["revision"] = int(doc.get("revision") or 0) + 1
+        _save_stroll_atomic(existing_path, doc)
+        return {
+            "ok": True,
+            "status": "completed_solo_return",
+            "changed": True,
+            "mode": "COMPLETED_SOLO_RETURN",
+            "location_id": "home",
+            "returned_to": "home",
+            "impatience_penalty": 0,
+            "desk_cue_cn": desk_cue_cn,
+            "placed_on_desk_ids": placed_ids,
+            "stroll": dict(solo_session),
+            "active": None,
+            "llm_calls": 0,
+        }
+
+    # 2) Outdoors + heavy rain -> switch cleanly to WAITING_UNDER_EAVES shelter
+    if bool(rain_heavy) and mode in ("WALKING_TOGETHER", "LOOP_STROLL"):
+        eaves_session = {
+            **dict(active),
+            "previous_mode": mode,
+            "mode": "WAITING_UNDER_EAVES",
+            "sheltered": True,
+            "spot_label": str(active.get("spot_label") or "街边屋檐下"),
+            "impatience_penalty": 0,
+            "sheltered_at": now_ts,
+            "llm_calls": 0,
+        }
+        doc["active"] = eaves_session
+        doc["history"] = [*list(doc.get("history") or [])[-31:], dict(eaves_session)]
+        doc["revision"] = int(doc.get("revision") or 0) + 1
+        _save_stroll_atomic(existing_path, doc)
+        return {
+            "ok": True,
+            "status": "sheltered_under_eaves",
+            "changed": True,
+            "mode": "WAITING_UNDER_EAVES",
+            "impatience_penalty": 0,
+            "stroll": dict(eaves_session),
+            "active": dict(eaves_session),
+            "llm_calls": 0,
+        }
+
+    # 3) LOOP_STROLL duration elapsed -> complete calmly back to "home"
+    if mode == "LOOP_STROLL":
+        started_dt = _instant(active.get("started_at"), "started_at")
+        dur_mins = max(1, int(active.get("duration_minutes") or 10))
+        if now_dt >= started_dt + timedelta(minutes=dur_mins):
+            done_session = {
+                **dict(active),
+                "previous_mode": mode,
+                "mode": "COMPLETED_LOOP_STROLL",
+                "status": "completed_loop_stroll",
+                "return_to": "home",
+                "returned_to": "home",
+                "current_location_id": "home",
+                "completed_at": now_ts,
+                "impatience_penalty": 0,
+                "llm_calls": 0,
+            }
+            doc["active"] = None
+            doc["last_completed"] = done_session
+            doc["history"] = [*list(doc.get("history") or [])[-31:], dict(done_session)]
+            doc["revision"] = int(doc.get("revision") or 0) + 1
+            _save_stroll_atomic(existing_path, doc)
+            return {
+                "ok": True,
+                "status": "completed_loop_stroll",
+                "changed": True,
+                "mode": "COMPLETED_LOOP_STROLL",
+                "location_id": "home",
+                "returned_to": "home",
+                "impatience_penalty": 0,
+                "stroll": dict(done_session),
+                "active": None,
+                "llm_calls": 0,
+            }
+
+    return {
+        "ok": True,
+        "status": "in_progress",
+        "changed": False,
+        "mode": mode,
+        "impatience_penalty": 0,
+        "stroll": dict(active),
+        "active": dict(active),
+        "llm_calls": 0,
+    }

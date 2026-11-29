@@ -2443,7 +2443,8 @@ def _latest_expired_tension_cue(
             for attempt in rup.get("non_repair_attempts") or []:
                 if not isinstance(attempt, Mapping):
                     continue
-                if attempt.get("attempt_kind") != "APOLOGY":
+                att_kind = str(attempt.get("attempt_kind") or "").strip().upper()
+                if att_kind not in ("APOLOGY", "GIFT", "PAYMENT", "MAKEUP_INTIMACY"):
                     continue
                 at_dt = _parse_iso(attempt.get("at"))
                 if at_dt is None:
@@ -2452,7 +2453,12 @@ def _latest_expired_tension_cue(
                     newest = (
                         at_dt,
                         {
-                            "kind": "APOLOGY_NOT_REPAIR",
+                            "kind": (
+                                "APOLOGY_NOT_REPAIR"
+                                if att_kind == "APOLOGY"
+                                else f"{att_kind}_NOT_REPAIR"
+                            ),
+                            "attempt_kind": att_kind,
                             "rupture_id": str(rup_id),
                             "at": attempt.get("at"),
                         },

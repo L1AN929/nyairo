@@ -4860,6 +4860,28 @@ class PhoneService:
                     "delivered": active_proj and (tid in delivered_project_ids),
                 }
 
+        forget_barrier: Optional[dict[str, Any]] = None
+        try:
+            from components.life.scripts import v02_representation_lease_forget as _rlf
+        except ImportError:
+            try:
+                import v02_representation_lease_forget as _rlf  # type: ignore[no-redef]
+            except ImportError:
+                _rlf = None  # type: ignore[assignment]
+        if _rlf is not None:
+            for cand in (self.root / "one-day", self.root):
+                if cand.is_symlink() or not cand.is_dir():
+                    continue
+                b = _rlf.load_unified_forget_barrier_readonly(cand)
+                if b.get("fail_closed"):
+                    forget_barrier = b
+                    break
+                if b.get("barrier_active") or b.get("tombstone_digests"):
+                    forget_barrier = b
+                    break
+                if forget_barrier is None:
+                    forget_barrier = b
+
         return envelope(True, STATUS_OK, view.first_room_habits_block(
             state=state,
             state_reason=state_reason,
@@ -4868,6 +4890,7 @@ class PhoneService:
             album_readability=album_readability,
             project_targets=project_targets,
             subject_view=bool(subject_view),
+            forget_barrier=forget_barrier,
         ))
 
     def longterm_first_room_habits_action(
@@ -4888,6 +4911,9 @@ class PhoneService:
         revised_reason: Optional[str] = None,
         retired_reason: Optional[str] = None,
         author_side: Optional[str] = None,
+        season_label: Optional[str] = None,
+        title_cn: Optional[str] = None,
+        item_refs: Optional[Sequence[str]] = None,
     ) -> dict[str, Any]:
         """``POST /api/phone/longterm/first-room-habits``: explicit mutations."""
 
@@ -4987,6 +5013,16 @@ class PhoneService:
                         now_iso=now_iso,
                     )
                     detail = {"habit_id": item["habit_id"], "habit": item}
+                elif action == "archive_seasonal_volume":
+                    new_state, item, changed = view.apply_archive_seasonal_volume(
+                        state,
+                        season_label=str(season_label or ""),
+                        title_cn=str(title_cn or ""),
+                        item_refs=item_refs or (),
+                        author_side=str(author_side or ""),
+                        now_iso=now_iso,
+                    )
+                    detail = {"volume_id": item["volume_id"], "volume": item}
                 else:
                     return rejected("FIRST_ROOM_HABITS_ACTION_UNSUPPORTED", action=action)
             except view.LongtermStateError as exc:
@@ -5824,6 +5860,14 @@ class PhoneService:
             )
         except view.AutonomyRhythmValidationError as exc:
             return self._bad_request(exc.reason_code)
+        except view.AutonomyRhythmForbiddenError as exc:
+            return {
+                "ok": False,
+                "status": STATUS_REJECTED,
+                "reason_code": exc.reason_code,
+                "http_status": 403,
+                "data": {},
+            }
         except view.AutonomyRhythmNotFoundError as exc:
             return envelope(False, STATUS_NOT_FOUND, {}, exc.reason_code)
         except view.AutonomyRhythmConflictError as exc:
@@ -6818,6 +6862,428 @@ class PhoneService:
             )
         return int(code), out
 
+    # -- 第 70 章双人并肩散步 / 门口等两分钟 / 10 分钟环线吹风散步 ------------------------
+
+    @staticmethod
+    def _load_world_travel_delivery_module() -> Any:
+        try:
+            from components.world.scripts import world_travel_delivery as wtd
+            return wtd
+        except ImportError:
+            import world_travel_delivery as wtd  # type: ignore[no-redef]
+            return wtd
+
+    def _world_stroll_forget_barrier_readonly(self) -> dict[str, Any]:
+        """Read Unified Forget Barrier across root/one-day/world_home with zero writes."""
+        try:
+            from components.life.scripts import v02_representation_lease_forget as _rlf
+        except ImportError:
+            try:
+                import v02_representation_lease_forget as _rlf  # type: ignore[no-redef]
+            except ImportError:
+                return {
+                    "fail_closed": True,
+                    "barrier_active": True,
+                    "integrity_code": "FORGET_BARRIER_UNAVAILABLE",
+                    "blocked_ids": set(),
+                }
+
+        cands: list[Path] = []
+        for cand in (self.root, self.root / "one-day", self.world_home):
+            if cand not in cands:
+                cands.append(cand)
+        merged_blocked: set[str] = set()
+        barrier_active = False
+        best: Optional[dict[str, Any]] = None
+        for cand in cands:
+            try:
+                if cand.is_symlink():
+                    return {
+                        "fail_closed": True,
+                        "barrier_active": True,
+                        "integrity_code": "FORGET_BARRIER_SYMLINK",
+                        "blocked_ids": set(),
+                    }
+                if not cand.exists() or not cand.is_dir():
+                    continue
+                b = _rlf.load_unified_forget_barrier_readonly(cand)
+            except Exception:
+                return {
+                    "fail_closed": True,
+                    "barrier_active": True,
+                    "integrity_code": "FORGET_BARRIER_ERROR",
+                    "blocked_ids": set(),
+                }
+            if not isinstance(b, Mapping) or b.get("fail_closed"):
+                out_b = dict(b) if isinstance(b, Mapping) else {}
+                out_b["fail_closed"] = True
+                out_b["barrier_active"] = True
+                return out_b
+            if b.get("barrier_active"):
+                barrier_active = True
+            merged_blocked.update(b.get("blocked_ids") or ())
+            if best is None or b.get("barrier_active"):
+                best = dict(b)
+        if best is None:
+            return {"fail_closed": False, "barrier_active": False, "blocked_ids": set()}
+        best["barrier_active"] = barrier_active
+        best["blocked_ids"] = merged_blocked
+        return best
+
+    def _world_stroll_home(self) -> tuple[Path, Optional[Path]]:
+        """Resolve zero-write companionship stroll home and existing file path."""
+        if self.root.is_symlink() or self.world_home.is_symlink():
+            raise ValueError("WORLD_STROLL_SYMLINK_REFUSED")
+        candidates = (
+            self.root / "data" / "world" / "world_companionship_stroll.json",
+            self.world_home / "data" / "world" / "world_companionship_stroll.json",
+            self.root / "one-day" / "world-home" / "data" / "world" / "world_companionship_stroll.json",
+            self.root / "world" / "world_companionship_stroll.json",
+        )
+        for cand in candidates:
+            cur = cand
+            while True:
+                if cur.is_symlink():
+                    raise ValueError("WORLD_STROLL_SYMLINK_REFUSED")
+                if cur in (self.root, self.world_home) or cur.parent == cur:
+                    break
+                cur = cur.parent
+        if candidates[0].is_file():
+            return self.root, candidates[0]
+        if candidates[1].is_file():
+            return self.world_home, candidates[1]
+        if candidates[2].is_file():
+            return self.root / "one-day" / "world-home", candidates[2]
+        if candidates[3].is_file():
+            return self.root, candidates[3]
+        return self.world_home, None
+
+    @staticmethod
+    def _scan_world_stroll_payload(node: Any, *, depth: int = 0) -> Optional[tuple[int, str, str]]:
+        """Reject blank/padded keys and forged identity/authority fields recursively."""
+        forbidden_keys = frozenset({
+            "uid", "euid", "gid", "authority", "authorities",
+            "main_self_verified", "verified_main_self", "attested_by",
+            "home", "hermes_home", "world_home", "profile", "profile_home",
+            "owner", "subject", "actor", "actor_side", "author_side",
+            "caller", "caller_side", "role", "is_subject", "subject_view",
+            "has_subject_capability", "capability", "capability_token",
+            "csrf_token", "perspective", "by", "initiated_by",
+        })
+        if depth > 6:
+            return 400, "INVALID_FIELDS", "Payload nesting depth exceeded"
+        if isinstance(node, Mapping):
+            for raw_key, raw_val in node.items():
+                if not isinstance(raw_key, str) or not raw_key.strip() or raw_key != raw_key.strip():
+                    return 400, "INVALID_FIELDS", f"Blank or whitespace-padded key forbidden: {raw_key!r}"
+                low = raw_key.lower()
+                if raw_key in forbidden_keys or low in forbidden_keys:
+                    return 409, "CLIENT_IDENTITY_REFUSED", f"Forged identity or forbidden field rejected: {raw_key!r}"
+                err = PhoneService._scan_world_stroll_payload(raw_val, depth=depth + 1)
+                if err is not None:
+                    return err
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                err = PhoneService._scan_world_stroll_payload(item, depth=depth + 1)
+                if err is not None:
+                    return err
+        return None
+
+    def world_stroll(self, *, subject_view: bool = False) -> tuple[int, dict[str, Any]]:
+        """``GET /api/phone/world/stroll``: 100% zero-write companionship stroll projection."""
+        perspective = "subject" if bool(subject_view) else "partner"
+        barrier = self._world_stroll_forget_barrier_readonly()
+        if bool(barrier.get("fail_closed")):
+            data_fc: dict[str, Any] = {
+                "schema_version": "world.companionship_stroll.v1",
+                "revision": 0,
+                "active": None,
+                "history_count": 0,
+                "perspective": perspective,
+                "fail_closed": True,
+                "barrier_fail_closed": True,
+                "forget_barrier_fail_closed": True,
+                "reason_code": "FORGET_BARRIER_FAIL_CLOSED",
+                "zero_write": True,
+                "llm_calls": 0,
+            }
+            return 200, {
+                "ok": True,
+                "status": "ok",
+                "command_status": "READ",
+                "schema": "phone.world.stroll.v1",
+                "endpoint": "/api/phone/world/stroll",
+                **data_fc,
+                "data": dict(data_fc),
+            }
+
+        travel = self._load_world_travel_delivery_module()
+        try:
+            stroll_home, existing_path = self._world_stroll_home()
+            if existing_path is not None and existing_path == (self.root / "world" / "world_companionship_stroll.json"):
+                doc = travel._read_stroll_readonly(existing_path)
+                snap = {
+                    "schema_version": doc.get("schema_version"),
+                    "revision": int(doc.get("revision") or 0),
+                    "active": doc.get("active"),
+                    "history_count": len(doc.get("history") or []),
+                    "llm_calls": 0,
+                }
+            else:
+                snap = travel.read_companionship_stroll_zero_write(stroll_home)
+        except Exception as exc:
+            return 503, {
+                "ok": False,
+                "status": STATUS_UNAVAILABLE,
+                "command_status": "REJECTED",
+                "schema": "phone.world.stroll.v1",
+                "endpoint": "/api/phone/world/stroll",
+                "perspective": perspective,
+                "fail_closed": True,
+                "reason_code": "WORLD_STROLL_UNAVAILABLE",
+                "error_code": "WORLD_STROLL_UNAVAILABLE",
+                "detail": str(exc)[:160],
+                "zero_write": True,
+                "llm_calls": 0,
+                "data": {},
+            }
+
+        active = snap.get("active")
+        if active is not None and barrier.get("barrier_active"):
+            try:
+                from components.life.scripts import v02_representation_lease_forget as _rlf
+                if _rlf.is_entity_forget_blocked(active, barrier):
+                    active = None
+            except Exception:
+                active = None
+
+        data_out: dict[str, Any] = {
+            "schema_version": snap.get("schema_version") or "world.companionship_stroll.v1",
+            "revision": int(snap.get("revision") or 0),
+            "active": active,
+            "history_count": int(snap.get("history_count") or 0),
+            "perspective": perspective,
+            "fail_closed": False,
+            "barrier_fail_closed": False,
+            "forget_barrier_fail_closed": False,
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+        return 200, {
+            "ok": True,
+            "status": "ok",
+            "command_status": "READ",
+            "schema": "phone.world.stroll.v1",
+            "endpoint": "/api/phone/world/stroll",
+            **data_out,
+            "data": dict(data_out),
+        }
+
+    def world_stroll_action(
+        self,
+        *,
+        payload: Optional[Mapping[str, Any]] = None,
+        subject_view: bool = False,
+    ) -> tuple[int, dict[str, Any]]:
+        """``POST /api/phone/world/stroll``: companionship stroll start, pause, loop & tick."""
+        perspective = "subject" if bool(subject_view) else "partner"
+
+        def _err(status_code: int, reason_code: str, detail: str = "") -> tuple[int, dict[str, Any]]:
+            return int(status_code), {
+                "ok": False,
+                "status": STATUS_UNAVAILABLE if status_code >= 500 else STATUS_REJECTED,
+                "command_status": "REJECTED",
+                "schema": "phone.world.stroll.v1",
+                "endpoint": "/api/phone/world/stroll",
+                "perspective": perspective,
+                "reason_code": str(reason_code),
+                "error_code": str(reason_code),
+                "detail": str(detail or reason_code),
+                "llm_calls": 0,
+                "data": {},
+            }
+
+        if not isinstance(payload, Mapping) or len(payload) == 0:
+            return _err(400, "INVALID_FIELDS", "payload must be a non-empty JSON object")
+
+        scan_err = self._scan_world_stroll_payload(payload)
+        if scan_err is not None:
+            return _err(*scan_err)
+
+        raw_action = payload.get("action")
+        if not isinstance(raw_action, str) or not raw_action.strip() or raw_action != raw_action.strip():
+            return _err(400, "INVALID_FIELDS", "Field 'action' must be a trimmed non-empty string")
+        action = raw_action.strip()
+        allowed_by_action: dict[str, frozenset[str]] = {
+            "start_walking_together": frozenset({
+                "action", "origin_location_id", "destination_location_id", "operation_key",
+            }),
+            "pause_wait_two_minutes": frozenset({
+                "action", "spot_label", "wait_seconds", "operation_key",
+            }),
+            "start_loop_stroll": frozenset({
+                "action", "center_location_id", "duration_minutes", "destination_required", "operation_key",
+            }),
+            "tick_companionship_stroll": frozenset({
+                "action", "rain_heavy", "partner_window_closed", "operation_key",
+            }),
+        }
+        if action not in allowed_by_action:
+            return _err(400, "INVALID_ACTION", f"Unsupported stroll action: {action!r}")
+
+        unknown = sorted(set(payload.keys()) - allowed_by_action[action])
+        if unknown:
+            return _err(400, "INVALID_FIELDS", f"Unknown fields for {action!r}: {unknown}")
+
+        op_key: Optional[str] = None
+        if "operation_key" in payload:
+            raw_op = payload.get("operation_key")
+            if raw_op is not None:
+                if not isinstance(raw_op, str) or not raw_op.strip() or raw_op != raw_op.strip():
+                    return _err(400, "INVALID_FIELDS", "operation_key must be a trimmed non-empty string")
+                op_key = raw_op.strip()
+
+        barrier = self._world_stroll_forget_barrier_readonly()
+        if bool(barrier.get("fail_closed")):
+            return 503, {
+                "ok": False,
+                "status": STATUS_UNAVAILABLE,
+                "command_status": "REJECTED",
+                "schema": "phone.world.stroll.v1",
+                "endpoint": "/api/phone/world/stroll",
+                "perspective": perspective,
+                "fail_closed": True,
+                "barrier_fail_closed": True,
+                "forget_barrier_fail_closed": True,
+                "reason_code": "FORGET_BARRIER_FAIL_CLOSED",
+                "error_code": "FORGET_BARRIER_FAIL_CLOSED",
+                "detail": "Unified forget barrier integrity check failed closed",
+                "llm_calls": 0,
+                "data": {},
+            }
+
+        if barrier.get("barrier_active"):
+            try:
+                from components.life.scripts import v02_representation_lease_forget as _rlf
+                for fkey in ("origin_location_id", "destination_location_id", "center_location_id", "spot_label"):
+                    val = payload.get(fkey)
+                    if isinstance(val, str) and val.strip() and _rlf.is_entity_forget_blocked(val.strip(), barrier):
+                        return _err(409, "FORGET_BARRIER_BLOCKED", f"{fkey} is blocked by forget barrier")
+            except Exception:
+                return _err(503, "FORGET_BARRIER_FAIL_CLOSED", "Forget barrier check failed")
+
+        if not subject_view and action == "start_loop_stroll":
+            return _err(403, "FORBIDDEN_ACTOR_SIDE", "Partner actor cannot trigger start_loop_stroll")
+        if subject_view and action == "tick_companionship_stroll" and payload.get("partner_window_closed") is True:
+            return _err(403, "FORBIDDEN_ACTOR_SIDE", "Subject actor cannot set partner_window_closed")
+
+        travel = self._load_world_travel_delivery_module()
+        now_iso = self._outbound_now_iso()
+        try:
+            stroll_home, existing_path = self._world_stroll_home()
+            if action == "start_walking_together":
+                if "origin_location_id" not in payload or "destination_location_id" not in payload:
+                    return _err(400, "INVALID_FIELDS", "origin_location_id and destination_location_id are required")
+                receipt = travel.start_walking_together(
+                    stroll_home,
+                    payload.get("origin_location_id"),
+                    payload.get("destination_location_id"),
+                    now_iso=now_iso,
+                    operation_key=op_key,
+                )
+            elif action == "pause_wait_two_minutes":
+                spot = payload["spot_label"] if "spot_label" in payload else "便利店门口"
+                wait_secs = payload["wait_seconds"] if "wait_seconds" in payload else 120
+                if isinstance(wait_secs, bool) or not isinstance(wait_secs, int):
+                    return _err(400, "INVALID_FIELDS", "wait_seconds must be an integer")
+                receipt = travel.pause_wait_two_minutes(
+                    stroll_home,
+                    spot_label=spot,
+                    wait_seconds=wait_secs,
+                    now_iso=now_iso,
+                    operation_key=op_key,
+                )
+            elif action == "start_loop_stroll":
+                center = payload["center_location_id"] if "center_location_id" in payload else "home"
+                dur = payload["duration_minutes"] if "duration_minutes" in payload else 10
+                dest_req = payload["destination_required"] if "destination_required" in payload else False
+                if isinstance(dur, bool) or not isinstance(dur, int):
+                    return _err(400, "INVALID_FIELDS", "duration_minutes must be an integer")
+                if not isinstance(dest_req, bool):
+                    return _err(400, "INVALID_FIELDS", "destination_required must be a JSON boolean")
+                receipt = travel.start_loop_stroll(
+                    stroll_home,
+                    center_location_id=center,
+                    duration_minutes=dur,
+                    destination_required=dest_req,
+                    now_iso=now_iso,
+                    operation_key=op_key,
+                )
+            else:  # tick_companionship_stroll
+                rain_heavy = payload["rain_heavy"] if "rain_heavy" in payload else False
+                partner_closed = payload["partner_window_closed"] if "partner_window_closed" in payload else False
+                if not isinstance(rain_heavy, bool):
+                    return _err(400, "INVALID_FIELDS", "rain_heavy must be a JSON boolean")
+                if not isinstance(partner_closed, bool):
+                    return _err(400, "INVALID_FIELDS", "partner_window_closed must be a JSON boolean")
+                tick_root = stroll_home if existing_path is not None else self.root
+                receipt = travel.tick_companionship_stroll(
+                    tick_root,
+                    now_iso=now_iso,
+                    rain_heavy=rain_heavy,
+                    partner_window_closed=partner_closed,
+                )
+                if isinstance(receipt, Mapping) and (receipt.get("fail_closed") or not receipt.get("ok")):
+                    return _err(
+                        503,
+                        "FORGET_BARRIER_FAIL_CLOSED",
+                        str(receipt.get("reason") or "FORGET_BARRIER_FAIL_CLOSED"),
+                    )
+
+            stroll_home_after, existing_after = self._world_stroll_home()
+            if existing_after is not None and existing_after == (self.root / "world" / "world_companionship_stroll.json"):
+                doc_after = travel._read_stroll_readonly(existing_after)
+                snap_after = {
+                    "schema_version": doc_after.get("schema_version"),
+                    "revision": int(doc_after.get("revision") or 0),
+                    "active": doc_after.get("active"),
+                    "history_count": len(doc_after.get("history") or []),
+                }
+            else:
+                snap_after = travel.read_companionship_stroll_zero_write(stroll_home_after)
+        except Exception as exc:
+            if "SYMLINK" in str(exc).upper():
+                return _err(503, "WORLD_STROLL_SYMLINK_REFUSED", str(exc))
+            return _err(400, "INVALID_FIELDS", str(exc))
+
+        data_out: dict[str, Any] = {
+            "schema_version": snap_after.get("schema_version") or "world.companionship_stroll.v1",
+            "revision": int(snap_after.get("revision") or 0),
+            "active": snap_after.get("active"),
+            "history_count": int(snap_after.get("history_count") or 0),
+            "stroll": receipt.get("stroll") if isinstance(receipt, Mapping) else None,
+            "action_receipt": dict(receipt) if isinstance(receipt, Mapping) else {},
+            "perspective": perspective,
+            "action": action,
+            "llm_calls": 0,
+        }
+        out: dict[str, Any] = {
+            "ok": True,
+            "status": STATUS_OK,
+            "command_status": "APPLIED",
+            "schema": "phone.world.stroll.v1",
+            "endpoint": "/api/phone/world/stroll",
+            **data_out,
+            "data": dict(data_out),
+        }
+        self._journal_slice_operation(
+            payload,
+            out,
+            mutator=self.world_stroll_action,
+            subject_view=subject_view,
+        )
+        return 200, out
+
     # -- 具身冷暖 / 窗扇与外衣 / 桌边照顾（纯投影 + 一段显式本地仿真） ------------------
 
     def _somatic_state(self) -> tuple[dict[str, Any], Optional[str]]:
@@ -6855,10 +7321,14 @@ class PhoneService:
         world_result = self.world()
         body_view = self._body_from_world(world_result)
         state, state_reason = self._somatic_state()
-        return envelope(True, STATUS_OK, view.somatic_block(
+        block = view.somatic_block(
             world_result=world_result, body_view=body_view, state=state,
             state_reason=state_reason, now_iso=self._somatic_now_iso(),
-            soundscape=self._home_soundscape(world_result)))
+            soundscape=self._home_soundscape(world_result))
+        block["sanctioned_messy_date"] = state.get("sanctioned_messy_date")
+        block["sanctioned_messy_note_cn"] = state.get("sanctioned_messy_note_cn")
+        block["bedside_low_table_ready"] = bool(state.get("bedside_low_table_ready"))
+        return envelope(True, STATUS_OK, block)
 
     def body_garment_window(self) -> dict[str, Any]:
         """``GET /api/phone/body/garment-window``: window / local position / outerwear."""
@@ -7006,12 +7476,17 @@ class PhoneService:
         world_result = self.world()
         body_view = self._body_from_world(world_result)
         state, state_reason = self._somatic_state()
-        return envelope(True, STATUS_OK, view.care_offering_block(
+        block = view.care_offering_block(
             world_result=world_result, body_view=body_view, state=state,
-            state_reason=state_reason, now_iso=self._somatic_now_iso()))
+            state_reason=state_reason, now_iso=self._somatic_now_iso())
+        block["sanctioned_messy_date"] = state.get("sanctioned_messy_date")
+        block["sanctioned_messy_note_cn"] = state.get("sanctioned_messy_note_cn")
+        block["bedside_low_table_ready"] = bool(state.get("bedside_low_table_ready"))
+        return envelope(True, STATUS_OK, block)
 
     def body_care_action(self, *, action: str, slot: str, actor_side: Optional[str] = None,
-                         kind: Optional[str] = None, position: Optional[str] = None
+                         kind: Optional[str] = None, position: Optional[str] = None,
+                         payload: Optional[Mapping[str, Any]] = None,
                          ) -> dict[str, Any]:
         """Explicit offer / take / drink / use / stow / withdraw on the local slots.
 
@@ -7022,10 +7497,33 @@ class PhoneService:
 
         from . import somatic_comfort_view as view
 
+        now_iso = self._somatic_now_iso()
+        if action == "declare_sanctioned_messy_day":
+            req_payload = {
+                k: v
+                for k, v in dict(payload or {}).items()
+                if k in ("local_date", "note_cn", "operation_key")
+            }
+            req_payload["action"] = "declare_sanctioned_messy_day"
+            status_code, res = view.mutate_somatic_comfort_view(
+                self.root,
+                req_payload,
+                actor_side=str(actor_side or "partner"),
+                now_iso=now_iso,
+            )
+            if status_code != 200 or not res.get("ok"):
+                err_code = str(res.get("reason_code") or "CARE_ACTION_REJECTED")
+                if status_code == 400:
+                    return self._bad_request(err_code)
+                out_rej = rejected(err_code)
+                out_rej["http_status"] = int(status_code)
+                return out_rej
+            status_out = STATUS_ALREADY if res.get("status") == "already_applied" else STATUS_OK
+            return envelope(True, status_out, res)
+
         current, state_reason = self._somatic_state()
         if state_reason:
             return rejected(state_reason)
-        now_iso = self._somatic_now_iso()
         world_result = self.world()
         place, area, why = self._somatic_place(world_result)
         if action in ("offer", "take", "drink", "use"):

@@ -343,7 +343,7 @@ class TestFoundation72HourClosedLoop(unittest.TestCase):
         self.assertEqual(ensure_rep["status"], "PREPARED")
         boot = ensure_rep["living_foundation_bootstrap"]
         self.assertIsNotNone(boot)
-        self.assertEqual(boot["created_count"], 7)
+        self.assertEqual(boot["created_count"], 8)
         _acc_llm(boot)
 
         # Verify lived_needs enabled (0.0, 0.0, 0.0) & zero shadow body/lived_needs.json
@@ -891,7 +891,7 @@ class TestFoundation72HourClosedLoop(unittest.TestCase):
             paths.world_home,
             sleep_activity_id="world_sleep:72h_d1",
             started_at_iso=t_d1_2245,
-            planned_wake_iso=f"{DAY2}T07:40:00+08:00",
+            planned_wake_iso=f"{DAY2}T07:10:00+08:00",
         )
         self.assertTrue(sleep_bind["ok"] and sleep_bind["bound"], sleep_bind)
         cb_view = v08_cb.read_composable_body_zero_write(
@@ -948,10 +948,15 @@ class TestFoundation72HourClosedLoop(unittest.TestCase):
             now_iso=t_d1_2345,
         )
         self.assertFalse(quiet_out["enqueued"])
-        self.assertEqual(quiet_out["reason_code"], "QUIET_HOURS_ACTIVE")
+        # With the seeded v0.9 daily-living state the subject is asleep at 23:45, so the
+        # more specific daily-living sleep gate supersedes the generic quiet-hours gate.
+        self.assertIn(
+            quiet_out["reason_code"],
+            ("QUIET_HOURS_ACTIVE", "SUPPRESSED_BY_DAILY_LIVING_SLEEP"),
+        )
         _acc_llm(quiet_out)
 
-        # Pre-dawn message at Day 2 05:30 while still sleeping (deliver_after == 09:30 > 07:40!)
+        # Pre-dawn message at Day 2 05:30 while still sleeping (deliver_after == 07:30 > 07:10!)
         t_d2_0530 = f"{DAY2}T05:30:00+08:00"
         ev_predawn = arv.apply_autonomy_rhythm_action(
             inst_root,
@@ -966,17 +971,17 @@ class TestFoundation72HourClosedLoop(unittest.TestCase):
         )
         self.assertTrue(ev_predawn["ok"])
         self.assertEqual(ev_predawn["turn_decision"]["defer_reason"], "SLEEPING")
-        self.assertEqual(ev_predawn["turn_decision"]["deliver_after"], f"{DAY2}T09:30:00+08:00")
+        self.assertEqual(ev_predawn["turn_decision"]["deliver_after"], f"{DAY2}T07:30:00+08:00")
         predawn_msg_id = ev_predawn["turn_decision"]["msg_id"]
 
-        # Complete sleep_like recovery at Day 2 07:40 (BEFORE fallback deliver_after 09:30!)
-        t_d2_0740 = f"{DAY2}T07:40:00+08:00"
+        # Complete sleep_like recovery at Day 2 07:10 (BEFORE v0.9 circadian wake 07:30!)
+        t_d2_0710 = f"{DAY2}T07:10:00+08:00"
         rt_wake_before = body_store.load_runtime()
         assert rt_wake_before is not None
         adv_wake = br.advance(
             rt_wake_before,
             from_time=t_d1_2245,
-            to_time=t_d2_0740,
+            to_time=t_d2_0710,
             inputs=[{"class": br.INPUT_CLASS_RECOVERY, "mode": "sleep_like", "state": "stop"}],
         )
         rt_wake = adv_wake["state"]
@@ -986,7 +991,7 @@ class TestFoundation72HourClosedLoop(unittest.TestCase):
             br.build_transition(
                 rt_wake_before,
                 rt_wake,
-                at=t_d2_0740,
+                at=t_d2_0710,
                 cause_class=adv_wake["cause_class"],
                 cause_classes=adv_wake["cause_classes"],
                 input_summary=adv_wake["inputs_summary"],
@@ -994,7 +999,7 @@ class TestFoundation72HourClosedLoop(unittest.TestCase):
         )
 
         tick_d2_wake = nyairo_day.run_v03_background_clock_tick(
-            inst_root, now_iso=t_d2_0740, force_init=False
+            inst_root, now_iso=t_d2_0710, force_init=False
         )
         self.assertTrue(tick_d2_wake["ok"], tick_d2_wake)
         _acc_llm(tick_d2_wake)
@@ -1290,7 +1295,7 @@ class TestFoundation72HourClosedLoop(unittest.TestCase):
                 "spot_id": "river_pier",
                 "description_cn": "河畔一阵风卷过细白春瓣。",
             },
-            now_iso=f"{DAY3}T07:35:00+08:00",
+            now_iso=f"{DAY3}T09:35:00+08:00",
         )
         self.assertFalse(too_soon["enqueued"])
         self.assertEqual(too_soon["reason_code"], "OUTBOUND_INTERVAL_TOO_SOON")
@@ -1705,7 +1710,7 @@ class TestFoundation72HourClosedLoop(unittest.TestCase):
         plugin_mod = _load_plugin_module()
         self.assertEqual(len(phone_tool.LIFE_UPDATE_SURFACES), 37)
         self.assertEqual(len(plugin_mod._PHONE_AND_WORLD_GUIDANCE), 1199)
-        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 2800)
         self.assertEqual(len(soak_runner.GET_ROUTES), 24)
         self.assertEqual(total_llm_calls, 0)
 

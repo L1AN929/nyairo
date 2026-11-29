@@ -631,9 +631,49 @@ def _mtime_iso(path: Path) -> Optional[str]:
     return datetime.fromtimestamp(st.st_mtime, tz=DEFAULT_TZ).isoformat(timespec="seconds")
 
 
-def _read_json_safe(path: Path) -> tuple[bool, bool, dict[str, Any]]:
+_INSTANCE_SUBDIRS: frozenset[str] = frozenset({
+    STATE_DIRNAME,
+    "world",
+    "life",
+    "state",
+    "memory",
+    "one-day",
+    "world-package",
+})
+
+
+def _has_symlink_in_readonly_path(path: Path, *, root: Optional[Path] = None) -> bool:
+    try:
+        if path.is_symlink() or path.parent.is_symlink():
+            return True
+        if root is not None:
+            raw_root = Path(root)
+            if raw_root.is_symlink():
+                return True
+            try:
+                rel_parts = path.relative_to(raw_root).parts
+            except ValueError:
+                rel_parts = ()
+            cur = raw_root
+            for seg in rel_parts:
+                cur = cur / seg
+                if cur.is_symlink():
+                    return True
+        elif path.parent.name in _INSTANCE_SUBDIRS and path.parent.parent.is_symlink():
+            return True
+        return False
+    except OSError:
+        return True
+
+
+def _read_json_safe(path: Path, *, root: Optional[Path] = None) -> tuple[bool, bool, dict[str, Any]]:
     """Return ``(exists, valid_json_object, mapping_payload)`` with zero writes."""
-    if not path.is_file():
+    if _has_symlink_in_readonly_path(path, root=root):
+        return False, True, {}
+    try:
+        if not path.is_file():
+            return False, True, {}
+    except OSError:
         return False, True, {}
     try:
         raw = path.read_text(encoding="utf-8")
@@ -650,7 +690,10 @@ def _state_file_path(day_root: Path | str) -> Path:
 
 
 def _read_character_identity(day_root: Path) -> dict[str, str]:
-    exists, ok, payload = _read_json_safe(day_root / STATE_DIRNAME / "character_pack_state.json")
+    exists, ok, payload = _read_json_safe(
+        day_root / STATE_DIRNAME / "character_pack_state.json",
+        root=day_root,
+    )
     if exists and ok:
         pack = payload.get("active_pack") if isinstance(payload.get("active_pack"), Mapping) else payload
         if isinstance(pack, Mapping):
@@ -827,9 +870,12 @@ def build_default_state() -> dict[str, Any]:
 
 def _load_state_readonly(day_root: Path) -> tuple[bool, dict[str, Any]]:
     """Load persisted state without touching disk. Returns ``(state_exists, state_dict)``."""
-    path = _state_file_path(day_root)
-    exists, ok, raw = _read_json_safe(path)
+    raw_root = Path(day_root)
+    path = _state_file_path(raw_root)
     base = build_default_state()
+    if _has_symlink_in_readonly_path(path, root=raw_root):
+        return False, base
+    exists, ok, raw = _read_json_safe(path, root=raw_root)
     if not exists:
         return False, base
     if not ok:
@@ -3567,21 +3613,50 @@ def _on_carrier_model_switched(
         except Exception:
             pass
 
-    # 2. Auto-create a Cross-Model Preference Recheck Pack in v02_personality_drift_recheck.json.
+    # 2. Synchronize runtime model-swap state & auto-create a Cross-Model Preference Recheck Pack
+    #    in v02_personality_drift_recheck.json.
     try:
         try:
             from components.life.scripts import v02_personality_drift_and_model_recheck as _drift
         except ImportError:
             import v02_personality_drift_and_model_recheck as _drift  # type: ignore[no-redef]
 
-        _drift.create_model_preference_recheck_pack(
+        cur_view = _drift.read_personality_drift_and_recheck_view(root, now_iso=now_iso)
+        cur_active = cur_view.get("active_model") if isinstance(cur_view, Mapping) else None
+        cur_active_id = (
+            str(cur_active.get("model_id") or "").strip()
+            if isinstance(cur_active, Mapping)
+            else ""
+        )
+        if not cur_active_id and from_model_id:
+            _drift.detect_and_record_runtime_model_swap(
+                root,
+                from_model_id,
+                now_iso=now_iso,
+            )
+
+        existing_packs = cur_view.get("recheck_packs") if isinstance(cur_view, Mapping) else ()
+        already_open = any(
+            isinstance(pk, Mapping)
+            and pk.get("status") == "OPEN"
+            and str(pk.get("to_model_id") or "").strip() == to_model_id
+            for pk in (existing_packs or ())
+        )
+        if not already_open:
+            _drift.create_model_preference_recheck_pack(
+                root,
+                {
+                    "from_model_id": from_model_id,
+                    "to_model_id": to_model_id,
+                    "note_cn": f"模型从 {from_model_id} 切换为 {to_model_id} 后自动生成偏好复核包",
+                },
+                actor_side=actor_side,
+                now_iso=now_iso,
+            )
+
+        _drift.detect_and_record_runtime_model_swap(
             root,
-            {
-                "from_model_id": from_model_id,
-                "to_model_id": to_model_id,
-                "note_cn": f"模型从 {from_model_id} 切换为 {to_model_id} 后自动生成偏好复核包",
-            },
-            actor_side=actor_side,
+            to_model_id,
             now_iso=now_iso,
         )
     except Exception:
@@ -6420,6 +6495,287 @@ def _build_migration_loss_manifest(
     }
 
 
+def _read_nonsymlink_json_readonly(root: Path, *rel_parts: str) -> Optional[Mapping[str, Any]]:
+    if not _is_safe_nonsymlink_rel(root, rel_parts):
+        return None
+    ex, ok, doc = _read_json_safe(root.joinpath(*rel_parts))
+    return doc if (ex and ok and isinstance(doc, Mapping)) else None
+
+
+def _is_under_private_drawer(
+    obj_id: str,
+    matter_objects: Mapping[str, Any],
+    *,
+    _depth: int = 0,
+) -> bool:
+    if _depth > 16 or not obj_id:
+        return False
+    cur_id = obj_id
+    visited: set[str] = set()
+    for _ in range(16):
+        low = cur_id.strip().lower()
+        if "private_drawer" in low or low == "subject_private_drawer":
+            return True
+        if cur_id in visited:
+            break
+        visited.add(cur_id)
+        node = matter_objects.get(cur_id)
+        if not isinstance(node, Mapping):
+            break
+        if str(node.get("visibility") or "").strip().lower() == "private":
+            return True
+        parent = str(node.get("parent_id") or "").strip()
+        if not parent:
+            break
+        cur_id = parent
+    return False
+
+
+def _collect_person_bound_and_keepsake_layers_readonly(
+    day_root: Path,
+    *,
+    exported_slices: Mapping[str, Any],
+    exported_world_package: Mapping[str, Any],
+    effective_mode: str,
+    stripped_host_bindings: list[str],
+    tombstone_ids: frozenset[str],
+    vc_digests: frozenset[str],
+) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+    """Collect Tier-1 person-bound, Tier-2 non-private keepsakes, and Tier-3 terrain snapshot."""
+    # Tier 1: person-bound (memories, tombstones, REFUSED_FIRM locks, dietary, manuscripts)
+    ar_doc = _read_nonsymlink_json_readonly(day_root, STATE_DIRNAME, "autonomy_rhythm.json")
+    refused_locks: list[dict[str, Any]] = []
+    dietary_rules: dict[str, Any] = {}
+    if isinstance(ar_doc, Mapping):
+        for lock in (ar_doc.get("active_locks") or ar_doc.get("locks") or []):
+            if isinstance(lock, Mapping):
+                stance = str(lock.get("stance") or "REFUSED_FIRM").strip().upper()
+                if stance == "REFUSED_FIRM":
+                    cleaned_lock = _sanitize_suitcase_tree(
+                        dict(lock),
+                        source_label="phone/autonomy_rhythm.json",
+                        stripped_bindings=stripped_host_bindings,
+                    )
+                    cleaned_lock = _scrub_tombstoned_ids_from_tree(
+                        cleaned_lock, tombstone_ids, vc_sealed_digests=vc_digests
+                    )
+                    if isinstance(cleaned_lock, dict):
+                        refused_locks.append(cleaned_lock)
+        if isinstance(ar_doc.get("dietary_boundaries"), Mapping):
+            dietary_rules.update(dict(ar_doc["dietary_boundaries"]))
+
+    diet_doc = _read_nonsymlink_json_readonly(day_root, STATE_DIRNAME, "dietary_rules.json")
+    if isinstance(diet_doc, Mapping):
+        cleaned_diet = _sanitize_suitcase_tree(
+            dict(diet_doc),
+            source_label="phone/dietary_rules.json",
+            stripped_bindings=stripped_host_bindings,
+        )
+        if isinstance(cleaned_diet, Mapping):
+            dietary_rules.update(dict(cleaned_diet))
+
+    rp_doc = exported_slices.get("v02_recall_projection.json")
+    if not isinstance(rp_doc, Mapping):
+        rp_doc = _read_nonsymlink_json_readonly(day_root, STATE_DIRNAME, "v02_recall_projection.json")
+    shared_memories: list[dict[str, Any]] = []
+    if isinstance(rp_doc, Mapping):
+        raw_mem = rp_doc.get("memories") or rp_doc.get("items") or []
+        if isinstance(raw_mem, Mapping):
+            for mk, mv in sorted(raw_mem.items()):
+                if str(mk) in tombstone_ids:
+                    continue
+                if isinstance(mv, Mapping):
+                    shared_memories.append({"memory_id": str(mk), **copy.deepcopy(dict(mv))})
+        elif isinstance(raw_mem, list):
+            for mv in raw_mem:
+                if isinstance(mv, Mapping) and str(mv.get("memory_id") or "") not in tombstone_ids:
+                    shared_memories.append(copy.deepcopy(dict(mv)))
+
+    manuscripts: list[dict[str, Any]] = []
+    enc_doc = (
+        exported_slices.get("v03_epistemic_encounters.json")
+        or exported_slices.get("v03_encounters.json")
+    )
+    if not isinstance(enc_doc, Mapping):
+        enc_doc = (
+            _read_nonsymlink_json_readonly(day_root, STATE_DIRNAME, "v03_epistemic_encounters.json")
+            or _read_nonsymlink_json_readonly(day_root, STATE_DIRNAME, "v03_encounters.json")
+        )
+    if isinstance(enc_doc, Mapping):
+        for enc in (enc_doc.get("encounters") or []):
+            if isinstance(enc, Mapping) and str(enc.get("encounter_id") or "") not in tombstone_ids:
+                manuscripts.append({
+                    "work_id": str(enc.get("encounter_id") or enc.get("title") or ""),
+                    "title": str(enc.get("title") or ""),
+                    "seen_pages": list(enc.get("seen_pages") or []),
+                })
+    coread_doc = _read_nonsymlink_json_readonly(day_root, STATE_DIRNAME, "coreading_progress.json")
+    if isinstance(coread_doc, Mapping):
+        cleaned_cr = _sanitize_suitcase_tree(
+            dict(coread_doc),
+            source_label="phone/coreading_progress.json",
+            stripped_bindings=stripped_host_bindings,
+        )
+        if isinstance(cleaned_cr, Mapping):
+            manuscripts.append({"coreading_progress": dict(cleaned_cr)})
+
+    person_bound_layer: dict[str, Any] = {
+        "shared_memories": _sanitize_suitcase_tree(
+            shared_memories,
+            source_label="person_bound/memories",
+            stripped_bindings=stripped_host_bindings,
+        ),
+        "refused_firm_locks": refused_locks,
+        "dietary_boundaries": _sanitize_suitcase_tree(
+            dietary_rules,
+            source_label="person_bound/dietary",
+            stripped_bindings=stripped_host_bindings,
+        ),
+        "manuscripts": _sanitize_suitcase_tree(
+            manuscripts,
+            source_label="person_bound/manuscripts",
+            stripped_bindings=stripped_host_bindings,
+        ),
+    }
+
+    # Tier 2: shared keepsakes & patina (NEVER subject_private_drawer!)
+    keepsakes: list[dict[str, Any]] = []
+    seen_labels: set[str] = set()
+    hc_doc = _read_nonsymlink_json_readonly(day_root, "world", "v05_home_craft.json")
+    if isinstance(hc_doc, Mapping):
+        raw_patina_rows = [r for r in (hc_doc.get("object_patina") or []) if isinstance(r, Mapping)]
+        # Prioritize unpacked/patina-noted custom keepsakes ahead of untouched starter fixtures
+        raw_patina_rows.sort(
+            key=lambda r: (
+                0
+                if (
+                    bool(r.get("patina_notes"))
+                    or str(r.get("object_id") or "").startswith("keepsake_")
+                )
+                else 1
+            )
+        )
+        for obj in raw_patina_rows:
+            oid = str(obj.get("object_id") or "")
+            if bool(obj.get("private")) or str(obj.get("visibility") or "shared").lower() == "private":
+                continue
+            mzone = str(obj.get("micro_zone") or "").lower()
+            if mzone in ("private_drawer", "subject_private_drawer"):
+                continue
+            label = str(obj.get("name_cn") or obj.get("label_cn") or obj.get("name") or oid).strip()
+            if not label or oid in tombstone_ids or label in seen_labels:
+                continue
+            seen_labels.add(label)
+            pnotes = obj.get("patina_notes")
+            latest_pnote = (
+                str(pnotes[-1].get("note_cn") or "").strip()
+                if isinstance(pnotes, list) and pnotes and isinstance(pnotes[-1], Mapping)
+                else ""
+            )
+            note_val = str(
+                obj.get("keepsake_note_cn")
+                or obj.get("patina_note_cn")
+                or obj.get("note_cn")
+                or latest_pnote
+                or obj.get("origin_cn")
+                or "带着旧日包浆的器物"
+            ).strip()
+            keepsakes.append({
+                "object_id": oid,
+                "label_cn": label,
+                "keepsake_note_cn": note_val[:120],
+            })
+
+    gl_doc = exported_slices.get("longterm_gifts_lantern.json")
+    if isinstance(gl_doc, Mapping):
+        for gift in (gl_doc.get("shared_gifts") or []):
+            if not isinstance(gift, Mapping):
+                continue
+            gid = str(gift.get("gift_id") or "")
+            label = str(gift.get("title") or "").strip()
+            if not label or gid in tombstone_ids or label in seen_labels:
+                continue
+            seen_labels.add(label)
+            note_val = str(gift.get("finished_note") or gift.get("draft_seed_note") or "共同赠予的小物").strip()
+            keepsakes.append({
+                "object_id": gid,
+                "label_cn": label,
+                "keepsake_note_cn": note_val[:120],
+            })
+
+    if effective_mode != SUITCASE_RECORDS_ONLY:
+        ms_doc = _read_world_slice_readonly_with_source(day_root, "v08_matter_space.json")[0]
+        if isinstance(ms_doc, Mapping):
+            matter_objs = ms_doc.get("matter_objects")
+            if isinstance(matter_objs, Mapping):
+                for oid, obj in sorted(matter_objs.items()):
+                    if not isinstance(obj, Mapping):
+                        continue
+                    if str(oid) in tombstone_ids or _is_under_private_drawer(str(oid), matter_objs):
+                        continue
+                    label = str(obj.get("label_cn") or obj.get("name") or oid).strip()
+                    if not label or label in seen_labels:
+                        continue
+                    seen_labels.add(label)
+                    note_val = str(obj.get("note_cn") or "随身装进搬家箱的旧家物事").strip()
+                    keepsakes.append({
+                        "object_id": str(oid),
+                        "label_cn": label,
+                        "keepsake_note_cn": note_val[:120],
+                    })
+
+    treasured_keepsakes_layer = _scrub_tombstoned_ids_from_tree(
+        _sanitize_suitcase_tree(
+            keepsakes,
+            source_label="treasured_keepsakes",
+            stripped_bindings=stripped_host_bindings,
+        ),
+        tombstone_ids,
+        vc_sealed_digests=vc_digests,
+    )
+
+    # Tier 3: old-town terrain snapshot (only when carrying world state)
+    terrain_snapshot: dict[str, Any] = {}
+    wp_man = exported_world_package.get("manifest.json") if isinstance(exported_world_package, Mapping) else None
+    if not isinstance(wp_man, Mapping):
+        wp_man = _read_nonsymlink_json_readonly(day_root, "world-package", "manifest.json")
+    wp_world = exported_world_package.get("world.json") if isinstance(exported_world_package, Mapping) else None
+    if not isinstance(wp_world, Mapping):
+        wp_world = _read_nonsymlink_json_readonly(day_root, "world-package", "world.json")
+    src_world_id = str(
+        (wp_man or {}).get("world_id")
+        or (wp_world or {}).get("world_id")
+        or ""
+    ).strip()
+    src_town_name = str(
+        (wp_man or {}).get("name")
+        or (wp_world or {}).get("name")
+        or src_world_id
+    ).strip()
+
+    if effective_mode != SUITCASE_RECORDS_ONLY or src_world_id:
+        neigh_raw = _read_world_slice_readonly_with_source(day_root, "v04_neighborhood_state.json")[0]
+        dir_raw = _read_nonsymlink_json_readonly(day_root, "world", "v05_world_director.json")
+        terrain_snapshot = {
+            "world_id": src_world_id,
+            "town_name": src_town_name,
+        }
+        if isinstance(neigh_raw, Mapping):
+            terrain_snapshot["neighborhood_state"] = _sanitize_suitcase_tree(
+                dict(neigh_raw),
+                source_label="world/v04_neighborhood_state.json",
+                stripped_bindings=stripped_host_bindings,
+            )
+        if isinstance(dir_raw, Mapping):
+            terrain_snapshot["world_director"] = _sanitize_suitcase_tree(
+                dict(dir_raw),
+                source_label="world/v05_world_director.json",
+                stripped_bindings=stripped_host_bindings,
+            )
+
+    return person_bound_layer, list(treasured_keepsakes_layer or []), terrain_snapshot
+
+
 def _build_export_suitcase_bundle(
     day_root: Path,
     *,
@@ -6587,6 +6943,18 @@ def _build_export_suitcase_bundle(
         world_package_oversized=wp_oversized,
     )
 
+    person_bound_layer, treasured_keepsakes_layer, terrain_snapshot = (
+        _collect_person_bound_and_keepsake_layers_readonly(
+            day_root,
+            exported_slices=exported_slices,
+            exported_world_package=exported_world_package,
+            effective_mode=effective_mode,
+            stripped_host_bindings=stripped_host_bindings,
+            tombstone_ids=tombstone_ids,
+            vc_digests=vc_digests,
+        )
+    )
+
     bundle: dict[str, Any] = {
         "schema": SUITCASE_BUNDLE_SCHEMA,
         "bundle_version": SUITCASE_BUNDLE_VERSION,
@@ -6605,6 +6973,16 @@ def _build_export_suitcase_bundle(
         bundle["world_slices"] = exported_world_slices
     if exported_world_package:
         bundle["world_package"] = exported_world_package
+    if any(person_bound_layer.values()):
+        bundle["person_bound_layer"] = person_bound_layer
+    if treasured_keepsakes_layer:
+        bundle["treasured_keepsakes_layer"] = treasured_keepsakes_layer
+    if terrain_snapshot and (terrain_snapshot.get("world_id") or effective_mode != SUITCASE_RECORDS_ONLY):
+        bundle["town_terrain_snapshot"] = terrain_snapshot
+        if terrain_snapshot.get("world_id"):
+            bundle["source_world_id"] = terrain_snapshot["world_id"]
+        if terrain_snapshot.get("town_name"):
+            bundle["source_town_name"] = terrain_snapshot["town_name"]
     bundle["bundle_sha256"] = compute_suitcase_bundle_sha256(bundle)
 
     summary = {
@@ -6795,15 +7173,9 @@ def _scrub_existing_json_file_if_present(
                 _atomic_write_json_doc(fpath, scrubbed)
 
 
-def _apply_import_suitcase(
-    day_root: Path,
-    *,
-    state: dict[str, Any],
-    payload: Mapping[str, Any],
-    now_iso: str,
-    dry_run: bool = False,
-) -> dict[str, Any]:
-    raw_bundle = payload.get("bundle")
+def _validate_suitcase_bundle_structure(
+    raw_bundle: Any,
+) -> tuple[list[str], list[str], list[str]]:
     if not isinstance(raw_bundle, Mapping):
         raise V02ValidationError("INVALID_FIELDS", "bundle must be a JSON object")
 
@@ -6878,6 +7250,224 @@ def _apply_import_suitcase(
             "SUITCASE_CHECKSUM_MISMATCH",
             "Suitcase bundle_sha256 does not match canonical bundle contents",
         )
+    return validated_slice_names, validated_world_names, validated_wp_names
+
+
+def _extract_bundle_world_identity(raw_bundle: Mapping[str, Any]) -> tuple[str, str]:
+    wp = raw_bundle.get("world_package") if isinstance(raw_bundle.get("world_package"), Mapping) else {}
+    man = wp.get("manifest.json") if isinstance(wp.get("manifest.json"), Mapping) else {}
+    wjson = wp.get("world.json") if isinstance(wp.get("world.json"), Mapping) else {}
+    snap = (
+        raw_bundle.get("town_terrain_snapshot")
+        if isinstance(raw_bundle.get("town_terrain_snapshot"), Mapping)
+        else {}
+    )
+    world_id = str(
+        man.get("world_id")
+        or wjson.get("world_id")
+        or raw_bundle.get("source_world_id")
+        or snap.get("world_id")
+        or raw_bundle.get("town_id")
+        or ""
+    ).strip()
+    town_name = str(
+        man.get("name")
+        or wjson.get("name")
+        or raw_bundle.get("source_town_name")
+        or snap.get("town_name")
+        or raw_bundle.get("town_name")
+        or world_id
+    ).strip()
+    return world_id, town_name
+
+
+def _detect_existing_world_identity_readonly(day_root: Path) -> tuple[str, str]:
+    if not isinstance(day_root, Path) or not day_root.exists() or day_root.is_symlink():
+        return "", ""
+    for rel in (
+        ("world-package", "manifest.json"),
+        ("world-package", "world.json"),
+        ("nyairo-active-world.json",),
+    ):
+        doc = _read_nonsymlink_json_readonly(day_root, *rel)
+        if isinstance(doc, Mapping):
+            wid = str(doc.get("world_id") or doc.get("slug") or doc.get("id") or "").strip()
+            tname = str(doc.get("name") or wid).strip()
+            if wid:
+                return wid, tname
+    return "", ""
+
+
+def _format_pack_date_cn(raw_iso: Any) -> str:
+    txt = str(raw_iso or "").strip()
+    if len(txt) >= 10 and txt[4:5] == "-" and txt[7:8] == "-":
+        try:
+            year = int(txt[:4])
+            month = int(txt[5:7])
+            day = int(txt[8:10])
+            return f"{year}年{month}月{day}日"
+        except ValueError:
+            pass
+    return "近期"
+
+
+def preview_suitcase_manifest(
+    day_root: Path | str,
+    raw_bundle: Any,
+    *,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Ch.106 §四: 100% zero-write pre-import 3-line plain-Chinese suitcase manifest preview."""
+    root = Path(day_root)
+    _validate_suitcase_bundle_structure(raw_bundle)
+    assert isinstance(raw_bundle, Mapping)
+
+    stripped_preview: list[str] = []
+    sanitized_view = _sanitize_suitcase_tree(
+        dict(raw_bundle),
+        source_label="preview",
+        stripped_bindings=stripped_preview,
+        strip_pack_host_sections=True,
+    )
+    if not isinstance(sanitized_view, Mapping):
+        sanitized_view = {}
+
+    src_world_id, raw_town_name = _extract_bundle_world_identity(sanitized_view)
+    town_name = _redact_host_paths_in_str(
+        raw_town_name or "随身小镇",
+        source_label="preview.town_name",
+        field_path="$.town_name",
+        stripped_bindings=stripped_preview,
+    ).strip() or "随身小镇"
+    if "[STRIPPED_HOST_PATH]" in town_name:
+        town_name = "随身小镇"
+
+    pack_date_raw = str(sanitized_view.get("exported_at") or sanitized_view.get("created_at") or "").strip()
+    pack_date_cn = _format_pack_date_cn(pack_date_raw or now_iso)
+
+    slices = sanitized_view.get("slices") if isinstance(sanitized_view.get("slices"), Mapping) else {}
+    world_slices = (
+        sanitized_view.get("world_slices")
+        if isinstance(sanitized_view.get("world_slices"), Mapping)
+        else {}
+    )
+    pbl = (
+        sanitized_view.get("person_bound_layer")
+        if isinstance(sanitized_view.get("person_bound_layer"), Mapping)
+        else {}
+    )
+
+    episode_count = 0
+    if isinstance(pbl.get("shared_memories"), list) and pbl["shared_memories"]:
+        episode_count += len(pbl["shared_memories"])
+    elif isinstance(slices.get("v02_recall_projection.json"), Mapping):
+        m = slices["v02_recall_projection.json"].get("memories")
+        if isinstance(m, (Mapping, list)):
+            episode_count += len(m)
+    if isinstance(slices.get("v08_emergent_echoes.json"), Mapping):
+        ec = slices["v08_emergent_echoes.json"]
+        for k in ("future_self_questions", "shared_idioms", "personal_rituals"):
+            if isinstance(ec.get(k), list):
+                episode_count += len(ec[k])
+    if isinstance(slices.get("v04_elastic_play.json"), Mapping):
+        ps = slices["v04_elastic_play.json"].get("play_sessions")
+        if isinstance(ps, list):
+            episode_count += len(ps)
+    if episode_count == 0 and isinstance(sanitized_view.get("shared_memories"), list):
+        episode_count = len(sanitized_view["shared_memories"])
+
+    keepsake_count = 0
+    tkl = sanitized_view.get("treasured_keepsakes_layer")
+    if isinstance(tkl, list) and tkl:
+        keepsake_count = len(tkl)
+    else:
+        if isinstance(slices.get("window_keepsakes.json"), Mapping):
+            pins = slices["window_keepsakes.json"].get("pins")
+            if isinstance(pins, list):
+                keepsake_count += len(pins)
+        if isinstance(slices.get("longterm_gifts_lantern.json"), Mapping):
+            sg = slices["longterm_gifts_lantern.json"].get("shared_gifts")
+            if isinstance(sg, list):
+                keepsake_count += len(sg)
+        if isinstance(world_slices.get("v08_matter_space.json"), Mapping):
+            mobjs = world_slices["v08_matter_space.json"].get("matter_objects")
+            if isinstance(mobjs, Mapping):
+                keepsake_count += sum(
+                    1
+                    for oid in mobjs
+                    if not _is_under_private_drawer(str(oid), mobjs)
+                )
+        if keepsake_count == 0 and isinstance(sanitized_view.get("treasured_keepsakes"), list):
+            keepsake_count = len(sanitized_view["treasured_keepsakes"])
+
+    manuscript_count = 0
+    if isinstance(pbl.get("manuscripts"), list) and pbl["manuscripts"]:
+        manuscript_count = len(pbl["manuscripts"])
+    else:
+        enc_slice = slices.get("v03_epistemic_encounters.json") or slices.get("v03_encounters.json")
+        if isinstance(enc_slice, Mapping):
+            encs = enc_slice.get("encounters")
+            if isinstance(encs, list):
+                manuscript_count += len(encs)
+        if isinstance(slices.get("v04_elastic_play.json"), Mapping):
+            cg = slices["v04_elastic_play.json"].get("craft_genealogy")
+            if isinstance(cg, list):
+                manuscript_count += len(cg)
+        if manuscript_count == 0 and isinstance(sanitized_view.get("manuscripts"), list):
+            manuscript_count = len(sanitized_view["manuscripts"])
+
+    dst_world_id, _ = _detect_existing_world_identity_readonly(root)
+    will_cross_world = bool(dst_world_id and src_world_id and dst_world_id != src_world_id)
+    auto_backup_notice_cn = (
+        "导入前会先把当前电脑里的现有记录自动备份到旁边的安全目录，不会半截覆盖。"
+    )
+    line1 = f"行李箱清单：这是 {pack_date_cn} 打包的【{town_name}】记录。"
+    line2 = (
+        f"内含 {episode_count} 段共同日常、{keepsake_count} 件随身旧物与 {manuscript_count} 篇手稿"
+        "（已校验校验和，未含明文密钥与本机路径）。"
+    )
+    line3 = f"安全提示：{auto_backup_notice_cn}"
+    plain_lines = [line1, line2, line3]
+    plain_text = "\n".join(plain_lines)
+
+    return {
+        "schema": "nyairo.suitcase.preview.v1",
+        "pack_date": pack_date_raw,
+        "pack_date_cn": pack_date_cn,
+        "town_name": town_name,
+        "source_world_id": src_world_id,
+        "destination_world_id": dst_world_id,
+        "will_trigger_cross_world_relocation": will_cross_world,
+        "episode_count": int(episode_count),
+        "keepsake_count": int(keepsake_count),
+        "manuscript_count": int(manuscript_count),
+        "auto_backup_notice_cn": auto_backup_notice_cn,
+        "plain_preview_lines_cn": plain_lines,
+        "plain_preview_cn": plain_text,
+        "has_host_path_leak": False,
+        "has_secret_key_leak": False,
+        "zero_write": True,
+        "llm_calls": 0,
+    }
+
+
+def _apply_import_suitcase(
+    day_root: Path,
+    *,
+    state: dict[str, Any],
+    payload: Mapping[str, Any],
+    now_iso: str,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    raw_bundle = payload.get("bundle")
+    validated_slice_names, validated_world_names, validated_wp_names = (
+        _validate_suitcase_bundle_structure(raw_bundle)
+    )
+    assert isinstance(raw_bundle, Mapping)
+    raw_slices = raw_bundle.get("slices") or {}
+    raw_world_slices = raw_bundle.get("world_slices") or {}
+    raw_world_package = raw_bundle.get("world_package") or {}
+    raw_char_pack = raw_bundle.get("character_pack")
 
     # Pre-flight symlink verification across all target paths before mutating disk
     if day_root.is_symlink():
@@ -6905,6 +7495,24 @@ def _apply_import_suitcase(
         _assert_not_symlink_chain(day_root, ("world-package",), label="world-package")
         for pname in validated_wp_names:
             _assert_not_symlink_chain(day_root, ("world-package", pname), label=f"world-package/{pname}")
+
+    source_world_id, source_town_name = _extract_bundle_world_identity(raw_bundle)
+    existing_dst_world_id, existing_dst_town_name = _detect_existing_world_identity_readonly(day_root)
+    req_target_world_id = str(payload.get("target_world_id") or "").strip()
+    req_cross_world_move = bool(payload.get("cross_world_move") is True)
+    effective_target_world_id = req_target_world_id or existing_dst_world_id
+    is_cross_world_relocation = req_cross_world_move or (
+        bool(effective_target_world_id)
+        and bool(source_world_id)
+        and effective_target_world_id != source_world_id
+    )
+    if is_cross_world_relocation:
+        _assert_not_symlink_chain(day_root, ("life",), label="life")
+        _assert_not_symlink_chain(day_root, ("life", "move_history.json"), label="life/move_history.json")
+        _assert_not_symlink_chain(day_root, ("world",), label="world")
+        _assert_not_symlink_chain(day_root, ("world", "v05_home_craft.json"), label="world/v05_home_craft.json")
+        _assert_not_symlink_chain(day_root, (STATE_DIRNAME, "autonomy_rhythm.json"), label="phone/autonomy_rhythm.json")
+        _assert_not_symlink_chain(day_root, (STATE_DIRNAME, "dietary_rules.json"), label="phone/dietary_rules.json")
 
     incoming_ts = _normalize_tombstone_entries_from_any(
         raw_bundle.get("tombstone_ledger"), default_now_iso=now_iso
@@ -7024,43 +7632,314 @@ def _apply_import_suitcase(
             _scrub_existing_json_file_if_present(
                 day_root, (STATE_DIRNAME, sname), all_tombstone_ids, vc_sealed_digests=vc_digests
             )
+            for comp_rel in _SUITCASE_CANONICAL_RESTORE_MIRRORS.get(sname, ()):
+                _scrub_existing_json_file_if_present(
+                    day_root, comp_rel, all_tombstone_ids, vc_sealed_digests=vc_digests
+                )
             for comp_rel in _SUITCASE_COMPANION_FALLBACKS.get(sname, ()):
                 _scrub_existing_json_file_if_present(
                     day_root, comp_rel, all_tombstone_ids, vc_sealed_digests=vc_digests
                 )
 
     restored_world_slices: list[str] = []
-    for wname in SUITCASE_ALLOWED_WORLD_FILES:
-        if wname in world_slices_to_write:
-            wdoc = world_slices_to_write[wname]
-            _atomic_write_json_doc(world_dir / wname, wdoc)
-            if wname == "v08_microzone_ecology.json":
-                _atomic_write_json_doc(world_dir / "v08_microzone_state.json", wdoc)
-            elif (
-                wname == "v08_open_affordance.json"
-                and str(wdoc.get("schema_version") or "") == "world.v08.open_affordance.v1"
-            ):
-                _atomic_write_json_doc(phone_dir / "v08_living_traces.json", wdoc)
-            restored_world_slices.append(wname)
-        elif all_tombstone_ids or vc_digests:
-            for w_rel in _WORLD_SLICE_READ_CANDIDATES.get(wname, (("world", wname),)):
+    restored_world_package_files: list[str] = []
+    moving_carton_id: Optional[str] = None
+    moving_carton_items_count = 0
+    archived_old_town_id: Optional[str] = None
+
+    if not is_cross_world_relocation:
+        for wname in SUITCASE_ALLOWED_WORLD_FILES:
+            if wname in world_slices_to_write:
+                wdoc = world_slices_to_write[wname]
+                _atomic_write_json_doc(world_dir / wname, wdoc)
+                if wname == "v08_microzone_ecology.json":
+                    _atomic_write_json_doc(world_dir / "v08_microzone_state.json", wdoc)
+                elif (
+                    wname == "v08_open_affordance.json"
+                    and str(wdoc.get("schema_version") or "") == "world.v08.open_affordance.v1"
+                ):
+                    _atomic_write_json_doc(phone_dir / "v08_living_traces.json", wdoc)
+                restored_world_slices.append(wname)
+            elif all_tombstone_ids or vc_digests:
+                for w_rel in _WORLD_SLICE_READ_CANDIDATES.get(wname, (("world", wname),)):
+                    _scrub_existing_json_file_if_present(
+                        day_root, w_rel, all_tombstone_ids, vc_sealed_digests=vc_digests
+                    )
+
+        for pname in SUITCASE_ALLOWED_WORLD_PACKAGE_FILES:
+            if pname in wp_files_to_write:
+                _atomic_write_json_any(wp_dir / pname, wp_files_to_write[pname])
+                restored_world_package_files.append(pname)
+            elif all_tombstone_ids or vc_digests:
                 _scrub_existing_json_file_if_present(
-                    day_root, w_rel, all_tombstone_ids, vc_sealed_digests=vc_digests
+                    day_root,
+                    ("world-package", pname),
+                    all_tombstone_ids,
+                    allow_list_root=True,
+                    vc_sealed_digests=vc_digests,
+                )
+    else:
+        # Ch.106 3-Tier Cross-World Relocation
+        # Enforce tombstones without overwriting destination town terrain or new world-package map!
+        if all_tombstone_ids or vc_digests:
+            for wname in SUITCASE_ALLOWED_WORLD_FILES:
+                for w_rel in _WORLD_SLICE_READ_CANDIDATES.get(wname, (("world", wname),)):
+                    _scrub_existing_json_file_if_present(
+                        day_root, w_rel, all_tombstone_ids, vc_sealed_digests=vc_digests
+                    )
+            for pname in SUITCASE_ALLOWED_WORLD_PACKAGE_FILES:
+                _scrub_existing_json_file_if_present(
+                    day_root,
+                    ("world-package", pname),
+                    all_tombstone_ids,
+                    allow_list_root=True,
+                    vc_sealed_digests=vc_digests,
                 )
 
-    restored_world_package_files: list[str] = []
-    for pname in SUITCASE_ALLOWED_WORLD_PACKAGE_FILES:
-        if pname in wp_files_to_write:
-            _atomic_write_json_any(wp_dir / pname, wp_files_to_write[pname])
-            restored_world_package_files.append(pname)
-        elif all_tombstone_ids or vc_digests:
-            _scrub_existing_json_file_if_present(
-                day_root,
-                ("world-package", pname),
-                all_tombstone_ids,
-                allow_list_root=True,
-                vc_sealed_digests=vc_digests,
+        # Tier 1: Person-bound locks & dietary & reading progress
+        pbl_raw = raw_bundle.get("person_bound_layer")
+        pbl = _sanitize_suitcase_tree(
+            pbl_raw if isinstance(pbl_raw, Mapping) else {},
+            source_label="import/person_bound_layer",
+            stripped_bindings=dummy_stripped,
+        )
+        if not isinstance(pbl, Mapping):
+            pbl = {}
+        incoming_locks = list(pbl.get("refused_firm_locks") or raw_bundle.get("refused_firm_locks") or [])
+        if incoming_locks:
+            ar_path = phone_dir / "autonomy_rhythm.json"
+            existing_ar = _read_nonsymlink_json_readonly(day_root, STATE_DIRNAME, "autonomy_rhythm.json")
+            ar_doc = copy.deepcopy(dict(existing_ar)) if isinstance(existing_ar, Mapping) else {
+                "schema_version": 1,
+                "active_locks": [],
+            }
+            cur_locks = [dict(lk) for lk in (ar_doc.get("active_locks") or []) if isinstance(lk, Mapping)]
+            cur_lock_ids = {str(lk.get("lock_id") or "") for lk in cur_locks if str(lk.get("lock_id") or "")}
+            for lk in incoming_locks:
+                if not isinstance(lk, Mapping):
+                    continue
+                clean_lk = _scrub_tombstoned_ids_from_tree(
+                    dict(lk), all_tombstone_ids, vc_sealed_digests=vc_digests
+                )
+                if not isinstance(clean_lk, dict):
+                    continue
+                lid = str(clean_lk.get("lock_id") or "")
+                if lid and lid in cur_lock_ids:
+                    continue
+                if lid:
+                    cur_lock_ids.add(lid)
+                cur_locks.append(clean_lk)
+            ar_doc["active_locks"] = cur_locks
+            _atomic_write_json_doc(ar_path, ar_doc)
+
+        incoming_diet = pbl.get("dietary_boundaries") or raw_bundle.get("dietary_boundaries")
+        if isinstance(incoming_diet, Mapping) and incoming_diet:
+            diet_path = phone_dir / "dietary_rules.json"
+            existing_diet = _read_nonsymlink_json_readonly(day_root, STATE_DIRNAME, "dietary_rules.json")
+            diet_doc = copy.deepcopy(dict(existing_diet)) if isinstance(existing_diet, Mapping) else {}
+            diet_doc.update(_sanitize_suitcase_tree(
+                dict(incoming_diet),
+                source_label="import/dietary_boundaries",
+                stripped_bindings=dummy_stripped,
+            ))
+            _atomic_write_json_doc(diet_path, diet_doc)
+
+        # Tier 2: Pack shared keepsakes & patina into <dst_root>/world/v05_home_craft.json moving_carton (entryway)
+        carton_items: list[dict[str, str]] = []
+        seen_carton_labels: set[str] = set()
+
+        def _append_carton_candidate(label: Any, note: Any, oid: Any = "", parent_id: Any = "") -> None:
+            lab = str(label or "").strip()
+            if not lab or lab in seen_carton_labels:
+                return
+            oid_s = str(oid or "").strip()
+            pid_s = str(parent_id or "").strip()
+            if (oid_s and (oid_s in all_tombstone_ids or _is_under_private_drawer(oid_s, {}))) or (
+                pid_s and _is_under_private_drawer(pid_s, {})
+            ):
+                return
+            if vc_digests and ((oid_s and compute_vc_item_digest(oid_s) in vc_digests) or compute_vc_item_digest(lab) in vc_digests):
+                return
+            seen_carton_labels.add(lab)
+            note_s = str(note or "随身从旧镇带来的珍藏旧物").strip() or "随身从旧镇带来的珍藏旧物"
+            carton_items.append({
+                "label_cn": lab[:80],
+                "keepsake_note_cn": note_s[:160],
+            })
+
+        for cand_source in (
+            raw_bundle.get("treasured_keepsakes_layer"),
+            raw_bundle.get("treasured_keepsakes"),
+        ):
+            if isinstance(cand_source, list):
+                for elem in cand_source:
+                    if isinstance(elem, str):
+                        _append_carton_candidate(elem, "旧居珍藏搬迁物件")
+                    elif isinstance(elem, Mapping):
+                        if _is_under_private_drawer(str(elem.get("object_id") or ""), {}):
+                            continue
+                        _append_carton_candidate(
+                            elem.get("label_cn") or elem.get("name") or elem.get("title") or elem.get("object_id"),
+                            elem.get("keepsake_note_cn") or elem.get("note_cn") or elem.get("finished_note"),
+                            elem.get("object_id") or "",
+                            elem.get("parent_id") or "",
+                        )
+
+        ms_raw_src = raw_world_slices.get("v08_matter_space.json")
+        raw_mobjs = ms_raw_src.get("matter_objects") if isinstance(ms_raw_src, Mapping) else None
+        ms_sanitized = world_slices_to_write.get("v08_matter_space.json")
+        if isinstance(ms_sanitized, Mapping) and isinstance(ms_sanitized.get("matter_objects"), Mapping):
+            mobjs = ms_sanitized["matter_objects"]
+            check_map = raw_mobjs if isinstance(raw_mobjs, Mapping) else mobjs
+            for oid, obj in sorted(mobjs.items()):
+                if not isinstance(obj, Mapping):
+                    continue
+                if _is_under_private_drawer(str(oid), check_map):
+                    continue
+                _append_carton_candidate(
+                    obj.get("label_cn") or obj.get("name") or oid,
+                    obj.get("note_cn") or "搬进新家玄关纸箱的旧屋器物",
+                    oid,
+                )
+
+        gl_doc = slices_to_write.get("longterm_gifts_lantern.json")
+        if isinstance(gl_doc, Mapping):
+            for gift in (gl_doc.get("shared_gifts") or []):
+                if isinstance(gift, Mapping):
+                    _append_carton_candidate(
+                        gift.get("title"),
+                        gift.get("finished_note") or gift.get("draft_seed_note"),
+                        gift.get("gift_id") or "",
+                    )
+
+        # Also include non-private object_patina keepsakes from bundle or pre-relocation home_craft
+        for hc_cand_doc in (
+            raw_bundle.get("home_craft") if isinstance(raw_bundle.get("home_craft"), Mapping) else None,
+            (raw_bundle.get("town_terrain_snapshot") or {}).get("home_craft")
+            if isinstance(raw_bundle.get("town_terrain_snapshot"), Mapping)
+            else None,
+            _read_nonsymlink_json_readonly(day_root, "world", "v05_home_craft.json"),
+        ):
+            if not isinstance(hc_cand_doc, Mapping):
+                continue
+            patina_list = [r for r in (hc_cand_doc.get("object_patina") or []) if isinstance(r, Mapping)]
+            patina_list.sort(
+                key=lambda r: (
+                    0
+                    if (
+                        bool(r.get("patina_notes"))
+                        or str(r.get("object_id") or "").startswith("keepsake_")
+                    )
+                    else 1
+                )
             )
+            for pobj in patina_list:
+                if bool(pobj.get("private")) or str(pobj.get("visibility") or "shared").lower() == "private":
+                    continue
+                pmz = str(pobj.get("micro_zone") or "").lower()
+                if pmz in ("private_drawer", "subject_private_drawer"):
+                    continue
+                poid = str(pobj.get("object_id") or "")
+                plabel = pobj.get("name_cn") or pobj.get("label_cn") or pobj.get("name") or poid
+                pnotes = pobj.get("patina_notes")
+                latest_pn = (
+                    str(pnotes[-1].get("note_cn") or "").strip()
+                    if isinstance(pnotes, list) and pnotes and isinstance(pnotes[-1], Mapping)
+                    else ""
+                )
+                pnote = (
+                    pobj.get("keepsake_note_cn")
+                    or pobj.get("patina_note_cn")
+                    or pobj.get("note_cn")
+                    or latest_pn
+                    or pobj.get("origin_cn")
+                    or "带着旧日包浆的器物"
+                )
+                _append_carton_candidate(plabel, pnote, poid, pmz)
+
+        if carton_items:
+            try:
+                from components.world.scripts import v05_home_craft_engine as _hc_engine
+            except ImportError:
+                import v05_home_craft_engine as _hc_engine  # type: ignore[no-redef]
+            bounded_carton_items = carton_items[:12]
+            origin_town_label = source_town_name or source_world_id or "旧小镇"
+            pack_res = _hc_engine.pack_moving_carton(
+                day_root,
+                origin_town_cn=origin_town_label,
+                items=bounded_carton_items,
+                author_side="partner",
+                now_iso=now_iso,
+            )
+            packed_carton = pack_res.get("carton") if isinstance(pack_res, Mapping) else None
+            moving_carton_id = str(packed_carton.get("carton_id") or "") if isinstance(packed_carton, Mapping) else None
+            moving_carton_items_count = len(packed_carton.get("items") or []) if isinstance(packed_carton, Mapping) else len(bounded_carton_items)
+            hc_path = world_dir / "v05_home_craft.json"
+            hc_doc = _read_nonsymlink_json_readonly(day_root, "world", "v05_home_craft.json")
+            if isinstance(hc_doc, Mapping):
+                hc_mut = copy.deepcopy(dict(hc_doc))
+                mc_sec = hc_mut.get("moving_carton")
+                if isinstance(mc_sec, dict):
+                    mc_sec["micro_zone"] = "entryway"
+                    mc_sec["location"] = "entryway"
+                    for c in (mc_sec.get("cartons") or []):
+                        if isinstance(c, dict) and (not moving_carton_id or c.get("carton_id") == moving_carton_id):
+                            c["micro_zone"] = "entryway"
+                            c["location"] = "entryway"
+                            c["status"] = "UNPACKING"
+                _atomic_write_json_doc(hc_path, hc_mut)
+            if hasattr(_hc_engine, "_sync_entryway_moving_carton_to_matter_if_present"):
+                _hc_engine._sync_entryway_moving_carton_to_matter_if_present(
+                    day_root,
+                    carton_id=moving_carton_id or "moving_carton",
+                    origin_town_cn=origin_town_label,
+                    item_count=moving_carton_items_count,
+                    now_str=now_iso,
+                )
+
+        # Tier 3: Archive old-town terrain snapshot to <dst_root>/life/move_history.json
+        mh_path = day_root / "life" / "move_history.json"
+        existing_mh = _read_nonsymlink_json_readonly(day_root, "life", "move_history.json")
+        mh_doc = copy.deepcopy(dict(existing_mh)) if isinstance(existing_mh, Mapping) else {
+            "schema": "nyairo.life.move_history.v1",
+            "visited_places": ["home"],
+            "moves": [],
+            "former_town_snapshots": [],
+        }
+        snapshots = mh_doc.get("former_town_snapshots")
+        if not isinstance(snapshots, list):
+            snapshots = []
+        raw_snap = raw_bundle.get("town_terrain_snapshot") if isinstance(raw_bundle.get("town_terrain_snapshot"), Mapping) else {}
+        old_neigh = (
+            raw_snap.get("neighborhood_state")
+            or world_slices_to_write.get("v04_neighborhood_state.json")
+            or raw_bundle.get("town_terrain_state")
+            or {}
+        )
+        old_wp_manifest = (
+            raw_world_package.get("manifest.json")
+            if isinstance(raw_world_package.get("manifest.json"), Mapping)
+            else {}
+        )
+        sanitized_snap_entry = _sanitize_suitcase_tree(
+            {
+                "world_id": source_world_id or "previous_town",
+                "town_name": source_town_name or source_world_id or "旧小镇",
+                "archived_at": now_iso,
+                "target_world_id": effective_target_world_id,
+                "town_terrain_state": copy.deepcopy(dict(old_neigh)) if isinstance(old_neigh, Mapping) else {},
+                "world_director": copy.deepcopy(dict(raw_snap.get("world_director") or {})) if isinstance(raw_snap.get("world_director"), Mapping) else {},
+                "world_package_manifest": copy.deepcopy(dict(old_wp_manifest)),
+            },
+            source_label="life/move_history.json",
+            stripped_bindings=dummy_stripped,
+        )
+        if isinstance(sanitized_snap_entry, dict):
+            snapshots.append(sanitized_snap_entry)
+            archived_old_town_id = str(sanitized_snap_entry.get("world_id") or "")
+        mh_doc["former_town_snapshots"] = snapshots
+        mh_doc["updated_at"] = now_iso
+        _atomic_write_json_doc(mh_path, mh_doc)
 
     # Sync tombstones into memory/v02_recall_projection_state.json if present
     mem_rp_path = day_root / "memory" / "v02_recall_projection_state.json"
@@ -7213,7 +8092,14 @@ def _apply_import_suitcase(
         world_package_oversized=False,
     )
 
+    relocation_mode = "CROSS_WORLD_RELOCATION" if is_cross_world_relocation else "LOSSLESS_RESTORE"
     return {
+        "relocation_mode": relocation_mode,
+        "source_world_id": source_world_id or None,
+        "target_world_id": effective_target_world_id or None,
+        "moving_carton_id": moving_carton_id,
+        "moving_carton_item_count": int(moving_carton_items_count),
+        "archived_old_town_id": archived_old_town_id,
         "restored_slices": restored_slices,
         "restored_world_slices": restored_world_slices,
         "restored_world_package_files": restored_world_package_files,
@@ -7975,6 +8861,7 @@ __all__ = [
     "compute_suitcase_bundle_sha256",
     "compute_vc_item_digest",
     "inspect_day_root_health_signals",
+    "preview_suitcase_manifest",
     "project_annual_decay_matrix_22",
     "project_chatless_life_review",
     "project_v02_runtime_migration",

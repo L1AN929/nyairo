@@ -1,6 +1,8 @@
 """Durable ``/v1/runs`` admission, status, events, and control handlers."""
 
 import asyncio
+import base64
+import binascii
 import hashlib
 import json
 import logging
@@ -285,6 +287,157 @@ def _resolve_conversation_history(
     return conversation_history, instructions, stored_session_id, None
 
 
+_RUN_IMAGES_MAX_COUNT = 3
+_RUN_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+_RUN_IMAGE_MIME_TYPES = frozenset({
+    "image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif",
+})
+_RUN_IMAGE_MIME_ALIASES = {"image/jpg": "image/jpeg"}
+#: Maximum base64 length that can encode ``_RUN_IMAGE_MAX_BYTES`` payload bytes.
+_RUN_IMAGE_MAX_B64 = ((_RUN_IMAGE_MAX_BYTES + 2) // 3) * 4 + 8
+
+
+def _run_image_error(_openai_error, message: str, code: str):
+    return _json_error(_openai_error, message, err_type="invalid_request_error", code=code, status=400)
+
+
+def _run_image_name(item: Dict[str, Any], index: int) -> str:
+    raw = item.get("filename") if item.get("filename") is not None else item.get("name")
+    name = " ".join(str(raw or "").split())
+    for ch in "[]\r\n\t":
+        name = name.replace(ch, " ")
+    name = name.strip()[:120]
+    return name or ("图片%d" % (index + 1))
+
+
+def _decode_run_image(item: Any, index: int, _openai_error):
+    """Validate one ``images[]`` item; return ``(mime, b64, name, data_url)`` or an error response."""
+    if not isinstance(item, dict):
+        return None, _run_image_error(
+            _openai_error, "images[%d] must be an object" % index, "invalid_image")
+    mime_hint = item.get("mime_type") if item.get("mime_type") is not None else item.get("type")
+    if mime_hint is not None and not isinstance(mime_hint, str):
+        return None, _run_image_error(
+            _openai_error, "images[%d].mime_type must be a string" % index, "invalid_image")
+    raw = item.get("data_url")
+    if raw is None:
+        raw = item.get("data")
+    if raw is None:
+        raw = item.get("base64")
+    if not isinstance(raw, str) or not raw.strip():
+        return None, _run_image_error(
+            _openai_error, "images[%d] needs data, base64 or data_url" % index, "invalid_image")
+    text = raw.strip()
+    declared = ""
+    if text.lower().startswith("data:"):
+        header, sep, payload = text.partition(",")
+        if not sep or ";base64" not in header.lower():
+            return None, _run_image_error(
+                _openai_error, "images[%d] must be a base64 data URL" % index, "invalid_image")
+        declared = header[5:].split(";", 1)[0].strip().lower()
+        b64 = payload
+    else:
+        b64 = text
+    hint = mime_hint.strip() if isinstance(mime_hint, str) else ""
+    # ``type`` is often a wire part type such as ``image_url``; only treat a
+    # slash-bearing value as a mime hint and let a data URL declare the rest.
+    if "/" not in hint:
+        hint = ""
+    mime = str(hint or declared or "").strip().lower()
+    if mime in _RUN_IMAGE_MIME_ALIASES:
+        mime = _RUN_IMAGE_MIME_ALIASES[mime]
+    if mime not in _RUN_IMAGE_MIME_TYPES:
+        return None, _run_image_error(
+            _openai_error,
+            "images[%d] has an unsupported mime type; allowed: image/png, image/jpeg, image/jpg, image/webp, image/gif" % index,
+            "unsupported_image_type")
+    b64 = "".join(b64.split())
+    if not b64:
+        return None, _run_image_error(
+            _openai_error, "images[%d] is empty" % index, "invalid_image")
+    if len(b64) > _RUN_IMAGE_MAX_B64:
+        return None, _run_image_error(
+            _openai_error, "images[%d] exceeds the 5 MB limit" % index, "image_too_large")
+    try:
+        decoded = base64.b64decode(b64, validate=True)
+    except (binascii.Error, ValueError):
+        return None, _run_image_error(
+            _openai_error, "images[%d] is not valid base64" % index, "invalid_image")
+    if len(decoded) > _RUN_IMAGE_MAX_BYTES:
+        return None, _run_image_error(
+            _openai_error, "images[%d] exceeds the 5 MB limit" % index, "image_too_large")
+    name = _run_image_name(item, index)
+    return (mime, b64, name, "data:%s;base64,%s" % (mime, b64)), None
+
+
+def _attach_run_images(
+    body: Dict[str, Any], image_parts: List[Dict[str, Any]], names: List[str]
+) -> None:
+    """Inject image parts and a short text fallback into the final user message."""
+    fallback = "[用户附带了 %d 张图片: %s]" % (len(image_parts), ", ".join(names))
+    raw_input = body.get("input")
+    if isinstance(raw_input, str):
+        body["input"] = [{"role": "user", "content": [
+            {"type": "text", "text": raw_input},
+            {"type": "text", "text": fallback},
+            *image_parts,
+        ]}]
+        return
+    if isinstance(raw_input, list) and raw_input and isinstance(raw_input[-1], dict):
+        last = raw_input[-1]
+        content = last.get("content")
+        if isinstance(content, str):
+            last["content"] = [
+                {"type": "text", "text": content},
+                {"type": "text", "text": fallback},
+                *image_parts,
+            ]
+        elif isinstance(content, list):
+            last["content"] = [
+                *content,
+                {"type": "text", "text": fallback},
+                *image_parts,
+            ]
+        else:
+            last["content"] = [{"type": "text", "text": fallback}, *image_parts]
+
+
+def _normalize_run_images(body: Any, *, _openai_error):
+    """Validate optional ``images`` on ``/v1/runs``; return ``(body, error_response)``.
+
+    Missing ``images`` and ``images: []`` are untouched, so text-only requests behave
+    exactly as before.  A validated list is folded into the final user message as
+    multimodal ``image_url`` parts plus a concise textual fallback, and the raw
+    ``images`` field is removed before the rest of the pipeline sees the body.
+    """
+    if not isinstance(body, dict) or "images" not in body:
+        return body, None
+    images = body.get("images")
+    if images is None:
+        return body, None
+    if not isinstance(images, list):
+        return body, _run_image_error(_openai_error, "'images' must be an array", "invalid_image")
+    if not images:
+        return body, None
+    if len(images) > _RUN_IMAGES_MAX_COUNT:
+        return body, _run_image_error(
+            _openai_error, "At most %d images are allowed per request" % _RUN_IMAGES_MAX_COUNT,
+            "too_many_images")
+    image_parts: List[Dict[str, Any]] = []
+    names: List[str] = []
+    for index, item in enumerate(images):
+        decoded, error = _decode_run_image(item, index, _openai_error)
+        if error is not None:
+            return body, error
+        mime, _b64, name, data_url = decoded
+        image_parts.append({"type": "image_url", "image_url": {"url": data_url}})
+        names.append(name)
+    body = dict(body)
+    body.pop("images", None)
+    _attach_run_images(body, image_parts, names)
+    return body, None
+
+
 def _accepted_response(run_id: str, status: str, gateway_session_key, *, replayed: bool) -> "web.Response":
     """202 admission response; replays are flagged via ``Idempotency-Replayed``."""
     headers = {"Idempotency-Replayed": "true"} if replayed else {}
@@ -362,6 +515,12 @@ async def _handle_runs(self, request: "web.Request", *, _api_server) -> "web.Res
         body = await request.json()
     except Exception:
         return _json_error(_openai_error, "Invalid JSON", status=400)
+    # Optional image attachments are validated and folded into the final user
+    # message before room dispatch / idempotency fingerprinting.  Text-only
+    # bodies are returned untouched.
+    body, images_error = _normalize_run_images(body, _openai_error=_openai_error)
+    if images_error is not None:
+        return images_error
     body, room_error = await self._normalize_room_dispatch(request, body)
     if room_error is not None:
         return room_error

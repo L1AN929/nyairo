@@ -34,7 +34,7 @@ import sqlite3
 import sys
 import unicodedata
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
@@ -64,6 +64,8 @@ VALID_LIVED_DOMAINS: tuple[str, ...] = (
     "daily_round",
     "v09_stance",
     "v09_commitment",
+    "v09_daily_living",
+    "v09_world_event",
 )
 
 DOMAIN_TO_CATEGORY_CN: dict[str, str] = {
@@ -75,6 +77,8 @@ DOMAIN_TO_CATEGORY_CN: dict[str, str] = {
     "daily_round": "日常经历",
     "v09_stance": "主见与选择",
     "v09_commitment": "街坊约定",
+    "v09_daily_living": "日常起居",
+    "v09_world_event": "动态好物与活动",
 }
 
 S07_SALIENCE_THRESHOLD: float = 0.42
@@ -825,6 +829,329 @@ def emit_lived_episode_safe(
         }
 
 
+def _parse_bjt_date_and_sort_ts(raw_iso: Any, fallback_date: str = "") -> tuple[str, float]:
+    bjt = timezone(timedelta(hours=8))
+    if isinstance(raw_iso, str) and raw_iso.strip():
+        txt = raw_iso.strip()
+        try:
+            dt = datetime.fromisoformat(txt.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=bjt)
+            bjt_dt = dt.astimezone(bjt)
+            return bjt_dt.date().isoformat(), bjt_dt.timestamp()
+        except ValueError:
+            if len(txt) >= 10 and txt[4] == "-" and txt[7] == "-":
+                return txt[:10], 0.0
+    return str(fallback_date or ""), 0.0
+
+
+def _entry_hits_vc_or_forget_barrier(
+    entry: Mapping[str, Any],
+    memory_id: str,
+    barrier: Mapping[str, Any],
+    sealed_digests: frozenset[str],
+) -> bool:
+    if barrier.get("fail_closed"):
+        return True
+    blocked_ids = barrier.get("blocked_ids") or ()
+    ep_key = str(entry.get("episode_key") or "").strip()
+    candidates: list[str] = [memory_id]
+    if ep_key:
+        candidates.extend(
+            [
+                ep_key,
+                f"life_outcome:{ep_key}",
+                f"lived_ep:{ep_key}",
+            ]
+        )
+    raw_refs = entry.get("source_refs")
+    probe_refs: list[str] = [c for c in (ep_key, memory_id) if c]
+    if isinstance(raw_refs, (list, tuple)):
+        for item in raw_refs:
+            if isinstance(item, str) and item.strip():
+                s = item.strip()
+                candidates.append(s)
+                probe_refs.append(s)
+            elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                k_s = str(item[0] or "").strip()
+                v_s = str(item[1] or "").strip()
+                if v_s:
+                    candidates.append(v_s)
+                    probe_refs.append(v_s)
+                if k_s and v_s:
+                    joined = f"{k_s}:{v_s}"
+                    candidates.append(joined)
+                    probe_refs.append(joined)
+            elif isinstance(item, Mapping):
+                for sub_v in item.values():
+                    if isinstance(sub_v, str) and sub_v.strip():
+                        candidates.append(sub_v.strip())
+                        probe_refs.append(sub_v.strip())
+
+    for cand in candidates:
+        if not cand:
+            continue
+        if cand in blocked_ids:
+            return True
+        try:
+            if _recall_proj.compute_vc_item_digest(cand) in sealed_digests:
+                return True
+        except ValueError:
+            pass
+        if _rlf.is_entity_forget_blocked(cand, barrier):
+            return True
+
+    probe_entity: dict[str, Any] = dict(entry)
+    probe_entity["memory_id"] = memory_id
+    if ep_key:
+        probe_entity["episode_key"] = ep_key
+        probe_entity.setdefault("id", ep_key)
+        probe_entity.setdefault("source_id", ep_key)
+    probe_entity["source_refs"] = probe_refs
+    return bool(_rlf.is_entity_forget_blocked(probe_entity, barrier))
+
+
+def read_recent_multiday_living_recalls_zero_write(
+    day_root: Path | str,
+    *,
+    exclude_date: str = "",
+    include_private: bool = False,
+    max_items: int = 5,
+    now_iso: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    """Read Day 1-14 EXACT lived recalls strictly zero-write via RecallProjection.
+
+    Enforces Unified Forget Barrier (fail-closed), tombstones, V-C revocation seals,
+    active_fade suppression, and shared/private visibility without touching disk.
+    """
+    if day_root is None or not str(day_root).strip():
+        return []
+    try:
+        limit = int(max_items)
+    except (TypeError, ValueError):
+        limit = 5
+    if limit <= 0:
+        return []
+
+    try:
+        root = _instance_paths.resolve_instance_paths(day_root).day_root
+    except Exception:
+        root = Path(str(day_root)).expanduser()
+
+    try:
+        if root.is_symlink() or not root.is_dir():
+            return []
+    except OSError:
+        return []
+
+    try:
+        barrier = _rlf.load_unified_forget_barrier_readonly(root)
+    except Exception:
+        return []
+    if not isinstance(barrier, Mapping) or barrier.get("fail_closed"):
+        return []
+
+    rp_file = root / "memory" / "v02_recall_projection_state.json"
+    rp_state = _read_json_file_readonly(rp_file)
+    if not isinstance(rp_state, Mapping):
+        return []
+    memories_map = rp_state.get("memories")
+    if not isinstance(memories_map, Mapping) or not memories_map:
+        return []
+    tombstones_map = (
+        rp_state.get("tombstones")
+        if isinstance(rp_state.get("tombstones"), Mapping)
+        else {}
+    )
+
+    wm_doc = _recall_proj.read_vc_authority_watermark_readonly(root)
+    sealed_digests = frozenset(
+        str(k).strip().lower()
+        for k in ((wm_doc.get("sealed_digests") or {}) if isinstance(wm_doc, Mapping) else {})
+        if str(k).strip()
+    )
+
+    proj_set = _recall_proj.project_recall_set(
+        root,
+        now_iso=now_iso,
+        query_mode=_recall_proj.QUERY_MODE_PROACTIVE,
+        include_unavailable=False,
+        has_subject_capability=bool(include_private),
+    )
+    raw_items = proj_set.get("items") if isinstance(proj_set, Mapping) else None
+    if not isinstance(raw_items, list) or not raw_items:
+        return []
+
+    clean_exclude = str(exclude_date or "").strip()[:10]
+    scored: list[tuple[float, str, str, dict[str, Any]]] = []
+    seen_keys: set[str] = set()
+    seen_summaries: set[str] = set()
+
+    for proj in raw_items:
+        if not isinstance(proj, Mapping):
+            continue
+        if str(proj.get("clarity") or "").strip().upper() != _recall_proj.CLARITY_EXACT:
+            continue
+        elapsed_raw = proj.get("elapsed_days")
+        if isinstance(elapsed_raw, (int, float)) and not isinstance(elapsed_raw, bool):
+            if float(elapsed_raw) > float(_recall_proj.CH131_SPONTANEOUS_EXACT_CEILING_DAYS):
+                continue
+
+        mid = str(proj.get("memory_id") or "").strip()
+        if not mid or mid in tombstones_map:
+            continue
+        raw_entry = memories_map.get(mid)
+        if not isinstance(raw_entry, Mapping):
+            continue
+        if (
+            raw_entry.get("deleted")
+            or raw_entry.get("tombstoned")
+            or raw_entry.get("governance_blocked")
+            or raw_entry.get("active_fade")
+        ):
+            continue
+        if not include_private:
+            vis = str(raw_entry.get("visibility") or "").strip().lower()
+            if (
+                bool(raw_entry.get("private"))
+                or vis in ("private", "subject_only", "unshared")
+                or not (
+                    raw_entry.get("shared") is True
+                    or raw_entry.get("shared_with_partner") is True
+                    or vis in ("shared", "partner", "public")
+                )
+            ):
+                continue
+
+        if _entry_hits_vc_or_forget_barrier(raw_entry, mid, barrier, sealed_digests):
+            continue
+
+        occ_raw = str(raw_entry.get("occurred_at") or proj.get("exact_date") or "").strip()
+        occ_date, occ_ts = _parse_bjt_date_and_sort_ts(
+            occ_raw, fallback_date=str(proj.get("exact_date") or "")
+        )
+        if clean_exclude and occ_date == clean_exclude:
+            continue
+
+        ep_key = _strip_emojis_and_ctrl(raw_entry.get("episode_key") or mid, max_len=160)
+        if not ep_key or ep_key in seen_keys:
+            continue
+        topic_val = _strip_emojis_and_ctrl(raw_entry.get("topic") or "", max_len=120)
+        summary_val = _strip_emojis_and_ctrl(
+            raw_entry.get("gist_summary")
+            or proj.get("gist_summary")
+            or proj.get("projected_text")
+            or topic_val,
+            max_len=140,
+        )
+        if not summary_val:
+            continue
+        dedup_sum = summary_val.casefold()
+        if dedup_sum in seen_summaries:
+            continue
+
+        seen_keys.add(ep_key)
+        seen_summaries.add(dedup_sum)
+        scored.append(
+            (
+                occ_ts,
+                occ_raw,
+                ep_key,
+                {
+                    "memory_id": mid,
+                    "episode_key": ep_key,
+                    "topic": topic_val or summary_val[:48],
+                    "summary": summary_val,
+                    "occurred_at": occ_raw or occ_date,
+                    "exact_date": occ_date,
+                    "clarity": _recall_proj.CLARITY_EXACT,
+                    "category": _strip_emojis_and_ctrl(
+                        raw_entry.get("category") or "日常经历", max_len=32
+                    ),
+                },
+            )
+        )
+
+    scored.sort(key=lambda row: (row[0], row[1], row[2]), reverse=True)
+    return [row[3] for row in scored[:limit]]
+
+
+def read_two_stage_archive_recalls_zero_write(
+    day_root: Path | str,
+    *,
+    consulted_archive_refs: Sequence[str] = (),
+    consulted_archive_topics: Sequence[str] = (),
+    archive_source_cn: str = "\u65e7\u624b\u8d26/\u76f8\u518c",
+    include_private: bool = False,
+    max_items: int = 6,
+    now_iso: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    """Two-stage recall: >14d fuzzy + selective archive unlock (100% zero-write, zero-LLM).
+
+    Returns projected memory items where >14d items default to RANGE/GIST
+    clarity.  Only items matching ``consulted_archive_refs`` or
+    ``consulted_archive_topics`` are promoted to EXACT with archive
+    provenance.  Tombstone / V-C seal / barrier-blocked items refuse unlock.
+    """
+    if day_root is None or not str(day_root).strip():
+        return []
+    try:
+        limit = int(max_items)
+    except (TypeError, ValueError):
+        limit = 6
+    if limit <= 0:
+        return []
+
+    try:
+        root = _instance_paths.resolve_instance_paths(day_root).day_root
+    except Exception:
+        root = Path(str(day_root)).expanduser()
+
+    try:
+        if root.is_symlink() or not root.is_dir():
+            return []
+    except OSError:
+        return []
+
+    try:
+        barrier = _rlf.load_unified_forget_barrier_readonly(root)
+    except Exception:
+        return []
+    if not isinstance(barrier, Mapping) or barrier.get("fail_closed"):
+        return []
+
+    proj_set = _recall_proj.project_recall_set(
+        root,
+        now_iso=now_iso,
+        query_mode=_recall_proj.QUERY_MODE_DIRECT,
+        include_unavailable=False,
+        has_subject_capability=bool(include_private),
+        consulted_archive_refs=tuple(consulted_archive_refs),
+        consulted_archive_topics=tuple(consulted_archive_topics),
+        archive_source_cn=str(archive_source_cn or "\u65e7\u624b\u8d26/\u76f8\u518c"),
+    )
+    raw_items = proj_set.get("items") if isinstance(proj_set, Mapping) else None
+    if not isinstance(raw_items, list) or not raw_items:
+        return []
+
+    result: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for proj in raw_items:
+        if not isinstance(proj, Mapping):
+            continue
+        clarity = str(proj.get("clarity") or "").strip().upper()
+        if clarity == _recall_proj.CLARITY_UNAVAILABLE:
+            continue
+        mid = str(proj.get("memory_id") or "").strip()
+        if not mid or mid in seen_ids:
+            continue
+        seen_ids.add(mid)
+        result.append(dict(proj))
+        if len(result) >= limit:
+            break
+    return result
+
+
 settle_lived_episode = record_lived_episode_to_canonical_memory
 
 __all__ = [
@@ -835,6 +1162,8 @@ __all__ = [
     "VALID_LIVED_DOMAINS",
     "compute_episode_memory_id",
     "emit_lived_episode_safe",
+    "read_recent_multiday_living_recalls_zero_write",
+    "read_two_stage_archive_recalls_zero_write",
     "record_lived_episode_to_canonical_memory",
     "settle_lived_episode",
 ]

@@ -1579,7 +1579,7 @@ class FrozenInvariantsAndHygieneTest(unittest.TestCase):
         self.assertEqual(loop_bridge.LIFE_UPDATE_SURFACES, 37)
         plugin_mod = _load_chiyo_plugin_module()
         self.assertEqual(len(plugin_mod._PHONE_AND_WORLD_GUIDANCE), 1199)
-        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 2800)
         self.assertEqual(len(soak_runner.GET_ROUTES), 24)
         self.assertEqual(phone_server.PhoneHTTPServer.request_queue_size, 128)
         self.assertIn("v09_stance", lived_memory_sink.VALID_LIVED_DOMAINS)

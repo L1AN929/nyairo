@@ -3700,6 +3700,11 @@ _ENTITY_BARRIER_SCALAR_KEYS: tuple[str, ...] = (
     "last_outbound_id",
     "pending_outbound_id",
     "frost_id",
+    "keeper_id",
+    "keeper_regular_id",
+    "keeper_witness_id",
+    "witness_id",
+    "heirloom_id",
     "world_anchor",
     "origin_ref",
     "ref",
@@ -4983,10 +4988,36 @@ def enforce_active_representation_lease(
     strictly blocks guarded operations.
     """
     norm_scope = _normalize_rep_scope(scope)
+    now_dt = _parse_dt(_now_iso(now_iso)) or datetime.now(timezone.utc)
+
+    # Unified Forget & anti-resurrection barrier (strictly zero-write).  A fail-closed
+    # integrity problem blocks every guarded read; an active hold/tombstone/V-C seal
+    # blocks the scopes it actually names and leaves unrelated scopes untouched.
+    try:
+        barrier = load_unified_forget_barrier_readonly(day_root)
+    except Exception as exc:
+        barrier = {"fail_closed": True, "integrity_code": type(exc).__name__}
+    if bool(barrier.get("fail_closed")):
+        return {
+            "allowed": False,
+            "reason": "FORGET_BARRIER_FAIL_CLOSED",
+            "scope": norm_scope,
+            "lease_id": None,
+            "integrity_code": str(barrier.get("integrity_code") or "UNKNOWN"),
+            "reason_cn": "遗忘屏障完整性异常，读取一律拒绝",
+        }
+    if bool(barrier.get("barrier_active")) and _candidate_hits_barrier(norm_scope, barrier):
+        return {
+            "allowed": False,
+            "reason": "FORGET_BARRIER_BLOCKED",
+            "scope": norm_scope,
+            "lease_id": None,
+            "reason_cn": "该范围已被遗忘屏障阻止",
+        }
+
     doc, live_present = _load_live_rep_leases_zero_write(day_root)
     if not live_present:
         return {"allowed": True, "reason": "NO_RESTRICTIVE_LEASE", "scope": norm_scope, "lease_id": None}
-    now_dt = _parse_dt(_now_iso(now_iso)) or datetime.now(timezone.utc)
     matched: Optional[Mapping[str, Any]] = None
     for row in doc.get("leases") or []:
         if isinstance(row, Mapping) and str(row.get("scope") or "").strip().lower() == norm_scope:
@@ -5011,6 +5042,9 @@ def enforce_active_representation_lease(
             "lease_id": lid,
             "reason_cn": "该范围的表征权限租约已到期",
         }
+    veto = _live_lease_combined_veto_gate(day_root, matched, now_dt=now_dt)
+    if veto is not None:
+        return veto
     return {
         "allowed": True,
         "reason": "LEASE_ACTIVE",
@@ -5018,6 +5052,80 @@ def enforce_active_representation_lease(
         "lease_id": lid,
         "expires_at": matched.get("expires_at"),
     }
+
+
+def _live_lease_combined_veto_gate(
+    day_root: Path | str,
+    lease_row: Mapping[str, Any],
+    *,
+    now_dt: datetime,
+) -> Optional[dict[str, Any]]:
+    """Zero-write CombinedVeto check for a live representation lease row.
+
+    A live row may carry its own ``vetoed`` marker and/or bind a governance
+    ``grant_id``.  When it does, a revoked, expired, exhausted or missing grant is a
+    veto: the guarded read is refused rather than silently allowed.  A row with no
+    veto marker and no grant binding is unrestricted, so ``None`` is returned and the
+    caller keeps its exact previous verdict.
+    """
+    lid = str(lease_row.get("lease_id") or "")
+    scope = str(lease_row.get("scope") or "")
+    for key in ("vetoed", "veto_active", "combined_veto"):
+        if bool(lease_row.get(key)):
+            return {
+                "allowed": False,
+                "reason": "COMBINED_VETO_ACTIVE",
+                "scope": scope,
+                "lease_id": lid,
+                "reason_cn": str(lease_row.get("veto_reason_cn") or "该范围的联合否决仍然有效"),
+            }
+    grant_id = str(lease_row.get("grant_id") or "").strip()
+    if not grant_id:
+        return None
+    state, _state_exists = _load_state_readonly(day_root)
+    control, _control_exists = _load_control_readonly(day_root)
+    grant = (state.get("leases") or {}).get(grant_id)
+    if not isinstance(grant, Mapping):
+        return {
+            "allowed": False,
+            "reason": "COMBINED_VETO_LEASE_NOT_FOUND",
+            "scope": scope,
+            "lease_id": lid,
+            "grant_id": grant_id,
+        }
+    if (grant.get("revocation") or {}).get("revoked") or grant_id in (
+        control.get("revoked_leases") or {}
+    ):
+        return {
+            "allowed": False,
+            "reason": CODE_LEASE_REVOKED_BEFORE_DISPATCH,
+            "scope": scope,
+            "lease_id": lid,
+            "grant_id": grant_id,
+        }
+    grant_exp = _parse_dt(grant.get("expires_at"))
+    if grant_exp is not None and grant_exp <= now_dt:
+        return {
+            "allowed": False,
+            "reason": "LEASE_EXPIRED",
+            "scope": scope,
+            "lease_id": lid,
+            "grant_id": grant_id,
+        }
+    try:
+        used = int(grant.get("use_count") or 0)
+        max_uses = int(grant.get("max_uses") or 0)
+    except (TypeError, ValueError):
+        used, max_uses = 0, 0
+    if max_uses > 0 and used >= max_uses:
+        return {
+            "allowed": False,
+            "reason": "LEASE_EXHAUSTED",
+            "scope": scope,
+            "lease_id": lid,
+            "grant_id": grant_id,
+        }
+    return None
 
 
 def upsert_or_revoke_representation_lease(

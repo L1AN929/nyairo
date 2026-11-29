@@ -286,7 +286,7 @@ def validate_world_doc(doc: Any) -> dict[str, Any]:
             f"当前生成器是 {GENERATOR_VERSION}；版本不匹配，拒绝静默替换世界"
         )
     _require_text(doc["description"], "description", maximum=400)
-    return {
+    out: dict[str, Any] = {
         "schema_version": doc["schema_version"],
         "world_id": world_id,
         "name": name,
@@ -296,6 +296,121 @@ def validate_world_doc(doc: Any) -> dict[str, Any]:
         "generator_version": doc["generator_version"],
         "description": doc["description"].strip(),
     }
+    if "local_bylaws" in doc and doc["local_bylaws"] is not None:
+        out["local_bylaws"] = validate_local_bylaws(doc["local_bylaws"], "world.local_bylaws")
+    if "blank_lot_evolution" in doc and doc["blank_lot_evolution"] is not None:
+        out["blank_lot_evolution"] = validate_blank_lot_evolution(
+            doc["blank_lot_evolution"], "world.blank_lot_evolution"
+        )
+    return out
+
+
+VALID_SUPPLY_LIFELINES: tuple[str, ...] = (
+    "island_ferry_0900",
+    "midnight_freight_2330",
+)
+
+VALID_TOWN_BIORHYTHMS: tuple[str, ...] = (
+    "siesta_bamboo_curtain_13_15",
+    "early_mist_market_0530",
+)
+
+VALID_TRUST_CORNER_PLANT_ITEMS: frozenset[str] = frozenset({
+    "figs",
+    "bamboo_shoots",
+    "lemongrass",
+})
+
+_FORBIDDEN_BYLAW_ANIMAL_TOKENS: tuple[str, ...] = (
+    "\u9c7c",
+    "\u8089",
+    "\u867e",
+    "\u87f9",
+    "\u57f9\u6839",
+    "\u706b\u817f",
+    "\u6392\u9aa8",
+    "\u70e4\u9e2d",
+    "\u725b\u8169",
+    "\u6d77\u9c9c",
+)
+
+
+def _check_no_animal_tokens_recursive(node: Any, where: str) -> None:
+    if isinstance(node, str):
+        for tok in _FORBIDDEN_BYLAW_ANIMAL_TOKENS:
+            if tok in node:
+                raise WorldPackageError(f"{where} 违反纯植物契约，包含禁用的荤腥词项")
+    elif isinstance(node, Mapping):
+        for k, v in node.items():
+            _check_no_animal_tokens_recursive(k, where)
+            _check_no_animal_tokens_recursive(v, f"{where}.{k}")
+    elif isinstance(node, (list, tuple)):
+        for idx, item in enumerate(node):
+            _check_no_animal_tokens_recursive(item, f"{where}[{idx}]")
+
+
+def validate_local_bylaws(raw: Any, where: str = "world.local_bylaws") -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise WorldPackageError(f"{where} 必须是 JSON 对象")
+    supply = _require_text(raw.get("supply_lifeline"), f"{where}.supply_lifeline", maximum=64)
+    if supply not in VALID_SUPPLY_LIFELINES:
+        raise WorldPackageError(
+            f"{where}.supply_lifeline {supply!r} 不在允许集合 {list(VALID_SUPPLY_LIFELINES)} 中"
+        )
+    biorhythm = _require_text(raw.get("town_biorhythm"), f"{where}.town_biorhythm", maximum=64)
+    if biorhythm not in VALID_TOWN_BIORHYTHMS:
+        raise WorldPackageError(
+            f"{where}.town_biorhythm {biorhythm!r} 不在允许集合 {list(VALID_TOWN_BIORHYTHMS)} 中"
+        )
+    arcade = raw.get("rain_covered_arcade")
+    if not isinstance(arcade, (bool, Mapping)):
+        raise WorldPackageError(f"{where}.rain_covered_arcade 必须是布尔值或配置对象")
+    trust = raw.get("street_trust_corners")
+    if not isinstance(trust, Mapping):
+        raise WorldPackageError(f"{where}.street_trust_corners 必须是 JSON 对象")
+    seasonal_items = trust.get("seasonal_items")
+    if not isinstance(seasonal_items, list) or not seasonal_items:
+        raise WorldPackageError(f"{where}.street_trust_corners.seasonal_items 必须是非空列表")
+    cleaned_items: list[str] = []
+    for idx, item in enumerate(seasonal_items):
+        item_id = _require_text(item, f"{where}.street_trust_corners.seasonal_items[{idx}]", maximum=48)
+        if item_id not in VALID_TRUST_CORNER_PLANT_ITEMS:
+            raise WorldPackageError(
+                f"{where}.street_trust_corners.seasonal_items[{idx}] {item_id!r} 不在植物白名单中"
+            )
+        cleaned_items.append(item_id)
+    _check_no_animal_tokens_recursive(raw, where)
+
+    normalized: dict[str, Any] = json.loads(json.dumps(dict(raw), ensure_ascii=False))
+    normalized["supply_lifeline"] = supply
+    normalized["town_biorhythm"] = biorhythm
+    normalized["street_trust_corners"]["seasonal_items"] = cleaned_items
+    if isinstance(normalized.get("town_biorhythm_config"), dict):
+        min_open = int(normalized["town_biorhythm_config"].get("min_all_night_open_spots", 1) or 0)
+        if min_open < 1:
+            raise WorldPackageError(f"{where}.town_biorhythm_config.min_all_night_open_spots 必须 >= 1")
+    return normalized
+
+
+def validate_blank_lot_evolution(raw: Any, where: str = "world.blank_lot_evolution") -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise WorldPackageError(f"{where} 必须是 JSON 对象")
+    spot_id = validate_id(raw.get("spot_id", "blank_grove"), f"{where}.spot_id", maximum=MAX_LOCATION_ID_LENGTH)
+    days_th = _require_int(raw.get("days_lived_threshold", 14), f"{where}.days_lived_threshold", minimum=1, maximum=365)
+    visits_th = _require_int(raw.get("visits_threshold", 5), f"{where}.visits_threshold", minimum=1, maximum=100)
+    outcomes = raw.get("outcomes")
+    if not isinstance(outcomes, Mapping):
+        raise WorldPackageError(f"{where}.outcomes 必须是 JSON 对象")
+    required_outcomes = {"reading_pavilion", "picnic_stone_table", "sunny_cat_steps"}
+    missing_outcomes = required_outcomes - set(outcomes)
+    if missing_outcomes:
+        raise WorldPackageError(f"{where}.outcomes 缺少归宿定义: {sorted(missing_outcomes)}")
+    _check_no_animal_tokens_recursive(raw, where)
+    normalized: dict[str, Any] = json.loads(json.dumps(dict(raw), ensure_ascii=False))
+    normalized["spot_id"] = spot_id
+    normalized["days_lived_threshold"] = days_th
+    normalized["visits_threshold"] = visits_th
+    return normalized
 
 
 def validate_location(entry: Any, index: int) -> dict[str, Any]:
@@ -1444,6 +1559,9 @@ __all__ = [
     "SCENE_SCHEMA",
     "TOPOLOGY_SCHEMA",
     "VALID_LOCATION_KINDS",
+    "VALID_SUPPLY_LIFELINES",
+    "VALID_TOWN_BIORHYTHMS",
+    "VALID_TRUST_CORNER_PLANT_ITEMS",
     "WorldPackageError",
     "WORLD_SCHEMA",
     "build_manifest",
@@ -1453,8 +1571,10 @@ __all__ = [
     "normalize_sale_spec",
     "package_summary",
     "validate_ambient_doc",
+    "validate_blank_lot_evolution",
     "validate_content_doc",
     "validate_id",
+    "validate_local_bylaws",
     "validate_location",
     "validate_npcs_doc",
     "validate_navigation_doc",

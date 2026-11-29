@@ -153,7 +153,12 @@ class TestV05Step4ChannelsWorkbenchAndGenesis(unittest.TestCase):
             builder_mod.migrate_cross_town_suitcase({**bundle, "api_key": "sk-bad"}, target_town_id="x")
 
         # World editor server auto-binds default_original_dir when active_world is attached
-        import server as editor_server
+        import importlib.util as _ilu
+
+        _ed_spec = _ilu.spec_from_file_location("world_editor_server_step4", str(EDITOR_DIR / "server.py"))
+        assert _ed_spec is not None and _ed_spec.loader is not None
+        editor_server = _ilu.module_from_spec(_ed_spec)
+        _ed_spec.loader.exec_module(editor_server)
 
         with tempfile.TemporaryDirectory() as tmp:
             pkg_dir = Path(tmp) / "apt_orig"
@@ -220,7 +225,7 @@ class TestV05Step4ChannelsWorkbenchAndGenesis(unittest.TestCase):
 
     def test_frozen_life_update_surfaces_count_and_bridge_budget_preserved(self) -> None:
         self.assertEqual(len(phone_tool.LIFE_UPDATE_SURFACES), 37)
-        self.assertEqual(bridge_mod.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(bridge_mod.MAX_LIVED_CONTEXT_CHARS, 2800)
 
 
 if __name__ == "__main__":

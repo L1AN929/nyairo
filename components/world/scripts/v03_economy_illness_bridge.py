@@ -82,6 +82,14 @@ except Exception:  # pragma: no cover - direct script path fallback
         v08_matter = None  # type: ignore[assignment]
 
 try:
+    from components.world.scripts import v05_town_livelihood as _town_livelihood
+except Exception:  # pragma: no cover - direct script path fallback
+    try:
+        import v05_town_livelihood as _town_livelihood  # type: ignore[no-redef]
+    except Exception:  # pragma: no cover
+        _town_livelihood = None  # type: ignore[assignment]
+
+try:
     from components.life.scripts import state_tx_guard as _tx
 except Exception:  # pragma: no cover - flat import fallback
     _LIFE_SCRIPTS_DIR = REPO_ROOT / "components" / "life" / "scripts"
@@ -108,6 +116,11 @@ TIGHT_MARGIN_BUFFER_CENTS = 800
 SINGLE_STIPEND_CAP_CENTS = 5_000
 DAILY_STIPEND_CAP_CENTS = 10_000
 DAILY_STIPEND_MAX_OFFERS = 3
+# GAP-05 anti-pestering limits (rolling committed escrows, not calendar periods).
+ROLLING_30D_STIPEND_CAP_CENTS = 30_000
+DECLINE_BAN_THRESHOLD = 3
+DECLINE_BAN_WINDOW_DAYS = 7
+DECLINE_COOLDOWN_HOURS = 24
 ESCROW_EXPIRY_HOURS = 72
 
 GIFT_ESCROW_TTL_HOURS = 72
@@ -345,6 +358,49 @@ OUTBOUND_STATUSES: tuple[str, ...] = (
     "WITHDRAWN",
 )
 OUTBOUND_DELIVERY_MODES: tuple[str, ...] = ("legacy_simulated", "honest_outbox")
+PRIVACY_CLASSES: tuple[str, ...] = (
+    "PC0_PUBLIC",
+    "PC1_PARTNER_SHARED",
+    "PC2_PRIVATE_LIFE",
+    "PC3_INTIMATE",
+    "PC4_SECRET_SYSTEM",
+)
+_OUTBOUND_FORBIDDEN_CUES: tuple[str, ...] = (
+    "高潮",
+    "做爱",
+    "裸露",
+    "性爱",
+    "生殖器",
+    "自慰",
+    "api_key",
+    "sk-",
+    "phone-capability",
+)
+
+
+def privacy_allows(
+    privacy_class: str,
+    channel: str,
+    *,
+    text: str = "",
+    provenance_refs: Optional[Sequence[str]] = None,
+) -> tuple[bool, str]:
+    """Fail-closed outbound privacy gate enforcing Ch.10/GAP-03 PC0..PC4 bounds."""
+
+    cls = str(privacy_class or "").strip().upper()
+    if cls not in PRIVACY_CLASSES:
+        return False, "INVALID_PRIVACY_CLASS"
+    if cls in ("PC3_INTIMATE", "PC4_SECRET_SYSTEM"):
+        return False, "INTIMATE_OR_SECRET_OUTBOUND_FORBIDDEN"
+    low_txt = str(text or "").lower()
+    if any(cue in str(text or "") or cue in low_txt for cue in _OUTBOUND_FORBIDDEN_CUES):
+        return False, "INTIMATE_OR_SECRET_OUTBOUND_FORBIDDEN"
+    ch = str(channel or "").strip()
+    if cls == "PC2_PRIVATE_LIFE" and ch != "desktop_note":
+        return False, "PC2_EXTERNAL_CHANNEL_FORBIDDEN"
+    if provenance_refs is not None and not isinstance(provenance_refs, (list, tuple)):
+        return False, "INVALID_PROVENANCE_REFS"
+    return True, "ALLOWED"
 OUTBOUND_ACK_ACTIONS: tuple[str, ...] = (
     "claim",
     "ack_delivered",
@@ -697,9 +753,13 @@ def default_ecology_state() -> dict[str, Any]:
 
 def read_stored_ecology_zero_write(day_root: Path | str) -> tuple[dict[str, Any], Optional[str]]:
     """Read local ecology state without creating any directory, lock, or file."""
-    path = ecology_state_path(day_root)
-    if path.exists() and path.is_symlink():
-        return default_ecology_state(), "V03_ECOLOGY_STATE_SYMLINK"
+    raw_root = Path(day_root)
+    path = ecology_state_path(raw_root)
+    try:
+        if raw_root.is_symlink() or path.parent.is_symlink() or path.is_symlink():
+            return default_ecology_state(), "V03_ECOLOGY_STATE_SYMLINK"
+    except OSError:
+        return default_ecology_state(), "V03_ECOLOGY_STATE_UNREADABLE"
     try:
         raw_text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -727,8 +787,13 @@ def read_stored_ecology_zero_write(day_root: Path | str) -> tuple[dict[str, Any]
 
 
 def _resolve_subject_ref_zero_write(day_root: Path) -> str:
+    try:
+        if day_root.is_symlink():
+            return DEFAULT_SUBJECT_REF
+    except OSError:
+        return DEFAULT_SUBJECT_REF
     for candidate in (day_root / "phone" / "instance.json", day_root / "instance.json"):
-        if candidate.is_file() and not candidate.is_symlink():
+        if candidate.is_file() and not candidate.is_symlink() and not candidate.parent.is_symlink():
             try:
                 doc = json.loads(candidate.read_text(encoding="utf-8"))
                 if isinstance(doc, Mapping) and isinstance(doc.get("subject"), str) and doc["subject"].strip():
@@ -736,7 +801,7 @@ def _resolve_subject_ref_zero_write(day_root: Path) -> str:
             except Exception:
                 pass
     char_file = day_root / "phone" / "character_pack_state.json"
-    if char_file.is_file() and not char_file.is_symlink():
+    if char_file.is_file() and not char_file.is_symlink() and not char_file.parent.is_symlink():
         try:
             doc = json.loads(char_file.read_text(encoding="utf-8"))
             pack_doc = doc.get("pack_doc") if isinstance(doc, Mapping) else None
@@ -1217,6 +1282,7 @@ def _derive_economy_numbers(
 ) -> dict[str, int]:
     base_cents = int(upstream_wallet["base_balance_cents"])
     self_earned = 0
+    town_livelihood_earned = 0
     stipend_accepted = 0
     self_spent = 0
     stipend_spent = 0
@@ -1227,6 +1293,9 @@ def _derive_economy_numbers(
         kind = entry.get("entry_kind")
         if kind == "INDEPENDENT_WORK_CREDIT":
             self_earned += amt
+        elif kind == "TOWN_LIVELIHOOD_CREDIT":
+            self_earned += amt
+            town_livelihood_earned += amt
         elif kind == "PARTNER_STIPEND_ESCROW_RELEASE":
             stipend_accepted += amt
         elif kind == "INDEPENDENT_PURCHASE_DEBIT":
@@ -1249,6 +1318,7 @@ def _derive_economy_numbers(
     return {
         "base_wallet_cents": base_cents,
         "self_earned_cents": self_earned,
+        "town_livelihood_earned_cents": town_livelihood_earned,
         "independent_earnings_total_cents": self_earned,
         "subject_personal_cents": subject_personal,
         "partner_stipend_accepted_cents": gift_seed + stipend_accepted,
@@ -1257,6 +1327,7 @@ def _derive_economy_numbers(
         "partner_gift_balance_cents": gift_balance,
         "self_spent_cents": self_spent,
         "independent_purchases_total_cents": self_spent,
+        "wallet_cents": available,
         "available_balance_cents": available,
         "escrow_pending_cents": escrow_pending,
         "living_floor_cents": living_floor,
@@ -1617,6 +1688,7 @@ def project_v03_ecology(
         "wallet_split": wallet_split,
         "base_wallet_cents": nums["base_wallet_cents"],
         "self_earned_cents": nums["self_earned_cents"],
+        "town_livelihood_earned_cents": nums["town_livelihood_earned_cents"],
         "independent_earnings_total_cents": nums["independent_earnings_total_cents"],
         "subject_personal_cents": nums["subject_personal_cents"],
         "partner_stipend_accepted_cents": nums["partner_stipend_accepted_cents"],
@@ -1624,6 +1696,7 @@ def project_v03_ecology(
         "gift_balance_cents": nums["gift_balance_cents"],
         "partner_gift_balance_cents": nums["partner_gift_balance_cents"],
         "self_spent_cents": nums["self_spent_cents"],
+        "wallet_cents": nums["wallet_cents"],
         "available_balance_cents": nums["available_balance_cents"],
         "escrow_pending_cents": nums["escrow_pending_cents"],
         "living_floor_cents": nums["living_floor_cents"],
@@ -1850,6 +1923,21 @@ def project_v03_ecology(
         },
     }
 
+    town_livelihood_proj: Optional[dict[str, Any]] = None
+    if _town_livelihood is not None:
+        town_livelihood_proj = _town_livelihood.read_town_livelihood_zero_write(
+            root_path,
+            now_iso=effective_now_iso,
+        )
+
+    data_proj: dict[str, Any] = {
+        "economy": economy_proj,
+        "illness": illness_proj,
+        "reality_bridge": reality_bridge_proj,
+    }
+    if town_livelihood_proj is not None:
+        data_proj["town_livelihood"] = town_livelihood_proj
+
     envelope: dict[str, Any] = {
         "ok": True,
         "status": "ok",
@@ -1861,11 +1949,7 @@ def project_v03_ecology(
         "state_status": "available" if state_reason is None else "degraded",
         "state_reason_code": state_reason,
         "llm_calls": 0,
-        "data": {
-            "economy": economy_proj,
-            "illness": illness_proj,
-            "reality_bridge": reality_bridge_proj,
-        },
+        "data": data_proj,
     }
     if last_receipt is not None:
         envelope["command_status"] = last_receipt["outcome"]
@@ -2861,15 +2945,54 @@ def _apply_v03_ecology_command_locked(
         today_str = _wall_day_str(now_dt)
         today_total = 0
         today_count = 0
-        for existing_esc in (eco.get("stipend_escrow") or {}).values():
+        rolling_30d_cents = 0
+        latest_decline_dt: Optional[datetime] = None
+        latest_decline_cents = 0
+        decided_escrows: list[tuple[datetime, str, str, int]] = []
+        for esc_key, existing_esc in (eco.get("stipend_escrow") or {}).items():
             if not isinstance(existing_esc, Mapping):
                 continue
-            if existing_esc.get("offered_day") == today_str and existing_esc.get("status") in {
-                "PENDING_ESCROW",
-                "ACCEPTED",
-            }:
-                today_total += int(existing_esc.get("amount_cents") or 0)
+            status = str(existing_esc.get("status") or "").upper()
+
+            # GAP-05: every non-withdrawn offer made today consumes an offer slot,
+            # so declined / expired offers cannot be replayed to exceed the daily cap.
+            if existing_esc.get("offered_day") == today_str and not status.startswith("WITHDRAWN"):
                 today_count += 1
+
+            if status in {"PENDING_ESCROW", "ACCEPTED"}:
+                if existing_esc.get("offered_day") == today_str:
+                    today_total += int(existing_esc.get("amount_cents") or 0)
+                offered_dt = _parse_stored_iso(existing_esc.get("offered_at"))
+                if offered_dt is not None and now_dt - offered_dt <= timedelta(days=30):
+                    rolling_30d_cents += int(existing_esc.get("amount_cents") or 0)
+
+            if status == "ACCEPTED" or status.startswith("DECLINED"):
+                decided_dt = _parse_stored_iso(
+                    existing_esc.get("decided_at") or existing_esc.get("offered_at")
+                )
+                if decided_dt is not None:
+                    esc_cents = int(existing_esc.get("amount_cents") or 0)
+                    decided_escrows.append(
+                        (
+                            decided_dt,
+                            str(existing_esc.get("escrow_id") or esc_key),
+                            status,
+                            esc_cents,
+                        )
+                    )
+                    if status.startswith("DECLINED") and (
+                        latest_decline_dt is None or decided_dt > latest_decline_dt
+                    ):
+                        latest_decline_dt = decided_dt
+                        latest_decline_cents = esc_cents
+
+        decided_escrows.sort(key=lambda item: (item[0], item[1]))
+        consecutive_declines: list[tuple[datetime, int]] = []
+        for decided_dt, _eid, decided_status, decided_cents in reversed(decided_escrows):
+            if decided_status.startswith("DECLINED"):
+                consecutive_declines.append((decided_dt, decided_cents))
+            else:
+                break
 
         if today_total + amount_cents > DAILY_STIPEND_CAP_CENTS or today_count >= DAILY_STIPEND_MAX_OFFERS:
             raise V03ConflictError(
@@ -2879,9 +3002,63 @@ def _apply_v03_ecology_command_locked(
                     "daily_cap_cents": DAILY_STIPEND_CAP_CENTS,
                     "daily_max_offers": DAILY_STIPEND_MAX_OFFERS,
                     "today_committed_cents": today_total,
+                    "today_offer_count": today_count,
                     "requested_cents": amount_cents,
                 },
             )
+
+        if rolling_30d_cents + amount_cents > ROLLING_30D_STIPEND_CAP_CENTS:
+            raise V03ConflictError(
+                "STIPEND_CAP_EXCEEDED",
+                details={
+                    "cap_kind": "rolling_30d",
+                    "rolling_30d_cap_cents": ROLLING_30D_STIPEND_CAP_CENTS,
+                    "rolling_30d_committed_cents": rolling_30d_cents,
+                    "requested_cents": amount_cents,
+                    "mood_delta_forbidden": True,
+                },
+            )
+
+        if len(consecutive_declines) >= DECLINE_BAN_THRESHOLD:
+            newest_decline_dt = consecutive_declines[0][0]
+            nth_decline_dt = consecutive_declines[DECLINE_BAN_THRESHOLD - 1][0]
+            ban_window = timedelta(days=DECLINE_BAN_WINDOW_DAYS)
+            if (
+                newest_decline_dt - nth_decline_dt <= ban_window
+                and now_dt - newest_decline_dt < ban_window
+            ):
+                raise V03ConflictError(
+                    "STIPEND_CAP_EXCEEDED",
+                    details={
+                        "cap_kind": "decline_ban_7d",
+                        "declines_in_7d": len(consecutive_declines),
+                        "consecutive_declines": len(consecutive_declines),
+                        "decline_ban_threshold": DECLINE_BAN_THRESHOLD,
+                        "ban_window_days": DECLINE_BAN_WINDOW_DAYS,
+                        "ban_until": format_wall_iso(newest_decline_dt + ban_window),
+                        "requested_cents": amount_cents,
+                        "mood_delta_forbidden": True,
+                    },
+                )
+
+        if latest_decline_dt is not None:
+            elapsed = now_dt - latest_decline_dt
+            cooldown = timedelta(hours=DECLINE_COOLDOWN_HOURS)
+            if elapsed < cooldown:
+                raise V03ConflictError(
+                    "STIPEND_CAP_EXCEEDED",
+                    details={
+                        "cap_kind": "decline_cooldown_24h",
+                        "declined_at": format_wall_iso(latest_decline_dt),
+                        "declined_cents": latest_decline_cents,
+                        "cooldown_hours": DECLINE_COOLDOWN_HOURS,
+                        "hours_remaining": round(
+                            (cooldown - elapsed).total_seconds() / 3600.0, 3
+                        ),
+                        "requested_cents": amount_cents,
+                        "mood_delta_forbidden": True,
+                    },
+                )
 
         escrow_id = _stable_id("escrow", amount_cents, op_key or effective_now_iso, state["revision"])
         expires_iso = format_wall_iso(now_dt + timedelta(hours=ESCROW_EXPIRY_HOURS))
@@ -3946,6 +4123,32 @@ def _apply_v03_ecology_command_locked(
         if delivery_mode not in OUTBOUND_DELIVERY_MODES:
             raise V03ValidationError("INVALID_DELIVERY_MODE")
 
+        privacy_class = (
+            _clean_str(payload["privacy_class"], field="privacy_class", max_len=32).upper()
+            if payload.get("privacy_class") is not None
+            else "PC1_PARTNER_SHARED"
+        )
+        raw_prov = payload.get("provenance_refs")
+        prov_refs: list[str] = []
+        if raw_prov is not None:
+            if not isinstance(raw_prov, list) or len(raw_prov) > 8:
+                raise V03ValidationError("INVALID_PROVENANCE_REFS")
+            for item in raw_prov:
+                prov_refs.append(_clean_str(item, field="provenance_ref", max_len=80))
+        priv_ok, priv_reason = privacy_allows(
+            privacy_class,
+            channel,
+            text=text,
+            provenance_refs=prov_refs,
+        )
+        if not priv_ok:
+            if priv_reason in ("INVALID_PRIVACY_CLASS", "INVALID_PROVENANCE_REFS"):
+                raise V03ValidationError(priv_reason)
+            raise V03ConflictError(
+                priv_reason,
+                details={"privacy_class": privacy_class, "channel": channel},
+            )
+
         # Anti-blind-retry check against unresolved UNKNOWN outbound with identical channel+text
         norm_text_hash = _stable_hash(channel, " ".join(text.split()), length=24)
         for existing_out in rb.get("outbound_records") or []:
@@ -4193,7 +4396,11 @@ def _apply_v03_ecology_command_locked(
                 else "partner_desktop"
             ),
             "reason_kind": reason_kind,
+            "privacy_class": privacy_class,
+            "provenance_refs": prov_refs,
+            "audit_text_redacted": True,
             "text": text,
+            "text_sha256": _stable_hash("outbound", text, length=16),
             "line_count": len(lines),
             "content_dedup_hash": norm_text_hash,
             "delivery_mode": delivery_mode,
@@ -4565,6 +4772,269 @@ def _apply_v03_ecology_command_locked(
 # ---------------------------------------------------------------------------
 
 
+TOWN_LIVELIHOOD_SOURCE_KINDS: tuple[str, ...] = (
+    "booklet_royalty",
+    "bookstore_consignment",
+    "idle_item_trade_in",
+)
+
+
+def credit_town_livelihood_cents(
+    day_root: Path | str,
+    *,
+    source_kind: str,
+    ref_id: str,
+    amount_cents: int,
+    title_cn: str,
+    operation_key: Optional[str] = None,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Atomically credit Ch.129 gentle town livelihood proceeds into ``wallet_cents`` without double-crediting."""
+    root_path = Path(day_root)
+    clean_source = _clean_str(source_kind, field="source_kind", max_len=64).lower()
+    if clean_source not in TOWN_LIVELIHOOD_SOURCE_KINDS:
+        raise V03ValidationError(
+            "INVALID_LIVELIHOOD_SOURCE_KIND",
+            details={"source_kind": clean_source, "allowed_kinds": list(TOWN_LIVELIHOOD_SOURCE_KINDS)},
+        )
+    clean_ref = _clean_id(ref_id, field="ref_id")
+    clean_title = _clean_str(title_cn, field="title_cn", max_len=120)
+
+    if isinstance(amount_cents, bool) or not isinstance(amount_cents, int) or amount_cents < 0 or amount_cents > MAX_SINGLE_WORK_PAY_CENTS:
+        raise V03ValidationError("INVALID_POSITIVE_INT:amount_cents")
+
+    now_dt = parse_iso_moment(now_iso)
+    effective_now_iso = format_wall_iso(now_dt)
+    op_key: Optional[str] = _clean_id(operation_key, field="operation_key") if operation_key is not None else None
+
+    eco_path = ecology_state_path(root_path)
+    if (
+        (root_path.exists() and root_path.is_symlink())
+        or (eco_path.parent.exists() and eco_path.parent.is_symlink())
+        or eco_path.is_symlink()
+    ):
+        raise V03PermissionError("SYMLINK_PATH_FORBIDDEN")
+
+    pre_state, pre_reason = read_stored_ecology_zero_write(root_path)
+    if pre_reason == "V03_ECOLOGY_STATE_SYMLINK":
+        raise V03PermissionError("SYMLINK_PATH_FORBIDDEN")
+    if pre_reason is not None:
+        raise V03ConflictError(pre_reason)
+
+    if amount_cents == 0:
+        upstream_wallet = _read_upstream_wallet_zero_write(root_path)
+        nums = _derive_economy_numbers(pre_state["economy"], upstream_wallet)
+        return {
+            "ok": True,
+            "status": "noop",
+            "command_status": "NOOP_ZERO_AMOUNT",
+            "idempotent_replay": False,
+            "already_credited": False,
+            "source_kind": clean_source,
+            "ref_id": clean_ref,
+            "amount_cents": 0,
+            "credited_cents": 0,
+            "wallet_cents": nums["available_balance_cents"],
+            "available_balance_cents": nums["available_balance_cents"],
+            "self_earned_cents": nums["self_earned_cents"],
+            "settlement_transaction_id": None,
+            "revision": int(pre_state.get("revision") or 0),
+            "mood_delta_forbidden": True,
+            "llm_calls": 0,
+        }
+
+    semantic_payload = {
+        "source_kind": clean_source,
+        "ref_id": clean_ref,
+        "amount_cents": int(amount_cents),
+        "title_cn": clean_title,
+    }
+    computed_fp = compute_intent_fingerprint("credit_town_livelihood_cents", "subject", semantic_payload)
+
+    with _tx.state_file_lock(eco_path):
+        state, state_reason = read_stored_ecology_zero_write(root_path)
+        if state_reason == "V03_ECOLOGY_STATE_SYMLINK":
+            raise V03PermissionError("SYMLINK_PATH_FORBIDDEN")
+        if state_reason is not None:
+            raise V03ConflictError(state_reason)
+
+        upstream_wallet = _read_upstream_wallet_zero_write(root_path)
+        eco = state["economy"]
+        receipts_map: dict[str, Any] = state.setdefault("operation_receipts", {})
+
+        if op_key is not None and op_key in receipts_map:
+            prior = receipts_map[op_key]
+            if prior.get("intent_fingerprint") != computed_fp:
+                raise V03ConflictError(
+                    "OPERATION_FINGERPRINT_MISMATCH",
+                    details={"operation_key": op_key, "stored_action": prior.get("action")},
+                )
+            nums_dup = _derive_economy_numbers(eco, upstream_wallet)
+            return {
+                "ok": True,
+                "status": "already_applied",
+                "command_status": "DUPLICATE",
+                "idempotent_replay": True,
+                "already_credited": True,
+                "source_kind": clean_source,
+                "ref_id": clean_ref,
+                "amount_cents": int(amount_cents),
+                "credited_cents": 0,
+                "wallet_cents": nums_dup["available_balance_cents"],
+                "available_balance_cents": nums_dup["available_balance_cents"],
+                "self_earned_cents": nums_dup["self_earned_cents"],
+                "settlement_transaction_id": prior.get("settlement_transaction_id"),
+                "revision": int(state.get("revision") or 0),
+                "mood_delta_forbidden": True,
+                "llm_calls": 0,
+            }
+
+        for existing_le in eco.get("ledger_entries") or []:
+            if not isinstance(existing_le, Mapping):
+                continue
+            if (
+                existing_le.get("entry_kind") == "TOWN_LIVELIHOOD_CREDIT"
+                and existing_le.get("livelihood_source_kind") == clean_source
+                and existing_le.get("work_ref") == clean_ref
+            ):
+                if int(existing_le.get("amount_cents") or 0) != int(amount_cents):
+                    raise V03ConflictError(
+                        "LIVELIHOOD_REF_CONFLICT",
+                        details={"source_kind": clean_source, "ref_id": clean_ref},
+                    )
+                nums_existing = _derive_economy_numbers(eco, upstream_wallet)
+                return {
+                    "ok": True,
+                    "status": "already_applied",
+                    "command_status": "DUPLICATE",
+                    "idempotent_replay": True,
+                    "already_credited": True,
+                    "source_kind": clean_source,
+                    "ref_id": clean_ref,
+                    "amount_cents": int(amount_cents),
+                    "credited_cents": 0,
+                    "wallet_cents": nums_existing["available_balance_cents"],
+                    "available_balance_cents": nums_existing["available_balance_cents"],
+                    "self_earned_cents": nums_existing["self_earned_cents"],
+                    "settlement_transaction_id": existing_le.get("transaction_id"),
+                    "revision": int(state.get("revision") or 0),
+                    "mood_delta_forbidden": True,
+                    "llm_calls": 0,
+                }
+
+        tx_id = _stable_id("livelihood_tx", clean_source, clean_ref, op_key or effective_now_iso)
+        entry: dict[str, Any] = {
+            "transaction_id": tx_id,
+            "entry_kind": "TOWN_LIVELIHOOD_CREDIT",
+            "livelihood_source_kind": clean_source,
+            "direction": "CREDIT",
+            "amount_cents": int(amount_cents),
+            "work_ref": clean_ref,
+            "title": clean_title,
+            "acquired_by": "self",
+            "occurred_at": effective_now_iso,
+            "operation_key": op_key,
+            "deadline_pressure": False,
+            "missed_day_penalty": 0,
+            "intimacy_bearing": False,
+            "appraisal_excluded": True,
+            "mood_delta_forbidden": True,
+        }
+        eco["ledger_entries"] = [*(eco.get("ledger_entries") or []), entry][-MAX_LEDGER_ENTRIES:]
+
+        derived_nums = _derive_economy_numbers(eco, upstream_wallet)
+        next_rev = int(state.get("revision") or 0) + 1
+        state["revision"] = next_rev
+        state["updated_at"] = effective_now_iso
+
+        receipt_obj: dict[str, Any] = {
+            "receipt_id": _stable_id("rcpt", "credit_town_livelihood_cents", op_key or next_rev, effective_now_iso),
+            "action": "credit_town_livelihood_cents",
+            "actor_side": "subject",
+            "operation_key": op_key,
+            "intent_fingerprint": computed_fp,
+            "outcome": "APPLIED",
+            "owner_revision": next_rev,
+            "recorded_at": effective_now_iso,
+            "reason_code": None,
+            "settlement_transaction_id": tx_id,
+            "credited_cents": int(amount_cents),
+            "source_kind": clean_source,
+            "ref_id": clean_ref,
+        }
+        if op_key is not None:
+            receipts_map[op_key] = copy.deepcopy(receipt_obj)
+            if len(receipts_map) > MAX_OPERATION_RECEIPTS:
+                oldest_key = next(iter(receipts_map))
+                if oldest_key != op_key:
+                    receipts_map.pop(oldest_key, None)
+
+        _atomic_write_json(eco_path, state)
+
+        try:
+            sync_paths = _instance_paths.resolve_instance_paths(root_path)
+            for cand_home in (
+                sync_paths.world_home,
+                sync_paths.day_root / "one-day" / "world-home",
+                root_path,
+                root_path / "world",
+                root_path / "world-home",
+            ):
+                if (cand_home / "state" / "world_property_economy.json").is_file():
+                    import world_property_economy as wpe  # type: ignore
+
+                    recent_mirror: list[dict[str, Any]] = []
+                    for le in (eco.get("ledger_entries") or [])[-16:]:
+                        if not isinstance(le, Mapping):
+                            continue
+                        ek = str(le.get("entry_kind") or "v03_ledger")
+                        acc_id = (
+                            "gift_partner"
+                            if ek in {"PARTNER_STIPEND_ESCROW_RELEASE", "PARTNER_STIPEND_PURCHASE_DEBIT"}
+                            else "main"
+                        )
+                        recent_mirror.append({
+                            "entry_id": str(le.get("transaction_id") or "v03-entry"),
+                            "kind": ek.lower().replace("_", "-"),
+                            "account_id": acc_id,
+                            "direction": str(le.get("direction") or "CREDIT"),
+                            "amount_jpy": int(le.get("amount_cents") or 0),
+                            "recorded_at": str(le.get("occurred_at") or effective_now_iso),
+                        })
+                    wpe.sync_v03_ecology_mirror(
+                        hermes_home=cand_home,
+                        ecology_revision=next_rev,
+                        self_earned_jpy=derived_nums["independent_earnings_total_cents"],
+                        self_spent_jpy=derived_nums["independent_purchases_total_cents"],
+                        gift_balance_jpy=derived_nums["gift_balance_cents"],
+                        living_floor_jpy=derived_nums["living_floor_cents"],
+                        recent_v03_entries=recent_mirror,
+                        synced_at=effective_now_iso,
+                    )
+                    break
+        except Exception:
+            pass
+
+        return {
+            "ok": True,
+            "status": "applied",
+            "command_status": "APPLIED",
+            "idempotent_replay": False,
+            "already_credited": False,
+            "source_kind": clean_source,
+            "ref_id": clean_ref,
+            "amount_cents": int(amount_cents),
+            "credited_cents": int(amount_cents),
+            "wallet_cents": derived_nums["available_balance_cents"],
+            "available_balance_cents": derived_nums["available_balance_cents"],
+            "self_earned_cents": derived_nums["self_earned_cents"],
+            "settlement_transaction_id": tx_id,
+            "revision": next_rev,
+            "mood_delta_forbidden": True,
+            "llm_calls": 0,
+        }
+
+
 def complete_independent_work(
     day_root: Path | str,
     *,
@@ -4771,6 +5241,8 @@ def attempt_proactive_outbound(
     expires_at: Optional[str] = None,
     trigger_kind: Optional[str] = None,
     fact_ref: Optional[str] = None,
+    privacy_class: str = "PC1_PARTNER_SHARED",
+    provenance_refs: Optional[Sequence[str]] = None,
     now_iso: Optional[str] = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
@@ -4780,6 +5252,10 @@ def attempt_proactive_outbound(
         "reason_kind": reason_kind,
         "simulated_transport_outcome": simulated_transport_outcome,
     }
+    if privacy_class != "PC1_PARTNER_SHARED":
+        body["privacy_class"] = privacy_class
+    if provenance_refs is not None:
+        body["provenance_refs"] = list(provenance_refs)
     if delivery_mode != "legacy_simulated":
         body["delivery_mode"] = delivery_mode
     if operation_key is not None:
@@ -5233,6 +5709,10 @@ __all__ = [
     "CONTEXTUAL_REPLY_KINDS",
     "DAILY_STIPEND_CAP_CENTS",
     "DAILY_STIPEND_MAX_OFFERS",
+    "DECLINE_BAN_THRESHOLD",
+    "DECLINE_BAN_WINDOW_DAYS",
+    "DECLINE_COOLDOWN_HOURS",
+    "ROLLING_30D_STIPEND_CAP_CENTS",
     "DEFAULT_BACKOFF_STREAK_LIMIT",
     "DEFAULT_DAILY_PROACTIVE_QUOTA",
     "DEFAULT_DESKTOP_NOTE_WEEKLY_CAP",
@@ -5254,6 +5734,7 @@ __all__ = [
     "OUTBOUND_PENDING_STATUSES",
     "OUTBOUND_QUOTA_COUNTING_STATUSES",
     "OUTBOUND_STATUSES",
+    "PRIVACY_CLASSES",
     "PROACTIVE_CHANNELS",
     "PURCHASE_VERDICTS",
     "SCHEMA_VERSION",
@@ -5261,6 +5742,7 @@ __all__ = [
     "SINGLE_STIPEND_CAP_CENTS",
     "STIPEND_DECISIONS",
     "STRAIN_REST_EVENTS",
+    "TOWN_LIVELIHOOD_SOURCE_KINDS",
     "TRANSACTIONAL_FUNDING_CUES",
     "V03ConflictError",
     "V03EcologyError",
@@ -5274,6 +5756,7 @@ __all__ = [
     "attempt_proactive_outbound",
     "complete_independent_work",
     "compute_intent_fingerprint",
+    "credit_town_livelihood_cents",
     "decide_item_gift",
     "decide_stipend",
     "default_ecology_state",
@@ -5283,6 +5766,7 @@ __all__ = [
     "offer_sick_care",
     "offer_stipend",
     "parse_iso_moment",
+    "privacy_allows",
     "project_v03_ecology",
     "push_external_fact",
     "read_pending_proactive_outbox_zero_write",

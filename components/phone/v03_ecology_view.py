@@ -31,6 +31,8 @@ for _entry in (str(REPO_ROOT), str(_WORLD_SCRIPTS), str(_LIFE_SCRIPTS)):
 
 from components.life.scripts import v02_representation_lease_forget as _rlf
 from components.world.scripts import v03_economy_illness_bridge as bridge
+from components.world.scripts import v03_reality_gateway as reality_gateway
+from components.world.scripts import v05_town_livelihood as town_livelihood
 
 V03_ECOLOGY_SCHEMA = "phone.v03.ecology.v1"
 
@@ -170,6 +172,8 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "reason_kind",
         "recipient_ref",
         "simulated_transport_outcome",
+        "privacy_class",
+        "provenance_refs",
         "private_note",
     }),
     "reconcile_outbound": COMMON_COMMAND_FIELDS | frozenset({
@@ -184,6 +188,55 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "id",
     }),
     "withdraw_expired_outbound": COMMON_COMMAND_FIELDS,
+    # Module D: Sandboxed Reality Gateway (Ch.09-11 live weather, RSS, calendar brief)
+    "configure_reality_gateway": COMMON_COMMAND_FIELDS | frozenset({
+        "enabled",
+        "weather_city",
+        "rss_feeds",
+        "rss_cooldown_minutes",
+    }),
+    "sync_live_weather": COMMON_COMMAND_FIELDS | frozenset({
+        "weather_city",
+        "allow_once",
+    }),
+    "sync_rss_feed": COMMON_COMMAND_FIELDS | frozenset({
+        "feed_id",
+        "feed_url",
+        "url",
+        "label_cn",
+        "force",
+        "allow_once",
+    }),
+    "push_calendar_brief": COMMON_COMMAND_FIELDS | frozenset({
+        "items",
+    }),
+    # Module E: Ch.129 Three Gentle Livelihoods & Four Non-Coin Town Courtesies
+    "settle_booklet_royalty": COMMON_COMMAND_FIELDS | frozenset({
+        "booklet_id",
+        "version_count",
+        "booklet_title_cn",
+        "title_cn",
+    }),
+    "consign_or_collect_bookstore_card": COMMON_COMMAND_FIELDS | frozenset({
+        "op",
+        "card_id",
+        "title_cn",
+        "greeting_cn",
+        "weather",
+    }),
+    "trade_in_idle_item": COMMON_COMMAND_FIELDS | frozenset({
+        "item_id",
+        "title_cn",
+        "original_price_cents",
+    }),
+    "grant_or_redeem_town_courtesy": COMMON_COMMAND_FIELDS | frozenset({
+        "op",
+        "courtesy_kind",
+        "regular_id",
+        "item_title_cn",
+        "target_id",
+        "courtesy_id",
+    }),
 }
 
 PARTNER_ALLOWED_ACTIONS: frozenset[str] = frozenset({
@@ -195,6 +248,11 @@ PARTNER_ALLOWED_ACTIONS: frozenset[str] = frozenset({
     "push_external_fact",
     "ack_outbound_read",
     "configure_outbound_quota",
+    "configure_reality_gateway",
+    "sync_live_weather",
+    "sync_rss_feed",
+    "push_calendar_brief",
+    "grant_or_redeem_town_courtesy",
 })
 
 SUBJECT_ALLOWED_ACTIONS: frozenset[str] = frozenset({
@@ -213,6 +271,10 @@ SUBJECT_ALLOWED_ACTIONS: frozenset[str] = frozenset({
     "attempt_proactive_outbound",
     "reconcile_outbound",
     "withdraw_expired_outbound",
+    "settle_booklet_royalty",
+    "consign_or_collect_bookstore_card",
+    "trade_in_idle_item",
+    "grant_or_redeem_town_courtesy",
 })
 
 
@@ -291,6 +353,44 @@ def _apply_forget_barrier(
                 if isinstance(og.get(og_list), list):
                     og[og_list] = _rlf.filter_collection_by_barrier(og[og_list], barrier)
 
+    tl = data.get("town_livelihood")
+    if isinstance(tl, dict):
+        for tl_list in ("royalty_payouts", "consignments", "trade_ins", "town_courtesies"):
+            if isinstance(tl.get(tl_list), list):
+                tl[tl_list] = _rlf.filter_collection_by_barrier(tl[tl_list], barrier)
+        if fail_closed:
+            tl["barrier_fail_closed"] = True
+        if isinstance(tl.get("summary"), dict):
+            r_sum = sum(
+                int(x.get("amount_cents") or 0)
+                for x in (tl.get("royalty_payouts") or [])
+                if isinstance(x, Mapping)
+            )
+            c_sum = sum(
+                int(x.get("amount_cents") or 0)
+                for x in (tl.get("consignments") or [])
+                if isinstance(x, Mapping)
+            )
+            t_sum = sum(
+                int(x.get("amount_cents") or 0)
+                for x in (tl.get("trade_ins") or [])
+                if isinstance(x, Mapping)
+            )
+            k_cnt = sum(
+                1
+                for x in (tl.get("town_courtesies") or [])
+                if isinstance(x, Mapping)
+                and str(x.get("effective_status") or x.get("status") or "") == "active"
+                and int(x.get("remaining_uses") or 0) > 0
+            )
+            tl["summary"] = {
+                "royalty_total_cents": r_sum,
+                "consignment_total_cents": c_sum,
+                "trade_in_total_cents": t_sum,
+                "total_gentle_earned_cents": r_sum + c_sum + t_sum,
+                "active_courtesies_count": k_cnt,
+            }
+
     return out
 
 
@@ -311,6 +411,8 @@ def read_v03_ecology_view(
             ),
             barrier,
         )
+        if isinstance(envelope.get("data"), dict):
+            envelope["data"]["reality_gateway"] = reality_gateway.project_reality_gateway_zero_write(Path(day_root))
         return 200, envelope
     except bridge.V03EcologyError as exc:
         return _error_response(exc.status_code, exc.reason_code, details=exc.details)
@@ -352,6 +454,13 @@ def mutate_v03_ecology_view(
             continue
         if key == "enabled_channels" and isinstance(val, list):
             continue
+        if action == "configure_reality_gateway":
+            if key == "rss_feeds" and isinstance(val, list):
+                continue
+            if key == "weather_city" and isinstance(val, str):
+                continue
+        if action == "push_calendar_brief" and key == "items" and isinstance(val, list):
+            continue
         if val is None or (isinstance(val, str) and not val.strip()) or val in ([], {}):
             invalid_fields.append(key)
 
@@ -388,6 +497,168 @@ def mutate_v03_ecology_view(
         )
 
     # 4. Dispatch into domain engine
+    if action in {"configure_reality_gateway", "sync_live_weather", "sync_rss_feed", "push_calendar_brief"}:
+        try:
+            if action == "configure_reality_gateway":
+                gw_state = reality_gateway.configure_reality_gateway(Path(day_root), payload, now_iso=now_iso)
+            elif action == "sync_live_weather":
+                gw_state = reality_gateway.sync_live_weather(Path(day_root), payload, now_iso=now_iso)
+            elif action == "sync_rss_feed":
+                gw_state = reality_gateway.sync_rss_feed(Path(day_root), payload, now_iso=now_iso)
+            else:
+                gw_state = reality_gateway.push_calendar_brief(Path(day_root), payload, now_iso=now_iso)
+            _, view_env = read_v03_ecology_view(
+                Path(day_root),
+                has_subject_capability=(norm_actor == "subject"),
+                now_iso=now_iso,
+            )
+            if isinstance(view_env.get("data"), dict):
+                view_env["data"]["reality_gateway"] = gw_state
+            view_env["action"] = action
+            view_env["command_status"] = "APPLIED"
+            return 200, view_env
+        except reality_gateway.RealityGatewayError as exc:
+            return _error_response(exc.status_code, exc.reason_code, details=exc.details)
+        except bridge.V03EcologyError as exc:
+            return _error_response(exc.status_code, exc.reason_code, details=exc.details)
+
+    if action in {
+        "settle_booklet_royalty",
+        "consign_or_collect_bookstore_card",
+        "trade_in_idle_item",
+        "grant_or_redeem_town_courtesy",
+    }:
+        try:
+            root_p = Path(day_root)
+            pre_eco_state, pre_eco_reason = bridge.read_stored_ecology_zero_write(root_p)
+            if pre_eco_reason == "V03_ECOLOGY_STATE_SYMLINK":
+                return _error_response(403, "SYMLINK_PATH_FORBIDDEN")
+            if pre_eco_reason is not None:
+                return _error_response(409, pre_eco_reason)
+            if payload.get("expected_revision") is not None:
+                raw_exp_rev = payload.get("expected_revision")
+                if isinstance(raw_exp_rev, bool) or not isinstance(raw_exp_rev, int) or raw_exp_rev < 0:
+                    return _error_response(400, "INVALID_INT:expected_revision")
+                cur_eco_rev = int(pre_eco_state.get("revision") or 0)
+                if raw_exp_rev != cur_eco_rev:
+                    return _error_response(
+                        409,
+                        "REVISION_CONFLICT",
+                        details={"expected_revision": raw_exp_rev, "actual_revision": cur_eco_rev},
+                    )
+
+            op_key_val = str(payload["operation_key"]) if payload.get("operation_key") is not None else None
+            fp_val = str(payload["intent_fingerprint"]) if payload.get("intent_fingerprint") is not None else None
+
+            if action == "settle_booklet_royalty":
+                liv_res = town_livelihood.settle_finished_booklet_royalty(
+                    root_p,
+                    booklet_id=payload.get("booklet_id"),  # type: ignore[arg-type]
+                    version_count=payload.get("version_count"),  # type: ignore[arg-type]
+                    booklet_title_cn=str(payload.get("booklet_title_cn") or payload.get("title_cn") or ""),
+                    operation_key=op_key_val,
+                    intent_fingerprint=fp_val,
+                    now_iso=now_iso,
+                )
+                amt = int(liv_res.get("amount_cents") or 0)
+                credit_res = None
+                if amt > 0:
+                    credit_res = bridge.credit_town_livelihood_cents(
+                        root_p,
+                        source_kind="booklet_royalty",
+                        ref_id=str(liv_res.get("booklet_id") or payload.get("booklet_id")),
+                        amount_cents=amt,
+                        title_cn=str(liv_res.get("booklet_title_cn") or payload.get("booklet_id") or "稿酬"),
+                        operation_key=op_key_val,
+                        now_iso=now_iso,
+                    )
+            elif action == "consign_or_collect_bookstore_card":
+                liv_res = town_livelihood.consign_or_collect_bookstore_card(
+                    root_p,
+                    op=payload.get("op"),  # type: ignore[arg-type]
+                    card_id=payload.get("card_id"),  # type: ignore[arg-type]
+                    title_cn=str(payload.get("title_cn") or payload.get("greeting_cn") or ""),
+                    weather=str(payload.get("weather") or "clear"),
+                    operation_key=op_key_val,
+                    intent_fingerprint=fp_val,
+                    now_iso=now_iso,
+                )
+                amt = int(liv_res.get("amount_cents") or 0)
+                credit_res = None
+                if amt > 0:
+                    credit_res = bridge.credit_town_livelihood_cents(
+                        root_p,
+                        source_kind="bookstore_consignment",
+                        ref_id=str(liv_res.get("card_id") or payload.get("card_id")),
+                        amount_cents=amt,
+                        title_cn=str(liv_res.get("title_cn") or payload.get("card_id") or "书店寄卖"),
+                        operation_key=op_key_val,
+                        now_iso=now_iso,
+                    )
+            elif action == "trade_in_idle_item":
+                liv_res = town_livelihood.trade_in_idle_item(
+                    root_p,
+                    item_id=payload.get("item_id"),  # type: ignore[arg-type]
+                    title_cn=payload.get("title_cn"),  # type: ignore[arg-type]
+                    original_price_cents=payload.get("original_price_cents"),  # type: ignore[arg-type]
+                    operation_key=op_key_val,
+                    intent_fingerprint=fp_val,
+                    now_iso=now_iso,
+                )
+                amt = int(liv_res.get("amount_cents") or 0)
+                credit_res = None
+                if amt > 0:
+                    credit_res = bridge.credit_town_livelihood_cents(
+                        root_p,
+                        source_kind="idle_item_trade_in",
+                        ref_id=str(liv_res.get("item_id") or payload.get("item_id")),
+                        amount_cents=amt,
+                        title_cn=str(liv_res.get("title_cn") or payload.get("item_id") or "旧物回流"),
+                        operation_key=op_key_val,
+                        now_iso=now_iso,
+                    )
+            else:
+                liv_res = town_livelihood.grant_or_redeem_town_courtesy(
+                    root_p,
+                    op=payload.get("op"),  # type: ignore[arg-type]
+                    courtesy_kind=str(payload.get("courtesy_kind") or ""),
+                    regular_id=str(payload.get("regular_id") or ""),
+                    item_title_cn=str(payload.get("item_title_cn") or ""),
+                    target_id=str(payload.get("target_id") or payload.get("courtesy_id") or ""),
+                    operation_key=op_key_val,
+                    intent_fingerprint=fp_val,
+                    now_iso=now_iso,
+                )
+                credit_res = None
+
+            is_dup = bool(liv_res.get("idempotent_replay"))
+            cmd_status = "DUPLICATE" if is_dup else "APPLIED"
+            receipt_out: dict[str, Any] = copy.deepcopy(dict(liv_res))
+            receipt_out["action"] = action
+            receipt_out["actor_side"] = norm_actor
+            receipt_out["outcome"] = cmd_status
+            if isinstance(credit_res, Mapping):
+                receipt_out["credited_cents"] = int(credit_res.get("credited_cents") or 0)
+                receipt_out["settlement_transaction_id"] = credit_res.get("settlement_transaction_id")
+                receipt_out["wallet_cents"] = int(credit_res.get("wallet_cents") or 0)
+            else:
+                receipt_out["credited_cents"] = 0
+
+            _, view_env = read_v03_ecology_view(
+                root_p,
+                has_subject_capability=(norm_actor == "subject"),
+                now_iso=now_iso,
+            )
+            view_env["read_only"] = False
+            view_env["action"] = action
+            view_env["command_status"] = cmd_status
+            view_env["receipt"] = receipt_out
+            return 200, view_env
+        except town_livelihood.TownLivelihoodError as exc:
+            return _error_response(exc.status_code, exc.reason_code, details=exc.details)
+        except bridge.V03EcologyError as exc:
+            return _error_response(exc.status_code, exc.reason_code, details=exc.details)
+
     try:
         result = bridge.apply_v03_ecology_command(
             Path(day_root),
@@ -395,6 +666,8 @@ def mutate_v03_ecology_view(
             actor_side=norm_actor,
             now_iso=now_iso,
         )
+        if isinstance(result.get("data"), dict):
+            result["data"]["reality_gateway"] = reality_gateway.project_reality_gateway_zero_write(Path(day_root))
         return 200, result
     except bridge.V03EcologyError as exc:
         return _error_response(exc.status_code, exc.reason_code, details=exc.details)

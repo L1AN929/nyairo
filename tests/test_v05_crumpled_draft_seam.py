@@ -12,7 +12,7 @@ Verifies:
    and `phone_tool.py` (`PARTNER_IMPERSONATION_REFUSED`, `len(LIFE_UPDATE_SURFACES) == 37`).
 5. `lived_context_bridge.py` same-day `<= 7200s` cue (`wastebasket` & `winter_hearth`),
    expiry (`> 7200s`), cross-midnight same-day gate, UTC `"Z"` consistency, Calm Gate,
-   `MAX_LIVED_CONTEXT_CHARS == 1800`, and 100% zero-write guarantee.
+   `MAX_LIVED_CONTEXT_CHARS == 2800`, and 100% zero-write guarantee.
 6. File hygiene (UTF-8 no BOM, pure LF, zero `unicode.So` emojis, neutral `"TA"`).
 """
 
@@ -529,7 +529,7 @@ class TestV05CrumpledDraftPhoneToolAndBridge(unittest.TestCase):
             self.assertEqual(ctx.exception.reason_code, "PARTNER_IMPERSONATION_REFUSED")
 
     def test_02_lived_context_bridge_within_7200s_expired_midnight_utc_and_calm_gate(self) -> None:
-        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 2800)
 
         with tempfile.TemporaryDirectory(prefix="v05-cds-lcb-") as td:
             root = Path(td)

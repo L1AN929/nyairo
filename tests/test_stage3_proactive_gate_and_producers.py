@@ -990,7 +990,7 @@ class TestStage3HygieneAndFrozenInvariants(unittest.TestCase):
     def test_01_owned_files_lf_no_bom_zero_emojis_and_frozen_invariants(self) -> None:
         self.assertEqual(len(phone_tool.LIFE_UPDATE_SURFACES), 37)
         self.assertEqual(len(chiyo_plugin._PHONE_AND_WORLD_GUIDANCE), 1199)
-        self.assertEqual(lived_context_bridge.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lived_context_bridge.MAX_LIVED_CONTEXT_CHARS, 2800)
         self.assertEqual(len(soak_runner.GET_ROUTES), 24)
 
         owned_files = [

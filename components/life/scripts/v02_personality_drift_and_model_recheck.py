@@ -41,6 +41,7 @@ MAX_DRIFT_SNAPSHOTS = 60
 MAX_STANDARD_SHIFTS = 200
 MAX_RECHECK_PACKS = 50
 MIN_MATURITY_SAMPLES = 3
+MAX_MODEL_HISTORY = 32
 
 SHIFT_AXIS_STANDARD = "standard"
 SHIFT_AXIS_METHOD = "method"
@@ -330,6 +331,8 @@ def build_default_state() -> dict[str, Any]:
         "standard_shifts": [],
         "drift_snapshots": [],
         "recheck_packs": [],
+        "active_model": {},
+        "model_history": [],
         "operations": {},
         "committed_op_ring": [],
     }
@@ -567,6 +570,22 @@ def _collect_local_evidence_readonly(day_root: Path | str) -> dict[str, Any]:
     # 4. Own drift & recheck state
     drift_exists, drift_state = _load_state_readonly(root)
 
+    # 5. Stance anchors (v09_true_stance & attention_stance_containment, 100% zero-write)
+    ts_exists, ts_doc = _read_json_readonly_safe(root / "life" / "v09_true_stance_state.json")
+    raw_growth = ts_doc.get("growth_stances")
+    growth_stances: list[Mapping[str, Any]] = []
+    if isinstance(raw_growth, Mapping):
+        growth_stances = [x for x in raw_growth.values() if isinstance(x, Mapping)]
+    elif isinstance(raw_growth, list):
+        growth_stances = [x for x in raw_growth if isinstance(x, Mapping)]
+
+    sc_exists, sc_doc = _read_json_readonly_safe(root / "life" / "attention_stance_containment.json")
+    sc_dom = sc_doc.get("stance_domain") if isinstance(sc_doc.get("stance_domain"), Mapping) else {}
+    containment_stances = [
+        x for x in (sc_dom.get("stances") or [])
+        if isinstance(x, Mapping) and str(x.get("status") or "") == "ACTIVE"
+    ]
+
     choice_episodes = [x for x in (ag_doc.get("choice_episodes") or []) if isinstance(x, Mapping)]
     preferences = [x for x in (ag_doc.get("preferences") or []) if isinstance(x, Mapping)]
     parked_conflicts = [x for x in (ag_doc.get("parked_conflicts") or []) if isinstance(x, Mapping)]
@@ -596,6 +615,8 @@ def _collect_local_evidence_readonly(day_root: Path | str) -> dict[str, Any]:
             "crossmodal_perception": bool(cm1_exists or cm2_exists),
             "autobiography_skill_provenance": asp_exists,
             "personality_drift_recheck": drift_exists,
+            "true_stance": ts_exists,
+            "stance_containment": sc_exists,
         },
         "choice_episodes": choice_episodes,
         "preferences": preferences,
@@ -612,6 +633,8 @@ def _collect_local_evidence_readonly(day_root: Path | str) -> dict[str, Any]:
         "skill_releases": skill_releases,
         "standard_shifts": standard_shifts,
         "drift_snapshots": drift_snapshots,
+        "growth_stances": growth_stances,
+        "containment_stances": containment_stances,
         "drift_state": drift_state,
     }
 
@@ -995,14 +1018,16 @@ def _build_recheck_items_from_local_state(
     *,
     state: Mapping[str, Any],
     allow_private: bool,
+    max_items: int = 5,
 ) -> list[dict[str, Any]]:
-    """Build 3-5 concrete recheck items from real local history, or honest baseline calibration prompts."""
+    """Build concrete recheck items from real local history, or honest baseline calibration prompts."""
+    cap = max(1, min(5, int(max_items)))
     ev = _collect_local_evidence_readonly(day_root)
     candidates: list[dict[str, str]] = []
     seen_keys: set[str] = set()
 
     def _add_candidate(key: str, dimension: str, prompt_cn: str, anchor_cn: str, source_kind: str) -> None:
-        if len(candidates) >= 5:
+        if len(candidates) >= cap:
             return
         norm_key = key.strip().lower()
         if not norm_key or norm_key in seen_keys:
@@ -1075,6 +1100,43 @@ def _build_recheck_items_from_local_state(
             "agency_preference",
         )
 
+    # 3b. Growth stances & finite-horizon containment stances (Ch.23/24/78)
+    for gst in ev.get("growth_stances") or []:
+        gst_status = str(gst.get("status") or "").upper()
+        if gst_status not in ("FORMED", "REVISED", "TENTATIVE"):
+            continue
+        if not allow_private and not bool(gst.get("shared_with_partner", False)):
+            continue
+        topic_cn = str(gst.get("topic_cn") or "").strip()
+        summary_cn = str(gst.get("stance_summary_cn") or "").strip()
+        if not topic_cn or not summary_cn:
+            continue
+        dim = _infer_dimension_for_text(f"{topic_cn} {summary_cn}", default="exploration_depth")
+        _add_candidate(
+            f"gstance:{gst.get('stance_id') or topic_cn}",
+            dim,
+            f"换模型后谈起「{topic_cn}」时，TA 的口吻与主见是否仍与既有记录自然衔接？",
+            f"既有主见锚点（{gst_status}）：{summary_cn[:120]}",
+            "growth_stance",
+        )
+
+    for cst in ev.get("containment_stances") or []:
+        if not allow_private and not bool(cst.get("shared_with_partner", False)):
+            continue
+        sref = str(cst.get("scope_ref") or "").strip()
+        st_txt = str(cst.get("text") or "").strip()
+        if not sref or not st_txt:
+            continue
+        facet = str(cst.get("facet") or "content")
+        dim = _infer_dimension_for_text(f"{sref} {st_txt}", default="craft_vs_reading")
+        _add_candidate(
+            f"cstance:{cst.get('stance_id') or sref}:{facet}",
+            dim,
+            f"换模型后围绕「{sref}」（{facet}）表达看法时，TA 是否保留原有分寸？",
+            f"既有局部看法锚点（{sref}/{facet}）：{st_txt[:120]}",
+            "containment_stance",
+        )
+
     # 4. Evaluation standards from skill provenance
     for cid, revs in sorted(ev["evaluation_standards"].items()):
         if not isinstance(revs, list) or not revs:
@@ -1114,9 +1176,10 @@ def _build_recheck_items_from_local_state(
             "spontaneous_choice",
         )
 
-    # 6. Honest fallback to neutral baseline calibration prompts when local history < 3 items
+    # 6. Honest fallback to neutral baseline calibration prompts when local history < min(3, cap) items
+    min_target = min(3, cap)
     for base in _BASELINE_CALIBRATION_ITEMS:
-        if len(candidates) >= 3:
+        if len(candidates) >= min_target:
             break
         _add_candidate(
             f"baseline:{base['dimension']}",
@@ -1127,7 +1190,7 @@ def _build_recheck_items_from_local_state(
         )
 
     items: list[dict[str, Any]] = []
-    for idx, cand in enumerate(candidates[:5], start=1):
+    for idx, cand in enumerate(candidates[:cap], start=1):
         items.append({
             "item_id": f"item_{idx:02d}",
             "dimension": cand["dimension"],
@@ -1396,6 +1459,14 @@ def record_model_recheck_response(
             finalized=is_completed,
         )
         pack["updated_at"] = stamp
+        still_open = any(
+            isinstance(pk, Mapping) and pk.get("status") == "OPEN"
+            for pk in (state.get("recheck_packs") or [])
+        )
+        if not still_open and isinstance(state.get("active_model"), dict):
+            state["active_model"]["pending_recheck"] = False
+            state["active_model"]["pending_recheck_at"] = None
+            state["active_model"]["updated_at"] = stamp
         return {
             "recheck_pack": copy.deepcopy(pack),
             "updated_item": copy.deepcopy(item),
@@ -1408,6 +1479,179 @@ def record_model_recheck_response(
         now_iso=now_iso,
         mutator=_mutate,
         preflight=_preflight,
+    )
+
+
+def _model_swap_status(
+    *,
+    status: str,
+    reason_code: str,
+    model_id: str = "",
+    previous_model_id: Optional[str] = None,
+    pending_recheck: bool = False,
+) -> dict[str, Any]:
+    """Tiny typed envelope for the zero-LLM model-swap detector (never raises)."""
+    return {
+        "schema": SCHEMA_VERSION,
+        "status": status,
+        "reason_code": reason_code,
+        "llm_calls": 0,
+        "model_id": model_id,
+        "previous_model_id": previous_model_id,
+        "pending_recheck": bool(pending_recheck),
+    }
+
+
+def detect_and_record_runtime_model_swap(
+    day_root: Path | str | None,
+    model_id: Any,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Idempotently record a runtime model swap and mark a clean pending recheck.
+
+    Zero-LLM and fail-open.  A no-op when ``day_root`` / ``model_id`` is empty or
+    the drift state directory has not been initialized yet.  When the recorded
+    active model genuinely changes, the previous carrier is kept in
+    ``model_history`` (never overwritten) and ``pending_recheck`` is set with a
+    timestamp so a cross-model preference recheck can be offered later.
+    """
+    if day_root is None:
+        return _model_swap_status(status="noop", reason_code="NO_DAY_ROOT")
+    clean_model = str(model_id or "").strip()[:160]
+    if not clean_model:
+        return _model_swap_status(status="noop", reason_code="NO_MODEL_ID")
+    root = Path(day_root)
+    state_path = _state_file_path(root)
+    try:
+        if state_path.is_symlink():
+            return _model_swap_status(status="noop", reason_code="STATE_NOT_INITIALIZED")
+        if not state_path.is_file() and not state_path.parent.is_dir():
+            return _model_swap_status(status="noop", reason_code="STATE_NOT_INITIALIZED")
+    except OSError:
+        return _model_swap_status(status="noop", reason_code="STATE_NOT_INITIALIZED")
+
+    try:
+        stamp = _now_iso(now_iso)
+    except PersonalityDriftRecheckError:
+        return _model_swap_status(status="noop", reason_code="INVALID_TIMESTAMP")
+
+    try:
+        _exists, state = _load_state_readonly(root)
+    except PersonalityDriftRecheckError:
+        return _model_swap_status(status="noop", reason_code="CORRUPT_STATE_FILE")
+
+    def _active_of(doc: Mapping[str, Any]) -> Mapping[str, Any]:
+        active = doc.get("active_model")
+        return active if isinstance(active, Mapping) else {}
+
+    active = _active_of(state)
+    prev_model = str(active.get("model_id") or "").strip()
+    if prev_model == clean_model:
+        return _model_swap_status(
+            status="unchanged",
+            reason_code="MODEL_UNCHANGED",
+            model_id=clean_model,
+            previous_model_id=str(active.get("previous_model_id") or "") or None,
+            pending_recheck=bool(active.get("pending_recheck")),
+        )
+
+    with _tx_guard.state_file_lock(_state_lock_path(root)):
+        _exists, state = _load_state_readonly(root)
+        active = _active_of(state)
+        prev_model = str(active.get("model_id") or "").strip()
+        if prev_model == clean_model:
+            return _model_swap_status(
+                status="unchanged",
+                reason_code="MODEL_UNCHANGED",
+                model_id=clean_model,
+                previous_model_id=str(active.get("previous_model_id") or "") or None,
+                pending_recheck=bool(active.get("pending_recheck")),
+            )
+        history = state.get("model_history")
+        history = list(history) if isinstance(history, list) else []
+        if prev_model:
+            history.append({
+                "model_id": prev_model,
+                "first_seen_at": active.get("first_seen_at"),
+                "retired_at": stamp,
+                "previous_model_id": active.get("previous_model_id"),
+            })
+            history = history[-MAX_MODEL_HISTORY:]
+        is_swap = bool(prev_model)
+        packs = state.get("recheck_packs")
+        packs_list = list(packs) if isinstance(packs, list) else []
+        if is_swap:
+            already_open_for_model = any(
+                isinstance(pk, Mapping)
+                and pk.get("status") == "OPEN"
+                and str(pk.get("to_model_id") or "").strip() == clean_model
+                for pk in packs_list
+            )
+            has_state_anchors = bool(state.get("drift_snapshots")) or bool(state.get("standard_shifts"))
+            local_ev = _collect_local_evidence_readonly(root)
+            has_local_anchors = any(
+                bool(local_ev.get(k))
+                for k in (
+                    "second_order_rules",
+                    "preferences",
+                    "evaluation_standards",
+                    "choice_episodes",
+                    "growth_stances",
+                    "containment_stances",
+                )
+            )
+            if not already_open_for_model and (has_state_anchors or has_local_anchors):
+                auto_items = _build_recheck_items_from_local_state(
+                    root,
+                    state=state,
+                    allow_private=True,
+                    max_items=3,
+                )[:3]
+                if auto_items:
+                    recheck_id = _allocate_id(state, "mrechk")
+                    packs_list.append({
+                        "recheck_id": recheck_id,
+                        "from_model_id": prev_model,
+                        "to_model_id": clean_model,
+                        "note_cn": f"运行载体由 {prev_model} 切换至 {clean_model}，待逐项轻复核核心偏好与语气锚点",
+                        "status": "OPEN",
+                        "created_by": "subject",
+                        "created_at": stamp,
+                        "updated_at": stamp,
+                        "completed_at": None,
+                        "aligned_count": 0,
+                        "shifted_count": 0,
+                        "kept_new_count": 0,
+                        "plain_chinese_verdict": "待逐项核对换模型后的偏好表现",
+                        "items": auto_items,
+                    })
+                    if len(packs_list) > MAX_RECHECK_PACKS:
+                        del packs_list[: len(packs_list) - MAX_RECHECK_PACKS]
+                    state["recheck_packs"] = packs_list
+        has_open_pack = any(
+            isinstance(pk, Mapping) and pk.get("status") == "OPEN"
+            for pk in packs_list
+        )
+        pending_flag = bool(is_swap or (bool(active.get("pending_recheck")) and has_open_pack))
+        state["active_model"] = {
+            "model_id": clean_model,
+            "first_seen_at": stamp,
+            "updated_at": stamp,
+            "previous_model_id": prev_model or None,
+            "pending_recheck": pending_flag,
+            "pending_recheck_at": stamp if pending_flag else None,
+        }
+        state["model_history"] = history
+        state["revision"] = int(state.get("revision") or 0) + 1
+        state["updated_at"] = stamp
+        _write_state_atomic(root, state)
+
+    return _model_swap_status(
+        status="swapped" if is_swap else "initialized",
+        reason_code="MODEL_SWAP_DETECTED" if is_swap else "MODEL_INITIALIZED",
+        model_id=clean_model,
+        previous_model_id=prev_model or None,
+        pending_recheck=pending_flag,
     )
 
 
@@ -1483,11 +1727,39 @@ def read_personality_drift_and_recheck_view(
             sn_copy["note_cn"] = _clean(sn_copy.get("note_cn"))
         recent_snaps.append(sn_copy)
 
+    raw_active = state.get("active_model") if isinstance(state.get("active_model"), Mapping) else {}
+    raw_mid = str(raw_active.get("model_id") or "").strip()
+    raw_prev_mid = str(raw_active.get("previous_model_id") or "").strip()
+    active_model_view: dict[str, Any] = {
+        "model_id": _clean(raw_mid) if raw_mid else None,
+        "previous_model_id": _clean(raw_prev_mid) if raw_prev_mid else None,
+        "pending_recheck": bool(raw_active.get("pending_recheck", False)),
+        "pending_recheck_at": raw_active.get("pending_recheck_at"),
+        "first_seen_at": raw_active.get("first_seen_at"),
+        "updated_at": raw_active.get("updated_at"),
+    }
+    model_history_view: list[dict[str, Any]] = []
+    for mh in state.get("model_history") or []:
+        if not isinstance(mh, Mapping):
+            continue
+        mh_mid = str(mh.get("model_id") or "").strip()
+        if not mh_mid:
+            continue
+        mh_prev = str(mh.get("previous_model_id") or "").strip()
+        model_history_view.append({
+            "model_id": _clean(mh_mid),
+            "previous_model_id": _clean(mh_prev) if mh_prev else None,
+            "first_seen_at": mh.get("first_seen_at"),
+            "retired_at": mh.get("retired_at"),
+        })
+
     return {
         "schema": SCHEMA_VERSION,
         "state_exists": bool(state_exists or drift["has_any_evidence"]),
         "perspective": "subject" if has_subject_capability else "partner",
         "observed_at": stamp,
+        "active_model": active_model_view,
+        "model_history": model_history_view,
         "maturity_status": drift["maturity_status"],
         "maturity_label_cn": drift["maturity_label_cn"],
         "sample_count": drift["sample_count"],
@@ -1519,6 +1791,7 @@ __all__ = [
     "MATURITY_NOTABLE_SHIFT",
     "MATURITY_STABLE",
     "MAX_DRIFT_SNAPSHOTS",
+    "MAX_MODEL_HISTORY",
     "MIN_MATURITY_SAMPLES",
     "NOTABLE_SHIFT_DELTA_THRESHOLD",
     "PersonalityDriftRecheckError",
@@ -1537,6 +1810,7 @@ __all__ = [
     "capture_drift_snapshot",
     "compute_personality_drift_zero_write",
     "create_model_preference_recheck_pack",
+    "detect_and_record_runtime_model_swap",
     "read_personality_drift_and_recheck_view",
     "record_model_recheck_response",
     "record_taste_or_standard_shift",

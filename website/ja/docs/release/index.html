@@ -34,7 +34,7 @@
       "description": "Apache-2.0 と上流 MIT ライセンスの境界、配布パッケージの作成方針、および本ガイドサイト自体の日常的な更新方法について説明します。",
       "url": "https://nyairo.com/ja/docs/release/",
       "inLanguage": "ja",
-      "dateModified": "2026-11-22",
+      "dateModified": "2026-11-29",
       "isPartOf": {
         "@type": "WebSite",
         "name": "nyairo",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../../style.css?v=20261122-v080-59">
+  <link rel="stylesheet" href="../../../style.css?v=20261129-v090-71">
   <link rel="icon" href="../../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../../assets/favicon-16.png">
@@ -120,7 +120,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v0.8.0</span>
+            <span class="brand-tag font-mono">v0.9.0</span>
           </span>
         </a>
 
@@ -134,6 +134,15 @@
       </div>
 
       <div class="header-right">
+        <a href="../#search" id="search-trigger" class="search-trigger" title="全25章のドキュメントを検索 (Ctrl+K または /)" aria-label="ドキュメントを検索">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <span>検索</span>
+          <kbd class="search-kbd">Ctrl K</kbd>
+        </a>
+
         <div class="lang-dropdown" id="lang-dropdown">
           <button type="button" class="icon-btn lang-btn" id="lang-btn" aria-expanded="false" aria-haspopup="true" title="言語を選択 · 中文 / English / 日本語" aria-label="言語を選択">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -480,7 +489,7 @@
 <h2 id="release-section-1">公開リポジトリと配布パッケージの方針</h2>
 <ul>
 <li>公開リポジトリは <a href="https://github.com/L1AN929/nyairo" target="_blank" rel="noopener noreferrer">github.com/L1AN929/nyairo</a> にあり、プログラムのソースコード、ニュートラルなテンプレート、テスト、ドキュメントのみを収録しています。個人のチャットデータベース、秘密鍵、内部サーバーアドレスなどは一切含まれません。</li>
-<li>一般ユーザーのインストールおよびアップデートは、常に固定された <strong>GitHub Release タグ</strong>（現在は <code>v0.8.0</code>）および検証済みアーカイブを基準とし、開発中のブランチを直接取得して未完成版を導入しないようにしています。</li>
+<li>一般ユーザーのインストールおよびアップデートは、常に固定された <strong>GitHub Release タグ</strong>（現在は <code>v0.9.0</code>）および検証済みアーカイブを基準とし、開発中のブランチを直接取得して未完成版を導入しないようにしています。</li>
 </ul>
 
 <h2 id="release-section-2">ライセンスと著作権表記の詳細</h2>
@@ -523,7 +532,7 @@
     <aside class="docs-aside" aria-label="このページの内容">
       <div class="aside-title">このページの内容</div>
       <ul id="toc-list" class="toc-list"><li class="toc-active-rail" id="toc-active-rail" aria-hidden="true"></li>
-    <li class="toc-item">
+        <li class="toc-item">
       <a href="#release-section-0" class="toc-link active" data-anchor="release-section-0">オープンソースライセンスとサードパーティ表記</a>
     </li>
     <li class="toc-item">
@@ -781,6 +790,14 @@
       }
     }, { passive: true });
     if (topBtn) topBtn.addEventListener('click', function () { window.scrollTo({ top: 0, behavior: rm() ? 'auto' : 'smooth' }); });
+    window.addEventListener('keydown', function (e) {
+      var ae = document.activeElement;
+      var inEd = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable);
+      if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') || (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !inEd)) {
+        e.preventDefault();
+        window.location.href = '../#search';
+      }
+    });
   })();
   </script>
 </body>

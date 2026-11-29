@@ -225,7 +225,7 @@ class TestV05LivingTownAndInnerSpark(unittest.TestCase):
     def test_http_server_phone_tool_and_lived_context_bridge_end_to_end(self) -> None:
         # Preserve frozen phone_tool invariant: len(LIFE_UPDATE_SURFACES) == 37
         self.assertEqual(len(phone_tool.LIFE_UPDATE_SURFACES), 37)
-        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 2800)
 
         # phone_tool routing for v05 subject actions + partner impersonation refusal
         surf, path, body, cap = phone_tool._prepare_life_update(

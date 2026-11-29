@@ -152,8 +152,14 @@ class ApplyInteriorPackageTest(WorldGenTestCase):
         self.assertEqual(
             after[schema.SCENE_FILE]["spaces"], before[schema.SCENE_FILE]["spaces"]
         )
+        after_placements = {
+            oid: {k: v for k, v in row.items() if k != "micro_zone"}
+            for oid, row in after[schema.SCENE_FILE]["placements"].items()
+        }
+        for oid, row in after[schema.SCENE_FILE]["placements"].items():
+            self.assertTrue(isinstance(row.get("micro_zone"), str) and row["micro_zone"].strip(), oid)
         self.assertEqual(
-            after[schema.SCENE_FILE]["placements"], before[schema.SCENE_FILE]["placements"]
+            after_placements, before[schema.SCENE_FILE]["placements"]
         )
         # 世界事实不丢失。
         self.assertEqual(after["npcs.json"], before["npcs.json"])

@@ -97,7 +97,7 @@ class Stage1BootstrapAndHeartbeatTest(unittest.TestCase):
         res1 = nyairo_day.bootstrap_living_foundation_state(root, now_iso=t0)
         self.assertTrue(res1["ok"])
         self.assertEqual(res1["llm_calls"], 0)
-        self.assertEqual(res1["created_count"], 7)
+        self.assertEqual(res1["created_count"], 8)
 
         expected_files = [
             "phone/v03_clock_state.json",
@@ -107,6 +107,7 @@ class Stage1BootstrapAndHeartbeatTest(unittest.TestCase):
             "life/everyday_desires.json",
             "world/v05_living_town.json",
             "life/v05_inner_spark.json",
+            "life/v09_daily_living_state.json",
         ]
         for rel in expected_files:
             p = root / rel
@@ -154,7 +155,7 @@ class Stage1BootstrapAndHeartbeatTest(unittest.TestCase):
 
         res2 = nyairo_day.bootstrap_living_foundation_state(root, now_iso="2026-06-21T09:00:00+08:00")
         self.assertEqual(res2["created_count"], 0)
-        self.assertEqual(len(res2["skipped_existing"]), 7)
+        self.assertEqual(len(res2["skipped_existing"]), 8)
         reloaded_spark = json.loads(spark_path.read_text(encoding="utf-8"))
         self.assertEqual(reloaded_spark["revision"], 9)
 
@@ -223,7 +224,7 @@ class Stage1BootstrapAndHeartbeatTest(unittest.TestCase):
             {"enabled": True, "hunger": 0.0, "thirst": 0.0, "toilet": 0.0},
         )
         self.assertEqual(len(captured_enable_calls), 1)
-        self.assertEqual(report["living_foundation_bootstrap"]["created_count"], 7)
+        self.assertEqual(report["living_foundation_bootstrap"]["created_count"], 8)
         self.assertTrue((new_root / "phone" / "v03_clock_state.json").is_file())
 
         # 4. Brand-new root with no_lived_needs=True keeps lived_needs=None
@@ -270,7 +271,7 @@ class Stage1BootstrapAndHeartbeatTest(unittest.TestCase):
         ):
             upgrade_rep = nyairo_day._ensure_instance(existing_root)
         self.assertEqual(upgrade_rep["status"], "ALREADY_PREPARED")
-        self.assertEqual(upgrade_rep["living_foundation_bootstrap"]["created_count"], 7)
+        self.assertEqual(upgrade_rep["living_foundation_bootstrap"]["created_count"], 8)
         self.assertTrue((existing_root / "world" / "v05_living_town.json").is_file())
 
         # 6. Foreign unmanaged instance is blocked and receives ZERO bootstrap files

@@ -66,6 +66,14 @@ except ImportError:  # pragma: no cover
     except ImportError:  # pragma: no cover
         v05_town = None  # type: ignore[assignment]
 
+try:
+    from components.life.scripts import v09_daily_living_routine as dl_routine
+except ImportError:  # pragma: no cover
+    try:
+        import v09_daily_living_routine as dl_routine  # type: ignore[no-redef]
+    except ImportError:  # pragma: no cover
+        dl_routine = None  # type: ignore[assignment]
+
 
 SCHEMA_VERSION = "nyairo.life.proactive_outreach_producer.v1"
 DEFAULT_TZ = timezone(timedelta(hours=8))
@@ -93,6 +101,45 @@ _FORBIDDEN_MISSING_DOMAINS: frozenset[str] = frozenset({
     "solo",
     "private_body",
     "sexual",
+})
+_ALLOWED_MISSING_NOTE_KINDS: frozenset[str] = frozenset({
+    "",
+    "MADE",
+    "FOUND",
+    "HAPPENED",
+    "LEARNED",
+})
+_THOUGHT_OF_PARTNER_KINDS: frozenset[str] = frozenset({
+    "THOUGHT_OF_HIM",
+    "THINKS_OF_HIM",
+    "THOUGHT_OF_YOU",
+    "THOUGHT_OF_PARTNER",
+})
+_THOUGHT_OF_PARTNER_DOMAINS: frozenset[str] = frozenset({
+    "thought_of_him",
+    "thinks_of_him",
+    "thought_of_you",
+    "missing_cue",
+})
+_MISSING_PRESSURE_PHRASES: tuple[str, ...] = (
+    "走了几天",
+    "几天没来",
+    "怎么才来",
+    "一直想着你",
+    "不理我",
+    "快看看我",
+    "快回来",
+    "想你了快回来",
+)
+_MISSING_PRESSURE_TAG_SET: frozenset[str] = frozenset({
+    "COUNT_ABSENCE",
+    "ACCUSE_LATE",
+    "BACKFILL_LONGING",
+    "ANXIETY_SELL",
+    "DEMAND_ATTENTION",
+    "DEMAND_REACTION",
+    "OFFLINE_RECAP",
+    "MISSING_PRESSURE",
 })
 _SUDDEN_CARE_WEATHERS: frozenset[str] = frozenset({
     "rain",
@@ -185,32 +232,107 @@ def _check_emotional_tension_suppression_zero_write(
     et_path = root / "phone" / "emotional_tension.json"
     if et_view is None or not et_path.is_file() or et_path.is_symlink():
         return None, {}
+    proj: Optional[Mapping[str, Any]] = None
     try:
-        proj = et_view.read_emotional_tension(root, now=now_iso, subject_view=True)
+        raw_proj = et_view.read_emotional_tension(root, now=now_iso, subject_view=True)
+        if isinstance(raw_proj, Mapping):
+            proj = raw_proj
     except Exception:
-        return None, {}
-    if not isinstance(proj, Mapping):
-        return None, {}
-    quarrel = proj.get("quarrel") if isinstance(proj.get("quarrel"), Mapping) else {}
-    ctx = proj.get("context") if isinstance(proj.get("context"), Mapping) else {}
-    if bool(quarrel.get("in_space", False)):
-        return "SUPPRESSED_BY_IN_SPACE", {"in_space": True}
-    open_rel = list(quarrel.get("open_relational_rupture_ids") or [])
-    if not open_rel:
-        for rup in quarrel.get("ruptures") or []:
-            if (
-                isinstance(rup, Mapping)
-                and str(rup.get("status") or "") in ("OPEN", "IN_REPAIR")
-                and str(rup.get("scope") or "") in ("US", "EMOTION", "INTIMATE")
-            ):
-                open_rel.append(str(rup.get("rupture_id") or "rupture"))
-    if open_rel:
-        return "SUPPRESSED_BY_OPEN_RUPTURE", {"open_relational_rupture_ids": open_rel}
-    if bool(ctx.get("partner_urgent", False)):
-        return "SUPPRESSED_BY_PARTNER_URGENT", {"partner_urgent": True}
-    if bool(ctx.get("private_scene_active", False)):
-        return "SUPPRESSED_BY_PRIVATE_SCENE", {"private_scene_active": True}
+        proj = None
+    if proj is not None:
+        quarrel = proj.get("quarrel") if isinstance(proj.get("quarrel"), Mapping) else {}
+        ctx = proj.get("context") if isinstance(proj.get("context"), Mapping) else {}
+        low_mood = proj.get("low_mood") if isinstance(proj.get("low_mood"), Mapping) else {}
+        if bool(quarrel.get("in_space", False)):
+            return "SUPPRESSED_BY_IN_SPACE", {"in_space": True}
+        open_rel = list(quarrel.get("open_relational_rupture_ids") or [])
+        if not open_rel:
+            for rup in quarrel.get("ruptures") or []:
+                if (
+                    isinstance(rup, Mapping)
+                    and str(rup.get("status") or "") in ("OPEN", "IN_REPAIR")
+                    and str(rup.get("scope") or "") in ("US", "EMOTION", "INTIMATE")
+                ):
+                    open_rel.append(str(rup.get("rupture_id") or "rupture"))
+        if open_rel:
+            return "SUPPRESSED_BY_OPEN_RUPTURE", {"open_relational_rupture_ids": open_rel}
+        if bool(ctx.get("partner_urgent", False)):
+            return "SUPPRESSED_BY_PARTNER_URGENT", {"partner_urgent": True}
+        if bool(ctx.get("private_scene_active", False)):
+            return "SUPPRESSED_BY_PRIVATE_SCENE", {"private_scene_active": True}
+        if bool(low_mood.get("in_low_mood_spell", False)):
+            spell_win = (
+                low_mood.get("current_spell_window")
+                if isinstance(low_mood.get("current_spell_window"), Mapping)
+                else {}
+            )
+            return "SUPPRESSED_BY_LOW_MOOD_SPELL", {
+                "in_low_mood_spell": True,
+                "window_key": spell_win.get("window_key"),
+            }
+    raw_et = _read_json_zero_write(et_path)
+    if isinstance(raw_et, Mapping):
+        raw_seed = str(raw_et.get("instance_seed") or "").strip()
+        now_dt = v03_eco._parse_stored_iso(now_iso)
+        if raw_seed and now_dt is not None:
+            try:
+                lm_win = et_view.derive_weekly_low_mood_window(raw_seed, now_dt)
+            except Exception:
+                lm_win = None
+            if isinstance(lm_win, Mapping):
+                wkey = str(lm_win.get("window_key") or "")
+                lm_dom_raw = raw_et.get("low_mood_domain") or raw_et.get("low_mood")
+                lm_dom = lm_dom_raw if isinstance(lm_dom_raw, Mapping) else {}
+                lifted_key = str(lm_dom.get("self_lifted_window_key") or "")
+                s_dt = lm_win.get("_start_dt")
+                e_dt = lm_win.get("_end_dt")
+                if (
+                    isinstance(s_dt, datetime)
+                    and isinstance(e_dt, datetime)
+                    and s_dt <= now_dt < e_dt
+                    and lifted_key != wkey
+                ):
+                    return "SUPPRESSED_BY_LOW_MOOD_SPELL", {
+                        "in_low_mood_spell": True,
+                        "window_key": wkey,
+                    }
     return None, {}
+
+
+def _check_daily_living_suppression_zero_write(
+    root: Path,
+    *,
+    now_iso: Optional[str],
+) -> Optional[str]:
+    """Suppress outreach while the subject sleeps or is away/busy (zero-write)."""
+
+    if dl_routine is None:
+        return None
+    state_path = root / "life" / "v09_daily_living_state.json"
+    try:
+        if not state_path.is_file() or state_path.is_symlink():
+            return None
+    except OSError:
+        return None
+    try:
+        proj = dl_routine.read_daily_living_projection(root, now_iso=now_iso)
+    except Exception:
+        return None
+    activity = proj.get("current_activity") if isinstance(proj, Mapping) else None
+    if not isinstance(activity, Mapping):
+        return None
+    kind = str(activity.get("kind") or "")
+    prim = str(activity.get("primitive") or "")
+    if bool(activity.get("quiet_sleep")) or prim in ("sleeping", "napping") or kind in ("sleeping", "afternoon_nap"):
+        return "SUPPRESSED_BY_DAILY_LIVING_SLEEP"
+    if (
+        bool(activity.get("hand_busy_private"))
+        or bool(activity.get("away_from_home"))
+        or prim in ("engaged_away", "casual_away")
+        or kind in ("in_class", "evening_shower")
+    ):
+        return "SUPPRESSED_BY_DAILY_LIVING_BUSY"
+    return None
 
 
 def _check_illness_suppression_zero_write(
@@ -299,6 +421,8 @@ def _compose_trigger_message(
         }, None
 
     if trigger_kind == "rare_town_spectacle":
+        if bool(context_facts.get("private")) or context_facts.get("shared") is False:
+            return None, "CALM_GATE_PRIVATE_OBSERVATION"
         spec_id = _clean_single_line(context_facts.get("spectacle_id"), max_len=80)
         title_cn = _clean_single_line(context_facts.get("title_cn"), max_len=48)
         desc_cn = _clean_single_line(context_facts.get("description_cn"), max_len=90)
@@ -330,6 +454,8 @@ def _compose_trigger_message(
         }, None
 
     if trigger_kind == "finished_craft_work":
+        if bool(context_facts.get("private")) or context_facts.get("shared") is False:
+            return None, "CALM_GATE_PRIVATE_CRAFT"
         if context_facts.get("completed") is False:
             return None, "CALM_GATE_BELOW_THRESHOLD"
         status_norm = _clean_single_line(
@@ -408,12 +534,49 @@ def _compose_trigger_message(
         }, None
 
     if trigger_kind == "matured_missing_note":
+        def _missing_ch42_guard(
+            facts_obj: Mapping[str, Any],
+            *,
+            sdom_val: str,
+            kind_val: str,
+            summary_val: str,
+            suggested_val: str,
+        ) -> Optional[str]:
+            if sdom_val in _FORBIDDEN_MISSING_DOMAINS:
+                return "INTIMATE_SOURCE_FORBIDDEN_IN_MISSING"
+            if (
+                facts_obj.get("is_thought_of_him") is True
+                or facts_obj.get("is_thought_of_you") is True
+                or kind_val in _THOUGHT_OF_PARTNER_KINDS
+                or sdom_val in _THOUGHT_OF_PARTNER_DOMAINS
+                or kind_val not in _ALLOWED_MISSING_NOTE_KINDS
+            ):
+                return "MH14_THOUGHT_OF_HIM_NEVER_OUTBOUND"
+            raw_ptags = facts_obj.get("pressure_tags")
+            if isinstance(raw_ptags, (list, tuple)) and any(
+                str(tag or "").strip().upper() in _MISSING_PRESSURE_TAG_SET
+                for tag in raw_ptags
+            ):
+                return "MH16_MISSING_PRESSURE_FORBIDDEN"
+            combined = f"{summary_val} {suggested_val}"
+            if any(phrase in combined for phrase in _MISSING_PRESSURE_PHRASES):
+                return "MH16_MISSING_PRESSURE_FORBIDDEN"
+            return None
+
         note_id = _clean_single_line(context_facts.get("note_id"), max_len=80)
         summary = _clean_single_line(context_facts.get("summary"), max_len=110)
         sdom = _clean_single_line(context_facts.get("source_domain") or "daily_life", max_len=32).lower()
+        note_kind = _clean_single_line(context_facts.get("kind"), max_len=32).upper()
         suggested = _clean_single_line(context_facts.get("suggested_text_cn"), max_len=130)
-        if sdom in _FORBIDDEN_MISSING_DOMAINS:
-            return None, "INTIMATE_SOURCE_FORBIDDEN_IN_MISSING"
+        pre_guard = _missing_ch42_guard(
+            context_facts,
+            sdom_val=sdom,
+            kind_val=note_kind,
+            summary_val=summary,
+            suggested_val=suggested,
+        )
+        if pre_guard is not None:
+            return None, pre_guard
         if (not note_id or not summary) and et_view is not None:
             mat = et_view.mature_missing_partner_notes_for_outreach(
                 root,
@@ -427,9 +590,26 @@ def _compose_trigger_message(
                 note_id = _clean_single_line(cand.get("note_id"), max_len=80)
                 summary = _clean_single_line(cand.get("summary"), max_len=110)
                 sdom = _clean_single_line(cand.get("source_domain") or "daily_life", max_len=32).lower()
+                note_kind = _clean_single_line(cand.get("kind"), max_len=32).upper()
                 suggested = _clean_single_line(cand.get("suggested_text_cn"), max_len=130)
-        if sdom in _FORBIDDEN_MISSING_DOMAINS:
-            return None, "INTIMATE_SOURCE_FORBIDDEN_IN_MISSING"
+                cand_guard = _missing_ch42_guard(
+                    cand,
+                    sdom_val=sdom,
+                    kind_val=note_kind,
+                    summary_val=summary,
+                    suggested_val=suggested,
+                )
+                if cand_guard is not None:
+                    return None, cand_guard
+        post_guard = _missing_ch42_guard(
+            context_facts,
+            sdom_val=sdom,
+            kind_val=note_kind,
+            summary_val=summary,
+            suggested_val=suggested,
+        )
+        if post_guard is not None:
+            return None, post_guard
         if not note_id or not summary:
             return None, "CALM_GATE_BELOW_THRESHOLD"
         text = suggested or f"整理手边时想起之前记下的小事：{summary}"[:140]
@@ -510,7 +690,23 @@ def evaluate_and_enqueue_lived_outreach(
             "llm_calls": 0,
         }
 
-    # 3. Illness suppression (acute_illness suppressed unless explicit gentle_rest_status_note) — zero-write
+    # 3. Daily-living suppression (sleeping / in class / shower) — zero-write
+    dl_reason = _check_daily_living_suppression_zero_write(root, now_iso=effective_now_iso)
+    if dl_reason is not None:
+        return {
+            "ok": True,
+            "status": "suppressed",
+            "enqueued": False,
+            "suppressed": True,
+            "reason_code": dl_reason,
+            "trigger_kind": norm_trigger,
+            "delivery_mode": "honest_outbox",
+            "observed_at": effective_now_iso,
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    # 4. Illness suppression (acute_illness suppressed unless explicit gentle_rest_status_note) — zero-write
     eco_state, eco_err = v03_eco.read_stored_ecology_zero_write(root)
     if eco_err is not None:
         return {
@@ -536,7 +732,7 @@ def evaluate_and_enqueue_lived_outreach(
             "llm_calls": 0,
         }
 
-    # 4. High-threshold Calm Gate & neutral message composition — zero-write
+    # 5. High-threshold Calm Gate & neutral message composition — zero-write
     spec, compose_reason = _compose_trigger_message(
         root,
         trigger_kind=norm_trigger,
@@ -562,7 +758,7 @@ def evaluate_and_enqueue_lived_outreach(
     if isinstance(raw_channel, str) and raw_channel.strip() in v03_eco.PROACTIVE_CHANNELS:
         spec["channel"] = raw_channel.strip()
 
-    # 5. Zero-write dedup check against existing operation_receipts
+    # 6. Zero-write dedup check against existing operation_receipts
     receipts = eco_state.get("operation_receipts") if isinstance(eco_state.get("operation_receipts"), Mapping) else {}
     op_key = str(spec["operation_key"])
     if op_key in receipts:
@@ -582,7 +778,7 @@ def evaluate_and_enqueue_lived_outreach(
             "llm_calls": 0,
         }
 
-    # 6. Unified 7-step anti-harassment gate (strictly delivery_mode="honest_outbox")
+    # 7. Unified 7-step anti-harassment gate (strictly delivery_mode="honest_outbox")
     try:
         res = v03_eco.attempt_proactive_outbound(
             root,
@@ -609,7 +805,7 @@ def evaluate_and_enqueue_lived_outreach(
             "llm_calls": 0,
         }
 
-    # 7. Mark matured missing_partner note as surfaced for outreach so heartbeat won't re-emit
+    # 8. Mark matured missing_partner note as surfaced for outreach so heartbeat won't re-emit
     if norm_trigger == "matured_missing_note" and spec.get("note_id") and et_view is not None:
         try:
             et_view.mature_missing_partner_notes_for_outreach(
@@ -676,6 +872,253 @@ def _fast_outbox_gate_check_zero_write(
         if elapsed_h < min_interval_hours:
             return "OUTBOUND_INTERVAL_TOO_SOON"
     return None
+
+
+def _load_outreach_forget_barrier_zero_write(root: Path) -> dict[str, Any]:
+    try:
+        from components.life.scripts import v02_representation_lease_forget as _rlf
+        loaded = _rlf.load_unified_forget_barrier_readonly(root)
+        return dict(loaded) if isinstance(loaded, Mapping) else {}
+    except Exception:
+        return {}
+
+
+def _is_outreach_entity_forget_blocked(entity: Any, barrier: Mapping[str, Any]) -> bool:
+    if bool(barrier.get("fail_closed")):
+        return True
+    try:
+        from components.life.scripts import v02_representation_lease_forget as _rlf
+        return bool(_rlf.is_entity_forget_blocked(entity, barrier))
+    except Exception:
+        return False
+
+
+def _within_24h_window(raw_iso: Any, now_dt: datetime) -> bool:
+    dt = v03_eco._parse_stored_iso(raw_iso)
+    if dt is None:
+        return False
+    elapsed = (now_dt - dt).total_seconds()
+    return 0.0 <= elapsed <= 24 * 3600
+
+
+def _load_shared_lived_episode_tokens_zero_write(root: Path) -> set[str]:
+    tokens: set[str] = set()
+    for rel in (
+        ("memory", "v02_recall_projection_state.json"),
+        ("phone", "v02_recall_projection.json"),
+    ):
+        doc = _read_json_zero_write(root.joinpath(*rel))
+        if not isinstance(doc, Mapping):
+            continue
+        for ep in doc.get("episodes") or []:
+            if not isinstance(ep, Mapping) or ep.get("shared") is not True:
+                continue
+            ekey = str(ep.get("episode_key") or "").strip()
+            if ekey:
+                tokens.add(ekey)
+            srefs = ep.get("source_refs")
+            if isinstance(srefs, Mapping):
+                for val in srefs.values():
+                    if isinstance(val, str) and val.strip():
+                        tokens.add(val.strip())
+            elif isinstance(srefs, list):
+                for item in srefs:
+                    if isinstance(item, (list, tuple)) and len(item) >= 2 and isinstance(item[1], str):
+                        tokens.add(item[1].strip())
+                    elif isinstance(item, str) and item.strip():
+                        tokens.add(item.strip())
+    return tokens
+
+
+def _collect_v05_home_craft_candidates_zero_write(
+    root: Path,
+    now_dt: datetime,
+    barrier: Mapping[str, Any],
+) -> tuple[bool, list[dict[str, Any]]]:
+    hc_doc = _read_json_zero_write(root / "world" / "v05_home_craft.json")
+    if not isinstance(hc_doc, Mapping) or int(hc_doc.get("revision") or 0) <= 0:
+        return False, []
+    if bool(barrier.get("fail_closed")):
+        return True, []
+
+    shared_tokens = _load_shared_lived_episode_tokens_zero_write(root)
+    found: list[dict[str, Any]] = []
+
+    # 1. Completed / mended object patina & unpacked craft items within 24h
+    #    Ch.27 §5: non-performative solo crafts stay quietly unshared unless explicitly
+    #    shared (or attested shared via mended repair / lived_memory_sink).
+    for obj in hc_doc.get("object_patina") or []:
+        if not isinstance(obj, Mapping) or bool(obj.get("retired", False)):
+            continue
+        if bool(obj.get("private")) or obj.get("shared") is False:
+            continue
+        if _is_outreach_entity_forget_blocked(obj, barrier):
+            continue
+        oid = _clean_single_line(obj.get("object_id"), max_len=64)
+        name_cn = _clean_single_line(obj.get("name_cn") or obj.get("title_cn") or obj.get("title"), max_len=60)
+        if not oid or not name_cn or _is_outreach_entity_forget_blocked(name_cn, barrier):
+            continue
+        obj_explicit_shared = obj.get("shared") is True or (oid in shared_tokens)
+        notes = obj.get("patina_notes")
+        matched_note: Optional[Mapping[str, Any]] = None
+        if isinstance(notes, list):
+            for pnote in reversed(notes):
+                if not isinstance(pnote, Mapping):
+                    continue
+                if bool(pnote.get("private")) or pnote.get("shared") is False:
+                    continue
+                ekind = str(pnote.get("event_kind") or "").strip().lower()
+                if ekind in ("mended", "patina", "gifted") and _within_24h_window(pnote.get("created_at"), now_dt):
+                    if _is_outreach_entity_forget_blocked(pnote, barrier):
+                        continue
+                    nid_probe = _clean_single_line(pnote.get("note_id") or pnote.get("created_at"), max_len=64)
+                    note_shared = (
+                        pnote.get("shared") is True
+                        or obj_explicit_shared
+                        or f"v05_craft:patina:{oid}:{nid_probe}" in shared_tokens
+                        or (ekind == "mended" and pnote.get("shared") is not False)
+                    )
+                    if note_shared:
+                        matched_note = pnote
+                        break
+        if matched_note is not None:
+            nid = _clean_single_line(matched_note.get("note_id") or matched_note.get("created_at"), max_len=64)
+            ekind = str(matched_note.get("event_kind") or "mended").strip().lower()
+            title_out = f"修补好的{name_cn}" if ekind == "mended" else name_cn
+            found.append({
+                "work_id": f"home_craft_patina:{oid}:{nid}",
+                "title": title_out[:60],
+                "completed": True,
+                "status": "finished",
+                "shared": True,
+            })
+        elif (
+            obj_explicit_shared
+            and (
+                obj.get("completed") is True
+                or str(obj.get("status") or "").strip().lower() in _FINISHED_CRAFT_STATUSES
+            )
+            and _within_24h_window(obj.get("updated_at") or obj.get("completed_at"), now_dt)
+        ):
+            found.append({
+                "work_id": f"home_craft_obj:{oid}:{obj.get('updated_at') or obj.get('completed_at')}",
+                "title": name_cn,
+                "completed": True,
+                "status": "finished",
+                "shared": True,
+            })
+
+    # 2. Cutting seed card / herb craft completed within 24h (explicit shared required)
+    for pot in hc_doc.get("herb_pots") or []:
+        if not isinstance(pot, Mapping) or bool(pot.get("private")) or pot.get("shared") is False:
+            continue
+        if _is_outreach_entity_forget_blocked(pot, barrier):
+            continue
+        pid = _clean_single_line(pot.get("pot_id"), max_len=64)
+        label = _clean_single_line(
+            pot.get("nickname_cn") or pot.get("herb_label_cn") or pot.get("title_cn"),
+            max_len=48,
+        )
+        if not pid or not label or _is_outreach_entity_forget_blocked(label, barrier):
+            continue
+        if not (pot.get("shared") is True or pid in shared_tokens):
+            continue
+        cut_ts = pot.get("last_cutting_at") or pot.get("completed_at")
+        if _within_24h_window(cut_ts, now_dt):
+            found.append({
+                "work_id": f"home_craft_seed:{pid}:{cut_ts}",
+                "title": f"{label}扦插种子卡"[:60],
+                "completed": True,
+                "status": "finished",
+                "shared": True,
+            })
+
+    # 3. Cowork wrap sheet recorded within 24h (collaborative session unless private/unshared)
+    for sheet in hc_doc.get("cowork_wrap_sheets") or []:
+        if not isinstance(sheet, Mapping) or bool(sheet.get("private")) or sheet.get("shared") is False:
+            continue
+        if _is_outreach_entity_forget_blocked(sheet, barrier):
+            continue
+        sid = _clean_single_line(sheet.get("wrap_sheet_id") or sheet.get("sheet_id"), max_len=64)
+        topic = _clean_single_line(sheet.get("focus_topic_cn") or sheet.get("title_cn"), max_len=48)
+        cts = sheet.get("created_at") or sheet.get("updated_at")
+        if sid and topic and not _is_outreach_entity_forget_blocked(topic, barrier) and _within_24h_window(cts, now_dt):
+            found.append({
+                "work_id": f"home_craft_wrap:{sid}",
+                "title": f"共创收工签·{topic}"[:60],
+                "completed": True,
+                "status": "finished",
+                "shared": True,
+            })
+
+    return True, found
+
+
+def _collect_v04_elastic_project_candidates_zero_write(
+    root: Path,
+    now_dt: datetime,
+    barrier: Mapping[str, Any],
+) -> tuple[bool, list[dict[str, Any]]]:
+    ep_doc = _read_json_zero_write(root / "phone" / "v04_elastic_play.json")
+    if not isinstance(ep_doc, Mapping) or int(ep_doc.get("revision") or 0) <= 0:
+        return False, []
+    projects = ep_doc.get("personal_projects")
+    if not isinstance(projects, list) or not projects:
+        return False, []
+    if bool(barrier.get("fail_closed")):
+        return True, []
+
+    found: list[dict[str, Any]] = []
+    for proj in projects:
+        if not isinstance(proj, Mapping):
+            continue
+        if bool(proj.get("private")) or proj.get("shared") is False:
+            continue
+        if _is_outreach_entity_forget_blocked(proj, barrier):
+            continue
+        pid = _clean_single_line(proj.get("project_id"), max_len=64)
+        title = _clean_single_line(
+            proj.get("title") or proj.get("title_cn") or proj.get("purpose_cn"),
+            max_len=60,
+        )
+        if not pid or not title or _is_outreach_entity_forget_blocked(title, barrier):
+            continue
+        pstatus = _clean_single_line(proj.get("status"), max_len=32).lower()
+        is_done = (
+            proj.get("completed") is True
+            or proj.get("is_finished") is True
+            or pstatus in _FINISHED_CRAFT_STATUSES
+        )
+        done_ts = (
+            proj.get("completed_at")
+            or proj.get("finished_at")
+            or proj.get("updated_at")
+            or proj.get("created_at")
+        )
+        if is_done and _within_24h_window(done_ts, now_dt):
+            found.append({
+                "work_id": f"elastic_project:{pid}:{done_ts}",
+                "title": title,
+                "completed": True,
+                "status": "finished",
+            })
+            continue
+        if pstatus == "active" and isinstance(proj.get("entries"), list):
+            for entry in reversed(proj["entries"]):
+                if not isinstance(entry, Mapping) or entry.get("shared") is not True:
+                    continue
+                sts = entry.get("shared_at") or entry.get("created_at")
+                if _within_24h_window(sts, now_dt) and not _is_outreach_entity_forget_blocked(entry, barrier):
+                    eid = _clean_single_line(entry.get("entry_id") or sts, max_len=64)
+                    found.append({
+                        "work_id": f"elastic_project_page:{pid}:{eid}",
+                        "title": title,
+                        "completed": True,
+                        "status": "finished",
+                    })
+                    break
+
+    return True, found
 
 
 def evaluate_heartbeat_outreach_triggers(
@@ -770,6 +1213,19 @@ def evaluate_heartbeat_outreach_triggers(
             "llm_calls": 0,
         }
 
+    dl_reason = _check_daily_living_suppression_zero_write(root, now_iso=effective_now_iso)
+    if dl_reason is not None:
+        return {
+            "ok": True,
+            "status": "suppressed",
+            "reason_code": dl_reason,
+            "evaluated_triggers": [],
+            "enqueued_count": 0,
+            "enqueued": [],
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
     evaluated: list[str] = []
     candidates: list[tuple[str, dict[str, Any]]] = []
     today_key = now_dt.strftime("%Y-%m-%d")
@@ -789,7 +1245,7 @@ def evaluate_heartbeat_outreach_triggers(
             ):
                 candidates.append(("vivid_morning_dream", dict(dream)))
 
-    # 2. Rare town spectacle (world/v05_living_town.json — only when TA actually moved/visited town)
+    # 2. Rare town spectacle (world/v05_living_town.json — Ch.27 §5: only when explicitly shared & not quiet/private)
     town_doc = _read_json_zero_write(root / "world" / "v05_living_town.json")
     if isinstance(town_doc, Mapping) and int(town_doc.get("revision") or 0) > 0 and v05_town is not None:
         evaluated.append("rare_town_spectacle")
@@ -798,25 +1254,67 @@ def evaluate_heartbeat_outreach_triggers(
             if isinstance(town_doc.get("third_spaces"), Mapping)
             else False
         )
-        try:
-            snap = v05_town.read_living_town_snapshot(root, now_iso=effective_now_iso)
-            ta_loc = str(((snap.get("ta_presence") or {}).get("location_id")) or "home")
-            spec = snap.get("rare_spectacle")
-            if (has_town_activity or ta_loc != "home") and isinstance(spec, Mapping) and spec.get("spectacle_id"):
-                candidates.append(("rare_town_spectacle", dict(spec)))
-        except Exception:
-            pass
+        raw_ta_pres = town_doc.get("ta_presence") if isinstance(town_doc.get("ta_presence"), Mapping) else {}
+        raw_spec_override = (
+            town_doc.get("rare_spectacle") if isinstance(town_doc.get("rare_spectacle"), Mapping) else {}
+        )
+        town_private = (
+            bool(town_doc.get("private"))
+            or town_doc.get("shared") is False
+            or bool(raw_ta_pres.get("private"))
+            or raw_ta_pres.get("shared") is False
+            or bool(raw_spec_override.get("private"))
+            or raw_spec_override.get("shared") is False
+        )
+        if not town_private:
+            try:
+                snap = v05_town.read_living_town_snapshot(root, now_iso=effective_now_iso)
+                ta_loc = str(((snap.get("ta_presence") or {}).get("location_id")) or "home")
+                calm_gate = snap.get("calm_gate") if isinstance(snap.get("calm_gate"), Mapping) else {}
+                spec = snap.get("rare_spectacle")
+                if (
+                    (has_town_activity or ta_loc != "home")
+                    and not bool(calm_gate.get("is_quiet_day"))
+                    and isinstance(spec, Mapping)
+                    and spec.get("spectacle_id")
+                    and not bool(spec.get("private"))
+                    and spec.get("shared") is not False
+                ):
+                    explicitly_shared = (
+                        spec.get("shared") is True
+                        or town_doc.get("shared") is True
+                        or raw_ta_pres.get("shared") is True
+                        or raw_spec_override.get("shared") is True
+                    )
+                    if explicitly_shared:
+                        spec_payload = dict(spec)
+                        spec_payload["shared"] = True
+                        candidates.append(("rare_town_spectacle", spec_payload))
+            except Exception:
+                pass
 
-    # 3. Finished craft work & sudden weather care (world/v04_neighborhood_state.json)
+    # 3. Finished craft work (world/v04_neighborhood_state.json, world/v05_home_craft.json,
+    #    phone/v04_elastic_play.json) & sudden weather care (world/v04_neighborhood_state.json)
+    barrier = _load_outreach_forget_barrier_zero_write(root)
+    craft_evaluated = False
     v04_doc = _read_json_zero_write(root / "world" / "v04_neighborhood_state.json")
     if isinstance(v04_doc, Mapping) and int(v04_doc.get("revision") or 0) > 0:
         cb = v04_doc.get("craft_bench")
         if isinstance(cb, Mapping):
-            evaluated.append("finished_craft_work")
+            craft_evaluated = True
             box = cb.get("card_organizer_box")
-            if isinstance(box, Mapping) and str(box.get("step") or "").strip().lower() == "finished":
+            if (
+                isinstance(box, Mapping)
+                and str(box.get("step") or "").strip().lower() == "finished"
+                and box.get("shared") is True
+                and not bool(box.get("private"))
+            ):
                 upd_dt = v03_eco._parse_stored_iso(box.get("updated_at"))
-                if upd_dt is not None and 0.0 <= (now_dt - upd_dt).total_seconds() <= 24 * 3600:
+                if (
+                    upd_dt is not None
+                    and 0.0 <= (now_dt - upd_dt).total_seconds() <= 24 * 3600
+                    and not bool(barrier.get("fail_closed"))
+                ):
                     candidates.append((
                         "finished_craft_work",
                         {
@@ -824,6 +1322,7 @@ def evaluate_heartbeat_outreach_triggers(
                             "title": "手工分格收纳盒",
                             "completed": True,
                             "status": "finished",
+                            "shared": True,
                         },
                     ))
         env = v04_doc.get("environment")
@@ -840,6 +1339,21 @@ def evaluate_heartbeat_outreach_triggers(
                         "sudden_shift": True,
                     },
                 ))
+
+    hc_inspected, hc_cands = _collect_v05_home_craft_candidates_zero_write(root, now_dt, barrier)
+    if hc_inspected:
+        craft_evaluated = True
+        for hc_fact in hc_cands:
+            candidates.append(("finished_craft_work", hc_fact))
+
+    ep_inspected, ep_cands = _collect_v04_elastic_project_candidates_zero_write(root, now_dt, barrier)
+    if ep_inspected:
+        craft_evaluated = True
+        for ep_fact in ep_cands:
+            candidates.append(("finished_craft_work", ep_fact))
+
+    if craft_evaluated and "finished_craft_work" not in evaluated:
+        evaluated.append("finished_craft_work")
 
     # 4. Matured missing_partner note (phone/emotional_tension.json)
     et_path = root / "phone" / "emotional_tension.json"

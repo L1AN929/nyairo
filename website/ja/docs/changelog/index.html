@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>リリース情報とアップデート履歴 · nyairo ドキュメント</title>
-  <meta name="description" content="各バージョンの変更点・修正内容・現時点の未対応範囲をありのまま記録しています。現在の最新パブリックベータ版は v0.8.0 で、過去のタグやインストーラーもすべて GitHub Releases に保持されています。">
+  <meta name="description" content="各バージョンの変更点・修正内容・現時点の未対応範囲をありのまま記録しています。現在の最新パブリックベータ版は v0.9.0 で、過去のタグやインストーラーもすべて GitHub Releases に保持されています。">
   <meta name="author" content="nyairo contributors">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
   <link rel="canonical" href="https://nyairo.com/ja/docs/changelog/">
@@ -16,13 +16,13 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="nyairo">
   <meta property="og:title" content="リリース情報とアップデート履歴 · nyairo ドキュメント">
-  <meta property="og:description" content="各バージョンの変更点・修正内容・現時点の未対応範囲をありのまま記録しています。現在の最新パブリックベータ版は v0.8.0 で、過去のタグやインストーラーもすべて GitHub Releases に保持されています。">
+  <meta property="og:description" content="各バージョンの変更点・修正内容・現時点の未対応範囲をありのまま記録しています。現在の最新パブリックベータ版は v0.9.0 で、過去のタグやインストーラーもすべて GitHub Releases に保持されています。">
   <meta property="og:url" content="https://nyairo.com/ja/docs/changelog/">
   <meta property="og:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <meta property="og:locale" content="ja_JP">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="リリース情報とアップデート履歴 · nyairo ドキュメント">
-  <meta name="twitter:description" content="各バージョンの変更点・修正内容・現時点の未対応範囲をありのまま記録しています。現在の最新パブリックベータ版は v0.8.0 で、過去のタグやインストーラーもすべて GitHub Releases に保持されています。">
+  <meta name="twitter:description" content="各バージョンの変更点・修正内容・現時点の未対応範囲をありのまま記録しています。現在の最新パブリックベータ版は v0.9.0 で、過去のタグやインストーラーもすべて GitHub Releases に保持されています。">
   <meta name="twitter:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <script type="application/ld+json">
 {
@@ -31,10 +31,10 @@
     {
       "@type": "TechArticle",
       "headline": "リリース情報とアップデート履歴",
-      "description": "各バージョンの変更点・修正内容・現時点の未対応範囲をありのまま記録しています。現在の最新パブリックベータ版は v0.8.0 で、過去のタグやインストーラーもすべて GitHub Releases に保持されています。",
+      "description": "各バージョンの変更点・修正内容・現時点の未対応範囲をありのまま記録しています。現在の最新パブリックベータ版は v0.9.0 で、過去のタグやインストーラーもすべて GitHub Releases に保持されています。",
       "url": "https://nyairo.com/ja/docs/changelog/",
       "inLanguage": "ja",
-      "dateModified": "2026-11-22",
+      "dateModified": "2026-11-29",
       "isPartOf": {
         "@type": "WebSite",
         "name": "nyairo",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../../style.css?v=20261122-v080-59">
+  <link rel="stylesheet" href="../../../style.css?v=20261129-v090-71">
   <link rel="icon" href="../../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../../assets/favicon-16.png">
@@ -120,7 +120,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v0.8.0</span>
+            <span class="brand-tag font-mono">v0.9.0</span>
           </span>
         </a>
 
@@ -134,6 +134,15 @@
       </div>
 
       <div class="header-right">
+        <a href="../#search" id="search-trigger" class="search-trigger" title="全25章のドキュメントを検索 (Ctrl+K または /)" aria-label="ドキュメントを検索">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <span>検索</span>
+          <kbd class="search-kbd">Ctrl K</kbd>
+        </a>
+
         <div class="lang-dropdown" id="lang-dropdown">
           <button type="button" class="icon-btn lang-btn" id="lang-btn" aria-expanded="false" aria-haspopup="true" title="言語を選択 · 中文 / English / 日本語" aria-label="言語を選択">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -459,21 +468,31 @@
               <span>/</span>
               <span class="crumb-cur">リリース情報とアップデート履歴</span>
             </div>
-            <span class="doc-meta-pill">読了目安 約 18 分 · 13 項目</span>
+            <span class="doc-meta-pill">読了目安 約 18 分 · 14 項目</span>
           </div>
           <h1 class="page-title">リリース情報とアップデート履歴</h1>
-          <p class="page-summary">各バージョンの変更点・修正内容・現時点の未対応範囲をありのまま記録しています。現在の最新パブリックベータ版は v0.8.0 で、過去のタグやインストーラーもすべて GitHub Releases に保持されています。</p>
+          <p class="page-summary">各バージョンの変更点・修正内容・現時点の未対応範囲をありのまま記録しています。現在の最新パブリックベータ版は v0.9.0 で、過去のタグやインストーラーもすべて GitHub Releases に保持されています。</p>
         </header>
 
         <details class="mobile-toc-bar">
-         <summary><span>このページの内容（13 項目）</span><span>▾</span></summary>
+         <summary><span>このページの内容（14 項目）</span><span>▾</span></summary>
          <ul class="mobile-toc-list">
-           <li><a href="#changelog-v0-8-0">v0.8.0 · 個人スキル帳・モデル切替比較・深い自律性と部屋の記録</a></li><li><a href="#changelog-v0-7-0">v0.7.0 · より節度あるパートナーらしい暮らしへ</a></li><li><a href="#changelog-v0-6-0">v0.6.0 · 日常の行動レシート・未来の質問と共読体験</a></li><li><a href="#changelog-v0-5-1">v0.5.1 · 身体リズム・朝晩の街並み・デスクトップ版</a></li><li><a href="#changelog-v0-4-0">v0.4.0 · 複数区間の移動とタスクの一時保留</a></li><li><a href="#changelog-v0-3-0">v0.3.0 · 外出・買い物と途切れない行動ループ</a></li><li><a href="#changelog-v0-2-0-rc3">v0.2.0-rc3 · チャットからの移動指示と移動中の経過認識</a></li><li><a href="#changelog-v0-2-0-rc2">v0.2.0-rc2 · インストール・アップグレード用メタデータの修正</a></li><li><a href="#changelog-v0-2-0-rc1">v0.2.0-rc1 · 自律的な日常とマップエディタ</a></li><li><a href="#changelog-v0-1-0-rc9">v0.1.0-rc9 · Agent 支援インストールとコミュニティ窓口</a></li><li><a href="#changelog-v0-1-0-rc6">v0.1.0-rc6 · 1コマンドでの更新とロールバック</a></li><li><a href="#changelog-v0-1-0-rc5">v0.1.0-rc5 · カスタム人物設定とプライバシー強化</a></li><li><a href="#changelog-v0-1-0-rc4">v0.1.0-rc4 · 初のパブリックプレビュー版</a></li>
+           <li><a href="#changelog-v0-9-0">v0.9.0 · 24時間生活リズム・5幕の願望・進化する空き地</a></li><li><a href="#changelog-v0-8-0">v0.8.0 · 個人スキル帳・モデル切替比較・深い自律性と部屋の記録</a></li><li><a href="#changelog-v0-7-0">v0.7.0 · より節度あるパートナーらしい暮らしへ</a></li><li><a href="#changelog-v0-6-0">v0.6.0 · 日常の行動レシート・未来の質問と共読体験</a></li><li><a href="#changelog-v0-5-1">v0.5.1 · 身体リズム・朝晩の街並み・デスクトップ版</a></li><li><a href="#changelog-v0-4-0">v0.4.0 · 複数区間の移動とタスクの一時保留</a></li><li><a href="#changelog-v0-3-0">v0.3.0 · 外出・買い物と途切れない行動ループ</a></li><li><a href="#changelog-v0-2-0-rc3">v0.2.0-rc3 · チャットからの移動指示と移動中の経過認識</a></li><li><a href="#changelog-v0-2-0-rc2">v0.2.0-rc2 · インストール・アップグレード用メタデータの修正</a></li><li><a href="#changelog-v0-2-0-rc1">v0.2.0-rc1 · 自律的な日常とマップエディタ</a></li><li><a href="#changelog-v0-1-0-rc9">v0.1.0-rc9 · Agent 支援インストールとコミュニティ窓口</a></li><li><a href="#changelog-v0-1-0-rc6">v0.1.0-rc6 · 1コマンドでの更新とロールバック</a></li><li><a href="#changelog-v0-1-0-rc5">v0.1.0-rc5 · カスタム人物設定とプライバシー強化</a></li><li><a href="#changelog-v0-1-0-rc4">v0.1.0-rc4 · 初のパブリックプレビュー版</a></li>
          </ul>
        </details>
 
         <article class="markdown-body">
-          <div class="callout callout-info"><div class="callout-title">バージョンについて</div><p>現在の最新リリースは <strong>v0.8.0</strong>（GitHub prerelease 公開テスト版であり、正式安定版ではありません）で、ネイティブ Windows デスクトップインストーラー（<code>nyairo-0.8.0-setup.exe</code>）も提供しています。これまでに公開した <code>v0.7.0</code>、<code>v0.6.0</code>、<code>v0.5.1</code>、<code>v0.4.0</code>、<code>v0.3.0</code>、<code>v0.2.0-rc3</code> などの過去タグやアーカイブもそのまま保持されています。アップグレード前には、念のためご自身の <code>~/.nyairo</code> ディレクトリをバックアップしておくことをおすすめします。</p></div>
+          <div class="callout callout-info"><div class="callout-title">バージョンについて</div><p>現在の最新リリースは <strong>v0.9.0</strong>（GitHub prerelease 公開テスト版であり、正式安定版ではありません）で、ネイティブ Windows デスクトップインストーラー（<code>nyairo-0.9.0-setup.exe</code>）も提供しています。これまでに公開した <code>v0.9.0</code>、<code>v0.7.0</code>、<code>v0.6.0</code>、<code>v0.5.1</code>、<code>v0.4.0</code>、<code>v0.3.0</code>、<code>v0.2.0-rc3</code> などの過去タグやアーカイブもそのまま保持されています。アップグレード前には、念のためご自身の <code>~/.nyairo</code> ディレクトリをバックアップしておくことをおすすめします。</p></div>
+
+<h2 id="changelog-v0-9-0">v0.9.0 · 24時間生活リズム・5幕の願望メインライン・進化する空き地（GitHub prerelease）</h2>
+<p class="doc-date" style="color: var(--muted); font-size: 0.84rem; margin-bottom: 14px;">パブリックベータ版 · 24時間＆深夜帯スケジュール、オープン引き出し型5幕願望アークと季節巡回、進化する空き地、37種のスマホ操作面、50kトークン事前上限チェック</p>
+<ul>
+<li><strong>24時間＆日またぎ生活スケジュール</strong>：起床・身支度・食事・仮眠・学習/作業・自由時間までの一日の流れをカスタム時間表や夜勤型の日またぎリズムで再現し、待機中や空のルートでは書き込みゼロを保ちます。</li>
+<li><strong>オープン引き出し3層願望メインラインと5幕アーク（Acts 1 → 5）</strong>：テンプレートと自由記述の願望シードに対応し、植物性メニュー中心の誘惑・予算調停（第1幕）、店主のこだわり品交換アンロック（第2幕）、本人のみ操作可能な下書き分離（第3幕）、秘密拠点の公開範囲管理 <code>private_nook</code> / <code>invited_peek</code> / <code>shared_open</code> と晴天ゲート（第4幕）、記念品生成と重複しない次シーズン展開（第5幕）まで貫通します。</li>
+<li><strong>空き地（<code>blank_grove</code>）の街区進化と静穏ゲート</strong>：日数の経過とともに空き地が地域マーケットや読書東屋へと自然成長し、Calm Gate による静かな日の無書き込み原則と統一忘却バリアを徹底しています。</li>
+<li><strong>37種のスマホ操作面・モデル切替自動検知・50k日次トークン事前上限</strong>：スマホ経由の対話操作を拡充し、雑談を誤検知しない保守的な会話後抽出と、呼び出し前の 50,000 トークン日次上限チェックを組み込みました。</li>
+</ul>
+<p>関連リンク：<a href="https://github.com/L1AN929/nyairo/releases/tag/v0.9.0" target="_blank" rel="noopener noreferrer">GitHub Release v0.9.0</a> · <a href="../windows/">Windows デスクトップ版のインストール</a></p>
 
 <h2 id="changelog-v0-8-0">v0.8.0 · 個人スキル帳・モデル切替比較・深い自律性と部屋の記録（GitHub prerelease）</h2>
 <p class="doc-date" style="color: var(--muted); font-size: 0.84rem; margin-bottom: 14px;">パブリックベータ版 · スキルの由来とモデル変更後の再検証、気質の細かな変化比較、古い約束の取捨選択、共有お気に入りの鮮度管理、部屋の5項目カルテ</p>
@@ -569,7 +588,7 @@
 <h2 id="changelog-v0-1-0-rc9">v0.1.0-rc9 · Agent 支援インストールとコミュニティ窓口</h2>
 <p class="doc-date" style="color: var(--muted); font-size: 0.84rem; margin-bottom: 14px;">公開日：2026年10月10日</p>
 <ul>
-<li><strong>AI Agent 支援インストール仕様</strong>：<a href="../../../AGENT_INSTALL.zh-CN.md">AGENT_INSTALL.zh-CN.md</a> を公開しました。標準プロンプトを Claude Code や Codex などのツールへコピーするだけで、環境の事前確認、インスタンス分離、SHA256 検証付きインストールまで自動で進められます。</li>
+<li><strong>AI Agent 支援インストール仕様</strong>：<a href="../../AGENT_INSTALL.zh-CN.md">AGENT_INSTALL.zh-CN.md</a> を公開しました。標準プロンプトを Claude Code や Codex などのツールへコピーするだけで、環境の事前確認、インスタンス分離、SHA256 検証付きインストールまで自動で進められます。</li>
 <li><strong>コミュニティ窓口</strong>：公式 QQ 交流グループ（<code>1126943805</code>）および Telegram チャンネル（<code>@nyairoai</code>）を開設し、不具合報告や設定のノウハウ交換をしやすくしました。</li>
 <li><strong>ドキュメントサイトの体裁調整</strong>：公式サイトのファーストビューとドキュメントの閲覧レイアウトを改善しました。</li>
 </ul>
@@ -614,8 +633,11 @@
     <aside class="docs-aside" aria-label="このページの内容">
       <div class="aside-title">このページの内容</div>
       <ul id="toc-list" class="toc-list"><li class="toc-active-rail" id="toc-active-rail" aria-hidden="true"></li>
+        <li class="toc-item">
+      <a href="#changelog-v0-9-0" class="toc-link active" data-anchor="changelog-v0-9-0">v0.9.0 · 24時間生活リズム・5幕の願望・進化する空き地</a>
+    </li>
     <li class="toc-item">
-      <a href="#changelog-v0-8-0" class="toc-link active" data-anchor="changelog-v0-8-0">v0.8.0 · 個人スキル帳・モデル切替比較・深い自律性と部屋の記録</a>
+      <a href="#changelog-v0-8-0" class="toc-link" data-anchor="changelog-v0-8-0">v0.8.0 · 個人スキル帳・モデル切替比較・深い自律性と部屋の記録</a>
     </li>
     <li class="toc-item">
       <a href="#changelog-v0-7-0" class="toc-link" data-anchor="changelog-v0-7-0">v0.7.0 · より節度あるパートナーらしい暮らしへ</a>
@@ -896,6 +918,14 @@
       }
     }, { passive: true });
     if (topBtn) topBtn.addEventListener('click', function () { window.scrollTo({ top: 0, behavior: rm() ? 'auto' : 'smooth' }); });
+    window.addEventListener('keydown', function (e) {
+      var ae = document.activeElement;
+      var inEd = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable);
+      if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') || (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !inEd)) {
+        e.preventDefault();
+        window.location.href = '../#search';
+      }
+    });
   })();
   </script>
 </body>

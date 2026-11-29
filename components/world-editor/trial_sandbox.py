@@ -429,6 +429,79 @@ def _ab_diff(base: Mapping[str, Any], compare: Mapping[str, Any]) -> dict[str, A
     }
 
 
+def _build_three_line_trial_summary(
+    validated: Mapping[str, Any],
+    base: Mapping[str, Any],
+) -> tuple[str, list[str]]:
+    """Build deterministic 3-line plain-Chinese trial summary (Ch.105 §四)."""
+    rooms = [r for r in (validated.get("rooms") or []) if isinstance(r, Mapping)]
+    conns = [c for c in (validated.get("connections") or []) if isinstance(c, Mapping)]
+    objs = [o for o in (validated.get("objects") or []) if isinstance(o, Mapping)]
+    room_names = {str(r.get("id") or ""): str(r.get("name") or r.get("id") or "") for r in rooms}
+    start_id = str((validated.get("initial") or {}).get("room_id") or (rooms[0].get("id") if rooms else ""))
+    start_name = room_names.get(start_id, start_id or "起点")
+
+    adj: dict[str, set[str]] = {rid: set() for rid in room_names}
+    for conn in conns:
+        a = str(conn.get("from") or "")
+        b = str(conn.get("to") or "")
+        if a in adj and b in adj:
+            adj[a].add(b)
+            adj[b].add(a)
+    visited: set[str] = {start_id} if start_id in adj else set()
+    queue = list(visited)
+    while queue:
+        cur = queue.pop(0)
+        for nxt in sorted(adj.get(cur, ())):
+            if nxt not in visited:
+                visited.add(nxt)
+                queue.append(nxt)
+    unreachable = [room_names.get(rid, rid) for rid in room_names if rid not in visited]
+    if not rooms or not unreachable:
+        line1 = f"通路检查：从「{start_name}」出发可顺畅到达全部 {len(rooms)} 处地点，往返未见断路。"
+    else:
+        line1 = f"通路检查：「{'、'.join(unreachable)}」暂未连上道路，保存前记得补接小径。"
+
+    micro = base.get("microzone_summary") if isinstance(base.get("microzone_summary"), Mapping) else {}
+    win_side = micro.get("window_side") if isinstance(micro.get("window_side"), Mapping) else {}
+    rm_side = micro.get("room_side") if isinstance(micro.get("room_side"), Mapping) else {}
+    win_obs = str(win_side.get("observation_cn") or "").strip()
+    rm_obs = str(rm_side.get("observation_cn") or "").strip()
+    if win_obs and rm_obs:
+        obs_text = f"窗边{win_obs}，室内{rm_obs}。"
+    elif win_obs:
+        obs_text = f"窗边{win_obs}。"
+    elif rm_obs:
+        obs_text = f"室内{rm_obs}。"
+    else:
+        obs_text = str(micro.get("observation_cn") or "窗边光线与室内通风正常。").strip()
+    if len(objs) == 0:
+        line2 = f"物件落位：当前草稿暂未摆入物件；{obs_text}"
+    else:
+        sample_names = "、".join(str(o.get("name") or o.get("id") or "") for o in objs[:3])
+        if len(objs) > 3:
+            sample_names += f"等 {len(objs)} 件"
+        line2 = f"物件落位：屋内共 {len(objs)} 件物件（{sample_names}）已就位；{obs_text}"
+
+    timed = []
+    open24 = 0
+    for r in rooms:
+        hrs = r.get("hours")
+        if isinstance(hrs, Mapping) and hrs.get("open") is not None and hrs.get("close") is not None:
+            timed.append((int(hrs["open"]), int(hrs["close"]), str(r.get("name") or r.get("id") or "")))
+        else:
+            open24 += 1
+    if timed:
+        min_open = min(t[0] for t in timed)
+        max_close = max(t[1] for t in timed)
+        line3 = f"作息错峰：{len(timed)} 处铺子在 {min_open:02d}:00-{max_close:02d}:00 错峰营业，其余 {open24} 处全天亮灯可达。"
+    else:
+        line3 = f"作息错峰：当前 {len(rooms)} 处地点全天开放，暂无闭店撞车时段。"
+
+    lines = [line1, line2, line3]
+    return "\n".join(lines), lines
+
+
 def run_isolated_trial_hour(
     package: Any,
     *,
@@ -470,11 +543,14 @@ def run_isolated_trial_hour(
         )
         ab_diff = _ab_diff(base, compare)
 
+    three_line_summary_cn, three_line_lines = _build_three_line_trial_summary(validated, base)
     result = dict(base)
     result.update(
         {
             "status": "trial_ok",
             "ab_diff": ab_diff,
+            "three_line_summary_cn": three_line_summary_cn,
+            "three_line_summary_lines_cn": three_line_lines,
             "isolated_sandbox": True,
             "real_lived_state_touched": False,
             "llm_calls": 0,

@@ -71,7 +71,13 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "active_days",
         "discomfort_profile",
         "pre_symptom_enabled",
+        "natural_variance_enabled",
+        "variance_seed",
         "probability_permille",
+        "sensitivity_level",
+        "share_general_discomfort_hint",
+        "trigger_seasons",
+        "tendency",
     }),
     "use_cycle_supply": COMMON_COMMAND_FIELDS | frozenset({
         "supply_object_id",
@@ -212,6 +218,9 @@ def _validate_scalar_fields(action: str, payload: Mapping[str, Any]) -> None:
         "pack_id",
         "anchor_iso",
         "discomfort_profile",
+        "variance_seed",
+        "sensitivity_level",
+        "tendency",
         "supply_object_id",
         "note_cn",
         "sleep_activity_id",
@@ -231,10 +240,24 @@ def _validate_scalar_fields(action: str, payload: Mapping[str, Any]) -> None:
         if not value.strip():
             _fail("INVALID_FIELDS", f"{key} must not be blank")
 
-    for key in ("enabled", "pre_symptom_enabled", "confirm"):
+    for key in (
+        "enabled",
+        "pre_symptom_enabled",
+        "natural_variance_enabled",
+        "share_general_discomfort_hint",
+        "confirm",
+    ):
         if key in payload and payload[key] is not None:
             if not isinstance(payload[key], bool):
                 _fail("INVALID_FIELDS", f"{key} must be a JSON boolean")
+
+    if "trigger_seasons" in payload and payload["trigger_seasons"] is not None:
+        raw_seasons = payload["trigger_seasons"]
+        if not isinstance(raw_seasons, list) or not raw_seasons:
+            _fail("INVALID_FIELDS", "trigger_seasons must be a non-empty list of strings")
+        for item in raw_seasons:
+            if not isinstance(item, str) or not item.strip():
+                _fail("INVALID_FIELDS", "each trigger_seasons entry must be a non-empty string")
 
     for key in ("cycle_length_days", "active_days", "probability_permille", "ttl_minutes"):
         value = payload.get(key)
@@ -298,10 +321,23 @@ def _apply_forget_barrier(
         if fail_closed or _rlf.is_entity_forget_blocked(out["shared_care_hint"], barrier):
             out["shared_care_hint"] = None
 
+    if out.get("general_discomfort_hint_cn") is not None:
+        if fail_closed or _rlf.is_entity_forget_blocked(out["general_discomfort_hint_cn"], barrier):
+            out["general_discomfort_hint_cn"] = None
+
+    if isinstance(out.get("active_optional_hints_cn"), list):
+        if fail_closed:
+            out["active_optional_hints_cn"] = []
+        else:
+            out["active_optional_hints_cn"] = [
+                h for h in out["active_optional_hints_cn"]
+                if not _rlf.is_entity_forget_blocked(h, barrier)
+            ]
+
     def _filter_pack_block(block: Any) -> None:
         if not isinstance(block, dict):
             return
-        for lkey in ("sleep_activities", "supply_logs", "care_events", "records", "traces"):
+        for lkey in ("sleep_activities", "supply_logs", "care_events", "records", "traces", "episodes"):
             if isinstance(block.get(lkey), list):
                 block[lkey] = _rlf.filter_collection_by_barrier(block[lkey], barrier)
         if fail_closed:
@@ -311,13 +347,25 @@ def _apply_forget_barrier(
                 block["pending_garment_care"] = False
             if "last_supply_cycle_key" in block:
                 block["last_supply_cycle_key"] = None
+            if "current_feeling_cn" in block:
+                block["current_feeling_cn"] = ""
+            if "general_discomfort_hint_cn" in block:
+                block["general_discomfort_hint_cn"] = ""
+            if "active" in block:
+                block["active"] = False
+            if "trigger_cues" in block:
+                block["trigger_cues"] = []
 
     _filter_pack_block(out.get("menstrual_cycle"))
     _filter_pack_block(out.get("nocturnal_emission"))
     packs = out.get("packs")
     if isinstance(packs, dict):
-        _filter_pack_block(packs.get("menstrual_cycle"))
-        _filter_pack_block(packs.get("nocturnal_emission"))
+        for pack_block in packs.values():
+            _filter_pack_block(pack_block)
+    opt_mods = out.get("optional_modules")
+    if isinstance(opt_mods, dict):
+        for mod_block in opt_mods.values():
+            _filter_pack_block(mod_block)
 
     if fail_closed:
         if "current_feeling_cn" in out:
@@ -337,6 +385,11 @@ def read_v08_composable_body_view(
     *,
     has_subject_capability: bool = False,
     now_iso: Optional[str] = None,
+    weather_summary: Optional[str] = None,
+    season: Optional[str] = None,
+    window_state: Optional[str] = None,
+    room_chill: Optional[Any] = None,
+    sleep_debt: Optional[Any] = None,
 ) -> tuple[int, dict[str, Any]]:
     """Read the composable-body projection (pure zero-write, partner stripped, forget barrier enforced)."""
 
@@ -348,12 +401,28 @@ def read_v08_composable_body_view(
                 day_root,
                 has_subject_capability=bool(has_subject_capability),
                 now_iso=now_iso,
+                weather_summary=weather_summary,
+                season=season,
+                window_state=window_state,
+                room_chill=room_chill,
+                sleep_debt=sleep_debt,
             ),
             barrier,
         )
         data_block = copy.deepcopy(projected)
         data_block["perspective"] = viewer
         data_block["llm_calls"] = 0
+        if has_subject_capability and isinstance(data_block.get("optional_modules"), Mapping):
+            data_block["optional_module_toggles"] = {
+                mod_id: {
+                    "enabled": bool(mod.get("enabled")),
+                    "active": bool(mod.get("active")),
+                    "sensitivity_level": str(mod.get("sensitivity_level") or "mild"),
+                    "share_general_discomfort_hint": bool(mod.get("share_general_discomfort_hint")),
+                }
+                for mod_id, mod in data_block["optional_modules"].items()
+                if isinstance(mod, Mapping)
+            }
         envelope: dict[str, Any] = {
             "ok": True,
             "status": "ok",
@@ -387,6 +456,26 @@ def mutate_v08_composable_body_view(
             payload, actor_side=actor_side
         )
         body = dict(payload)
+        barrier = _rlf.load_unified_forget_barrier_readonly(day_root)
+        if not isinstance(barrier, Mapping) or bool(barrier.get("fail_closed")):
+            return _error_response(
+                503,
+                "FORGET_BARRIER_FAIL_CLOSED",
+                "Unified Forget Barrier is fail-closed",
+            )
+        if barrier.get("barrier_active") or barrier.get("blocked_ids"):
+            for entity_key in ("supply_object_id", "sleep_activity_id", "garment_object_id"):
+                raw_eid = body.get(entity_key)
+                if isinstance(raw_eid, str) and raw_eid.strip():
+                    eid = raw_eid.strip()
+                    if _rlf.is_entity_forget_blocked(eid, barrier) or _rlf.is_entity_forget_blocked(
+                        {"id": eid, "object_id": eid, "source_id": eid}, barrier
+                    ):
+                        return _error_response(
+                            409,
+                            "ENTITY_FORGET_BLOCKED",
+                            f"{entity_key} {eid!r} is blocked by the Unified Forget Barrier",
+                        )
         if action == "configure_body_pack":
             result = engine.configure_body_pack(
                 day_root, body, actor_side=effective_actor, now_iso=now_iso

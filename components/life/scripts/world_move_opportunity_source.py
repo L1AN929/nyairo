@@ -391,6 +391,7 @@ def observed_move_opportunities(
     valid_for_seconds: int = DEFAULT_VALIDITY_SECONDS,
     place_kinds: Optional[Mapping[str, Any]] = None,
     reserved_destinations: Optional[list[str]] = None,
+    ring_unlocks: Optional[Mapping[str, Any]] = None,
 ) -> list[dict[str, Any]]:
     """One opportunity per MOVE destination the observation supports.
 
@@ -421,10 +422,18 @@ def observed_move_opportunities(
     valid_from, valid_until = _validity_window(observed_at, valid_for_seconds)
     occurred = ag0._require_iso(occurred_at, "occurred_at")
     reserved = {str(item) for item in (reserved_destinations or []) if str(item)}
+    ring_places = (
+        dict(ring_unlocks.get("places") or {})
+        if isinstance(ring_unlocks, Mapping)
+        and ring_unlocks.get("exists")
+        and not ring_unlocks.get("barrier_fail_closed")
+        and isinstance(ring_unlocks.get("places"), Mapping)
+        else {}
+    )
 
     # Emit in the owner's own order, tagging which rows are adjacent streets.  The
     # order is what the final list keeps; the cap is a *selection*, not a ranking.
-    rows: list[tuple[int, dict[str, Any], bool]] = []
+    rows: list[tuple[int, dict[str, Any], bool, bool]] = []
     for index, candidate in enumerate(action_space.get("candidates") or []):
         if not isinstance(candidate, Mapping):
             continue
@@ -435,7 +444,7 @@ def observed_move_opportunities(
         if not destination:
             continue
         is_street = str((place_kinds or {}).get(destination) or "") == "street"
-        rows.append((index, {
+        row_doc: dict[str, Any] = {
             "opportunity_id": "wopp:move:%s:r%s:%s" % (place, revision, destination),
             "perception_ref": "percept:gateway-snapshot:%s:r%s" % (place, revision),
             "world_revision_ref": "wrev:%s:r%s" % (world_id or "world", revision),
@@ -449,7 +458,10 @@ def observed_move_opportunities(
             "revision": 1,
             "subject_id": ag0.GLOBAL_SUBJECT_ID,
             "location_ref": "place:%s" % place,
-        }, is_street, destination in reserved))
+        }
+        if ring_places:
+            _annotate_ring_edge_on_move_item(row_doc, destination, ring_places)
+        rows.append((index, row_doc, is_street, destination in reserved))
 
     reserved_rows = [row for row in rows if row[2] or row[3]]
     venues = [row for row in rows if not (row[2] or row[3])]
@@ -1695,6 +1707,13 @@ def opportunity_view(
         )
         if isinstance(hint_raw, str) and hint_raw.strip():
             view[-1]["reason_hint_cn"] = " ".join(hint_raw.split())[:96]
+        edge_hint_raw = item.get("edge_hint_cn")
+        if isinstance(edge_hint_raw, str) and edge_hint_raw.strip():
+            view[-1]["edge_hint_cn"] = " ".join(edge_hint_raw.split())[:96]
+        if item.get("ring_tier") is not None:
+            view[-1]["ring_tier"] = int(item.get("ring_tier"))
+        if item.get("ring_unlocked") is not None:
+            view[-1]["ring_unlocked"] = bool(item.get("ring_unlocked"))
     return view
 
 
@@ -2363,6 +2382,13 @@ def _context_opportunity(
     reason_hint_cn = str(entry.get("reason_hint_cn") or "").strip()
     if reason_hint_cn:
         out["reason_hint_cn"] = reason_hint_cn[:96]
+    edge_hint_cn = str(entry.get("edge_hint_cn") or "").strip()
+    if edge_hint_cn:
+        out["edge_hint_cn"] = edge_hint_cn[:96]
+    if entry.get("ring_tier") is not None:
+        out["ring_tier"] = int(entry.get("ring_tier"))
+    if entry.get("ring_unlocked") is not None:
+        out["ring_unlocked"] = bool(entry.get("ring_unlocked"))
     return out
 
 
@@ -2580,6 +2606,24 @@ class WorldMoveOpportunityProvider:
         # only -- keeping the one open economy store inside the move bound, and offering
         # the goods it really sells while she is standing at the counter.
         self.last_store_projection = self._store()
+        day_root = self._resolve_day_root_zero_write()
+        ring_unlocks = _read_ring_unlocks_zero_write(day_root)
+        cur_place = _place_of(snapshot.data)
+        if (
+            day_root is not None
+            and cur_place
+            and ring_unlocks.get("exists")
+            and not ring_unlocks.get("barrier_fail_closed")
+            and cur_place in (ring_unlocks.get("locked_places") or ())
+        ):
+            wg = _import_worldgen_generator()
+            unlock_fn = getattr(wg, "unlock_ring_edge", None) if wg is not None else None
+            if callable(unlock_fn):
+                try:
+                    unlock_fn(day_root, cur_place, now_iso=moment)
+                    ring_unlocks = _read_ring_unlocks_zero_write(day_root)
+                except Exception:  # noqa: BLE001
+                    pass
         move = observed_move_opportunities(
             snapshot.data,
             action_space=visible,
@@ -2594,6 +2638,7 @@ class WorldMoveOpportunityProvider:
                 if isinstance(item, Mapping) and item.get("location_id")
             },
             reserved_destinations=self._reserved_destinations(),
+            ring_unlocks=ring_unlocks,
         )
         consume = observed_consume_opportunities(
             snapshot.data,
@@ -3170,6 +3215,53 @@ def _import_instance_paths() -> Any:
                 return None
 
 
+def _import_worldgen_generator() -> Any:
+    try:
+        from components.worldgen import generator as wg_gen
+        return wg_gen
+    except ImportError:
+        repo_root = str(Path(__file__).resolve().parents[3])
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        try:
+            from components.worldgen import generator as wg_gen
+            return wg_gen
+        except ImportError:
+            return None
+
+
+def _read_ring_unlocks_zero_write(day_root: Optional[Path | str]) -> dict[str, Any]:
+    if not day_root:
+        return {}
+    wg = _import_worldgen_generator()
+    read_fn = getattr(wg, "read_ring_unlock_state_zero_write", None) if wg is not None else None
+    if not callable(read_fn):
+        return {}
+    try:
+        snap = read_fn(day_root)
+    except Exception:  # noqa: BLE001
+        return {}
+    return dict(snap) if isinstance(snap, Mapping) else {}
+
+
+def _annotate_ring_edge_on_move_item(
+    item: dict[str, Any],
+    dest: str,
+    ring_places: Mapping[str, Any],
+) -> dict[str, Any]:
+    info = ring_places.get(dest)
+    if not isinstance(info, Mapping):
+        return item
+    item["ring_tier"] = int(info.get("ring_tier") or 1)
+    unlocked = bool(info.get("unlocked", True))
+    item["ring_unlocked"] = unlocked
+    if not unlocked:
+        hint = str(info.get("edge_hint_cn") or "外围街区（还没去逛过）").strip()[:96]
+        if hint:
+            item["edge_hint_cn"] = hint
+    return item
+
+
 def _read_optional_json_zero_write(path: Path) -> Optional[dict[str, Any]]:
     try:
         if path.is_symlink() or not path.is_file():
@@ -3544,6 +3636,14 @@ def enrich_move_opportunities_with_life_reasons(
     rain_heavy = bool(signals["rain_heavy"])
     illness_acute = bool(signals["illness_acute"])
     has_cues = bool(signals["has_any_source"] or stuffy)
+    ring_state = _read_ring_unlocks_zero_write(day_root)
+    ring_places = (
+        dict(ring_state.get("places") or {})
+        if ring_state.get("exists")
+        and not ring_state.get("barrier_fail_closed")
+        and isinstance(ring_state.get("places"), Mapping)
+        else {}
+    )
 
     enriched: list[dict[str, Any]] = []
     for raw in opportunities:
@@ -3556,6 +3656,8 @@ def enrich_move_opportunities_with_life_reasons(
             continue
 
         dest = targets[0][len(PLACE_REF_PREFIX):].strip()
+        if ring_places:
+            _annotate_ring_edge_on_move_item(item, dest, ring_places)
         mapped = _map_place_for_reason(dest)
         v05_spot = str(mapped.get("v05_spot_id") or "")
         v04_place = str(mapped.get("v04_place_id") or "")

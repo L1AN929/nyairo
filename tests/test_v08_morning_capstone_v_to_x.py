@@ -23,7 +23,7 @@
     ``guilt_debt == 0``，草稿安全留在 ``preserved_work_notes``。
 
 阶段 4（上下文桥 + 硬门禁）
-    空白 root 零注入（``""``）；有数据的 root 渲染 <= 1800 字符并真的带上
+    空白 root 零注入（``""``）；有数据的 root 渲染 <= 2800 字符并真的带上
     前面阶段留下的今日方向；所有零写入读接口在两次调用之间目录快照 SHA256
     完全不变，全程 ``llm_calls == 0``，冷重载后磁盘状态一致。
 
@@ -593,13 +593,13 @@ class V08MorningCapstoneVToXTest(unittest.TestCase):
 
         self.assertIsInstance(rendered, str)
         self.assertNotEqual(rendered, "", "accumulated phases must surface real context")
-        self.assertLessEqual(len(rendered), 1800)
-        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertLessEqual(len(rendered), 2800)
+        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 2800)
         self.assertLessEqual(len(rendered), lcb.MAX_LIVED_CONTEXT_CHARS)
         self.assertIn("今日弹性方向", rendered)
-        self.assertEqual(budget["max_chars"], 1800)
+        self.assertEqual(budget["max_chars"], 2800)
         self.assertIs(budget["within_budget"], True)
-        self.assertLessEqual(budget["total_chars"], 1800)
+        self.assertLessEqual(budget["total_chars"], 2800)
 
         # 冷重载：前面三个阶段写下的东西在新一次读取里仍然一致。
         staging = self._matter_view(now=T_1400)["staging_corner"]

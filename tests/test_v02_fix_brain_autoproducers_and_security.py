@@ -93,7 +93,7 @@ def _write_json(path: Path, data: Any) -> None:
 class TestStaticInvariantsAndSoakRoutes(unittest.TestCase):
     def test_01_surface_counts_budget_soak_routes_and_file_hygiene(self) -> None:
         self.assertEqual(len(phone_tool.LIFE_UPDATE_SURFACES), 37)
-        self.assertEqual(lived_context_bridge.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lived_context_bridge.MAX_LIVED_CONTEXT_CHARS, 2800)
         self.assertIn("subject_ref", phone_tool._LIFE_FORBIDDEN_IDENTITY_KEYS)
 
         self.assertEqual(len(soak_runner.GET_ROUTES), 24)

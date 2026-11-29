@@ -24,7 +24,8 @@ from typing import Any, Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 _WORLD_SCRIPTS = REPO_ROOT / "components" / "world" / "scripts"
-for _entry in (str(REPO_ROOT), str(_WORLD_SCRIPTS)):
+_LIFE_SCRIPTS = REPO_ROOT / "components" / "life" / "scripts"
+for _entry in (str(REPO_ROOT), str(_WORLD_SCRIPTS), str(_LIFE_SCRIPTS)):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
 
@@ -43,6 +44,11 @@ try:
 except ImportError:  # pragma: no cover - flat world/scripts import path
     import v08_microzone_ecology as microzone  # type: ignore[no-redef]
 
+try:
+    from components.life.scripts import v02_representation_lease_forget as _rlf
+except ImportError:  # pragma: no cover - flat life/scripts import path
+    import v02_representation_lease_forget as _rlf  # type: ignore[no-redef]
+
 ROUTE_V08_LIVING_TRACES = "/api/phone/v08/living-traces"
 ENDPOINT_PATH = ROUTE_V08_LIVING_TRACES
 VIEW_SCHEMA = engine.VIEW_SCHEMA
@@ -55,6 +61,7 @@ PARTNER_ALLOWED_ACTIONS: frozenset[str] = frozenset({
     "partner_propose_use",
     "preview_placement",
     "adjust_microzone_comfort",
+    "negotiate_shared_lamp_move",
 })
 
 #: Actions either door may call.  Unlike the partner-own acts above, these must
@@ -63,6 +70,7 @@ PARTNER_ALLOWED_ACTIONS: frozenset[str] = frozenset({
 _BOTH_SIDES_ACTIONS: frozenset[str] = frozenset({
     "preview_placement",
     "adjust_microzone_comfort",
+    "negotiate_shared_lamp_move",
 })
 
 SUBJECT_ALLOWED_ACTIONS: frozenset[str] = PARTNER_ALLOWED_ACTIONS | frozenset({
@@ -77,6 +85,10 @@ SUBJECT_ALLOWED_ACTIONS: frozenset[str] = PARTNER_ALLOWED_ACTIONS | frozenset({
     "respond_proposed_use",
     "name_personal_corner",
     "adjust_microzone_comfort",
+    "pin_corkboard_card",
+    "unpin_corkboard_card",
+    "collect_secondhand_or_reef_curio",
+    "unpack_parcel_at_entrance",
 })
 
 #: Subject-only matter actions.  A partner-door attempt is a named 403 rather
@@ -86,6 +98,10 @@ _SUBJECT_ONLY_MATTER_ACTIONS: frozenset[str] = frozenset({
     "request_loan_extension",
     "respond_proposed_use",
     "name_personal_corner",
+    "pin_corkboard_card",
+    "unpin_corkboard_card",
+    "collect_secondhand_or_reef_curio",
+    "unpack_parcel_at_entrance",
 })
 
 _MATTER_ACTIONS: frozenset[str] = frozenset({
@@ -96,6 +112,10 @@ _MATTER_ACTIONS: frozenset[str] = frozenset({
     "request_loan_extension",
     "respond_proposed_use",
     "name_personal_corner",
+    "pin_corkboard_card",
+    "unpin_corkboard_card",
+    "collect_secondhand_or_reef_curio",
+    "unpack_parcel_at_entrance",
 })
 
 _OPEN_ACT_OPS: frozenset[str] = frozenset(matter.OPEN_PRIMITIVES)
@@ -238,6 +258,34 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "visibility",
         "doorstep_sound_cue_cn",
     }),
+    "pin_corkboard_card": COMMON_COMMAND_FIELDS | frozenset({
+        "card_id",
+        "max_pins",
+    }),
+    "unpin_corkboard_card": COMMON_COMMAND_FIELDS | frozenset({
+        "card_id",
+    }),
+    "negotiate_shared_lamp_move": COMMON_COMMAND_FIELDS | frozenset({
+        "requested_zone",
+        "subject_using_lamp_at",
+    }),
+    "collect_secondhand_or_reef_curio": COMMON_COMMAND_FIELDS | frozenset({
+        "world_seed",
+        "day_index",
+        "source_kind",
+        "target_parent_id",
+        "world_theme",
+        "hour",
+    }),
+    "unpack_parcel_at_entrance": COMMON_COMMAND_FIELDS | frozenset({
+        "parcel_id",
+        "order_id",
+        "item_label_cn",
+        "item_kind",
+        "target_parent_id",
+        "cat_present",
+        "delivered_to_entrance",
+    }),
 }
 
 _REQUIRED_FIELDS: dict[str, frozenset[str]] = {
@@ -258,6 +306,11 @@ _REQUIRED_FIELDS: dict[str, frozenset[str]] = {
     "name_personal_corner": frozenset({"zone_id"}),
     "preview_placement": frozenset({"target_parent_id"}),
     "adjust_microzone_comfort": frozenset(),
+    "pin_corkboard_card": frozenset({"card_id"}),
+    "unpin_corkboard_card": frozenset({"card_id"}),
+    "negotiate_shared_lamp_move": frozenset({"requested_zone"}),
+    "collect_secondhand_or_reef_curio": frozenset({"source_kind", "day_index"}),
+    "unpack_parcel_at_entrance": frozenset(),
 }
 
 _PARTNER_ACTION_SET = PARTNER_ALLOWED_ACTIONS
@@ -349,6 +402,15 @@ def _validate_scalar_fields(action: str, payload: Mapping[str, Any]) -> None:
         "decision",
         "soils_surface_id",
         "note_cn",
+        "card_id",
+        "requested_zone",
+        "subject_using_lamp_at",
+        "world_seed",
+        "source_kind",
+        "world_theme",
+        "parcel_id",
+        "order_id",
+        "item_label_cn",
     ):
         value = payload.get(key)
         if value is None:
@@ -439,6 +501,33 @@ def _validate_scalar_fields(action: str, payload: Mapping[str, Any]) -> None:
             value = payload["shelf_life_hours"]
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 _fail("INVALID_FIELDS", "shelf_life_hours must be a number")
+
+    if action == "pin_corkboard_card":
+        if payload.get("max_pins") is not None:
+            value = payload["max_pins"]
+            if isinstance(value, bool) or not isinstance(value, int) or not (1 <= value <= 12):
+                _fail("INVALID_FIELDS", "max_pins must be an integer 1..12")
+
+    if action == "collect_secondhand_or_reef_curio":
+        kind = str(payload.get("source_kind") or "").strip().lower()
+        if kind not in ("reef", "bookstore", "secondhand"):
+            _fail("INVALID_FIELDS", "source_kind must be reef, bookstore or secondhand")
+        day_idx = payload.get("day_index")
+        if isinstance(day_idx, bool) or not isinstance(day_idx, int) or not (0 <= day_idx <= 10000):
+            _fail("INVALID_FIELDS", "day_index must be an integer 0..10000")
+        if payload.get("hour") is not None:
+            hr = payload["hour"]
+            if isinstance(hr, bool) or not isinstance(hr, int) or not (0 <= hr <= 23):
+                _fail("INVALID_FIELDS", "hour must be an integer 0..23")
+
+    if action == "unpack_parcel_at_entrance":
+        if payload.get("parcel_id") is None and payload.get("order_id") is None:
+            _fail("INVALID_FIELDS", "parcel_id or order_id is required")
+        if payload.get("item_kind") is not None and payload["item_kind"] not in matter.ITEM_KINDS:
+            _fail("INVALID_FIELDS", "item_kind must be one of the real item kinds")
+        for bkey in ("cat_present", "delivered_to_entrance"):
+            if payload.get(bkey) is not None and not isinstance(payload[bkey], bool):
+                _fail("INVALID_FIELDS", f"{bkey} must be a JSON boolean")
 
 
 def _validate_steps(steps: Any) -> None:
@@ -816,6 +905,104 @@ def _attach_matter_storage_contract(
     return boundary_rows
 
 
+def _project_corkboard_wall_with_barrier(
+    day_root: Path | str,
+    barrier: Mapping[str, Any],
+    *,
+    matter_ok: bool,
+) -> dict[str, Any]:
+    """Zero-write corkboard wall projection strictly filtered by Unified Forget Barrier."""
+    if not matter_ok:
+        return {
+            "max_pins": 6,
+            "pinned_cards": [],
+            "album_returned": [],
+            "status": "UNAVAILABLE",
+            "llm_calls": 0,
+        }
+    fail_closed = bool(barrier.get("fail_closed"))
+    raw = matter.read_corkboard_wall_zero_write(day_root)
+    max_pins = int(raw.get("max_pins") or 6)
+    if fail_closed:
+        return {
+            "max_pins": max_pins,
+            "pinned_cards": [],
+            "album_returned": [],
+            "barrier_blocked": True,
+            "fail_closed": True,
+            "llm_calls": 0,
+        }
+    return {
+        "max_pins": max_pins,
+        "pinned_cards": [
+            str(cid)
+            for cid in (raw.get("pinned_cards") or [])
+            if not _rlf.is_entity_forget_blocked(str(cid), barrier)
+        ],
+        "album_returned": [
+            str(cid)
+            for cid in (raw.get("album_returned") or [])
+            if not _rlf.is_entity_forget_blocked(str(cid), barrier)
+        ],
+        "llm_calls": 0,
+    }
+
+
+def _apply_living_traces_forget_barrier(
+    data_block: dict[str, Any],
+    barrier: Mapping[str, Any],
+) -> None:
+    """Enforce Unified Forget Barrier fail-closed & entity filtering across living traces."""
+    fail_closed = bool(barrier.get("fail_closed"))
+    if isinstance(data_block.get("active_traces"), list):
+        data_block["active_traces"] = (
+            []
+            if fail_closed
+            else _rlf.filter_collection_by_barrier(data_block["active_traces"], barrier)
+        )
+    if isinstance(data_block.get("routines"), list):
+        data_block["routines"] = (
+            []
+            if fail_closed
+            else _rlf.filter_collection_by_barrier(data_block["routines"], barrier)
+        )
+    inscriptions = data_block.get("inscriptions_by_object")
+    if isinstance(inscriptions, dict):
+        if fail_closed:
+            data_block["inscriptions_by_object"] = {}
+        else:
+            filtered_insc: dict[str, list[Any]] = {}
+            for obj_id, rows in inscriptions.items():
+                if _rlf.is_entity_forget_blocked(str(obj_id), barrier):
+                    continue
+                if isinstance(rows, list):
+                    kept = _rlf.filter_collection_by_barrier(rows, barrier)
+                    if kept:
+                        filtered_insc[str(obj_id)] = kept
+            data_block["inscriptions_by_object"] = filtered_insc
+
+    mspace = data_block.get("matter_space")
+    if isinstance(mspace, dict):
+        if fail_closed:
+            mspace["objects"] = []
+            mspace["recent_acts"] = []
+            mspace["active_arrangements"] = []
+            mspace["barrier_blocked"] = True
+            mspace["fail_closed"] = True
+        elif isinstance(mspace.get("objects"), list):
+            mspace["objects"] = [
+                row
+                for row in mspace["objects"]
+                if not _rlf.is_entity_forget_blocked(row, barrier)
+                and not _rlf.is_entity_forget_blocked(str((row or {}).get("object_id") or ""), barrier)
+            ]
+
+    if fail_closed:
+        data_block["barrier_blocked"] = True
+        data_block["barrier_fail_closed"] = True
+        data_block["forget_barrier_fail_closed"] = True
+
+
 def read_v08_living_traces_view(
     day_root: Path | str,
     *,
@@ -826,6 +1013,7 @@ def read_v08_living_traces_view(
 
     try:
         viewer = "subject" if has_subject_capability else "partner"
+        barrier = _rlf.load_unified_forget_barrier_readonly(day_root)
         projected = engine.read_living_traces_view(day_root, viewer=viewer, now_iso=now_iso)
         data_block = copy.deepcopy(projected)
         data_block["perspective"] = viewer
@@ -859,16 +1047,32 @@ def read_v08_living_traces_view(
                 data_block["matter_space"] = unavail_space
                 data_block["matter_space_read_status"] = "UNAVAILABLE"
                 data_block["zone_boundary_states"] = boundary_rows
+                matter_ok = False
+        corkboard_wall = _project_corkboard_wall_with_barrier(
+            day_root, barrier, matter_ok=matter_ok
+        )
+        data_block["corkboard_wall"] = corkboard_wall
+        if isinstance(data_block.get("matter_space"), dict):
+            data_block["matter_space"]["corkboard_wall"] = copy.deepcopy(corkboard_wall)
+        _apply_living_traces_forget_barrier(data_block, barrier)
         # Ch.39 §二: a bag's contents inherit the bag's effective location.  The
         # summary is display-only Chinese, never a raw id token.
-        data_block["carrier_summaries"] = carrier_travel_summaries(
-            data_block.get("matter_space"), include_private=(viewer == "subject"),
+        data_block["carrier_summaries"] = (
+            []
+            if bool(barrier.get("fail_closed"))
+            else carrier_travel_summaries(
+                data_block.get("matter_space"), include_private=(viewer == "subject"),
+            )
         )
         # Micro-zone ecology is a pure zero-write projection of the real
         # weather, window/lamp state and warm food; private work stays hidden.
         try:
-            data_block["microzone_ecology"] = microzone.read_microzone_ecology_view(
-                day_root, actor_side=viewer, now_iso=now_iso
+            data_block["microzone_ecology"] = (
+                None
+                if bool(barrier.get("fail_closed"))
+                else microzone.read_microzone_ecology_view(
+                    day_root, actor_side=viewer, now_iso=now_iso
+                )
             )
         except Exception:  # noqa: BLE001 - a broken micro-zone state is simply absent
             data_block["microzone_ecology"] = None
@@ -898,7 +1102,23 @@ def mutate_v08_living_traces_view(
 
     try:
         action, effective_actor = _validate_request_payload(payload, actor_side=actor_side)
+        barrier = _rlf.load_unified_forget_barrier_readonly(day_root)
+        if bool(barrier.get("fail_closed")):
+            return _error_response(
+                503,
+                "FORGET_BARRIER_FAIL_CLOSED",
+                "Unified forget barrier integrity check failed closed",
+            )
         body = dict(payload)
+        for id_field in ("card_id", "object_id", "parcel_id", "order_id"):
+            cand_id = body.get(id_field)
+            if isinstance(cand_id, str) and cand_id.strip():
+                if _rlf.is_entity_forget_blocked(cand_id.strip(), barrier):
+                    return _error_response(
+                        409,
+                        "FORGET_BARRIER_BLOCKED",
+                        f"{id_field} is blocked by forget barrier",
+                    )
         if action == "leave_partner_trace":
             result = engine.leave_partner_trace(day_root, body, now_iso=now_iso)
             perspective = "partner"
@@ -962,6 +1182,81 @@ def mutate_v08_living_traces_view(
                 day_root, body, actor_side=effective_actor, now_iso=now_iso
             )
             perspective = "subject"
+        elif action == "pin_corkboard_card":
+            result = matter.pin_corkboard_card(
+                day_root,
+                body["card_id"],
+                max_pins=int(body["max_pins"]) if body.get("max_pins") is not None else 6,
+                operation_key=body.get("operation_key"),
+                now_iso=now_iso,
+            )
+            perspective = "subject"
+        elif action == "unpin_corkboard_card":
+            result = matter.unpin_corkboard_card(
+                day_root,
+                body["card_id"],
+                operation_key=body.get("operation_key"),
+                now_iso=now_iso,
+            )
+            perspective = "subject"
+        elif action == "negotiate_shared_lamp_move":
+            using_spot = body.get("subject_using_lamp_at")
+            if using_spot is None:
+                mz_file = Path(day_root) / "world" / "v08_microzone_state.json"
+                try:
+                    if not mz_file.is_symlink() and mz_file.is_file():
+                        mz_view = microzone.read_microzone_ecology_view(
+                            day_root, actor_side="subject", now_iso=now_iso
+                        )
+                        if isinstance(mz_view, Mapping) and bool(mz_view.get("lamp_on")):
+                            using_spot = str(mz_view.get("active_spot_id") or "") or None
+                except Exception:  # noqa: BLE001
+                    using_spot = None
+            result = dict(
+                matter.negotiate_shared_lamp_move(
+                    requested_zone=body["requested_zone"],
+                    subject_using_lamp_at=using_spot,
+                )
+            )
+            result["status"] = "applied"
+            perspective = effective_actor
+        elif action == "collect_secondhand_or_reef_curio":
+            seed_val = str(body.get("world_seed") or "shiomi").strip() or "shiomi"
+            day_idx = int(body["day_index"])
+            src_kind = str(body["source_kind"]).strip()
+            op_key = body.get("operation_key") or (
+                f"auto_curio_{seed_val}_{day_idx}_{src_kind}_{now_iso or ''}"
+            )
+            result = matter.collect_secondhand_or_reef_curio(
+                day_root,
+                world_seed=seed_val,
+                day_index=day_idx,
+                source_kind=src_kind,
+                operation_key=op_key,
+                target_parent_id=str(body.get("target_parent_id") or "home_staging_corner"),
+                world_theme=body.get("world_theme"),
+                hour=body.get("hour"),
+                now_iso=now_iso,
+            )
+            perspective = "subject"
+        elif action == "unpack_parcel_at_entrance":
+            result = matter.unpack_parcel_at_entrance(
+                day_root,
+                parcel_id=body.get("parcel_id"),
+                order_id=body.get("order_id"),
+                item_label_cn=str(body.get("item_label_cn") or "网购包裹物件"),
+                item_kind=str(body.get("item_kind") or "everyday"),
+                target_parent_id=str(body.get("target_parent_id") or "home_entrance"),
+                cat_present=bool(body["cat_present"]) if body.get("cat_present") is not None else True,
+                delivered_to_entrance=(
+                    bool(body["delivered_to_entrance"])
+                    if body.get("delivered_to_entrance") is not None
+                    else True
+                ),
+                operation_key=body.get("operation_key"),
+                now_iso=now_iso,
+            )
+            perspective = "subject"
         else:  # respond_proposed_use
             result = matter.respond_proposed_use(
                 day_root, body, actor_side=effective_actor, now_iso=now_iso
@@ -976,13 +1271,19 @@ def mutate_v08_living_traces_view(
                 raw_space = matter.read_matter_space_view(
                     day_root, actor_side=effective_actor, now_iso=now_iso
                 )
-                _, parsed_matter = _probe_matter_space_availability_zero_write(day_root)
+                matter_ok, parsed_matter = _probe_matter_space_availability_zero_write(day_root)
                 boundary_rows = _attach_matter_storage_contract(
                     day_root, raw_space, viewer=effective_actor, parsed_state=parsed_matter
                 )
+                corkboard_wall = _project_corkboard_wall_with_barrier(
+                    day_root, barrier, matter_ok=matter_ok
+                )
+                raw_space["corkboard_wall"] = copy.deepcopy(corkboard_wall)
+                result["corkboard_wall"] = corkboard_wall
                 result["matter_space"] = raw_space
                 result["matter_space_read_status"] = "OK"
                 result["zone_boundary_states"] = boundary_rows
+                _apply_living_traces_forget_barrier(result, barrier)
                 result["carrier_summaries"] = carrier_travel_summaries(
                     result["matter_space"],
                     include_private=(effective_actor == "subject"),

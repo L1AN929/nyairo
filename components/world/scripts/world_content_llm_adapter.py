@@ -25,6 +25,7 @@ URL is rewritten in memory with ``stale_bridge_detected=True`` and
 from __future__ import annotations
 
 import copy
+import inspect
 import ipaddress
 import json
 import os
@@ -32,6 +33,7 @@ import re
 import socket
 import subprocess
 import sys
+import time
 import unicodedata
 import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
@@ -75,9 +77,27 @@ DEFAULT_RC1_PROFILE_DIR = "/root/.nyairo-rc1"
 DEFAULT_HERMES_HOME_DIR = "/root/.hermes"
 DEFAULT_GENERATION_MODE = "offline"
 DEFAULT_TIMEOUT_S = 35.0
-DEFAULT_MAX_TOKENS = 1600
+DEFAULT_MAX_TOKENS = 8192
 DEFAULT_UTC_DAY_MAX = 96
 PURPOSE_WORLD_CONTENT = "world_content_generation"
+
+ENV_JSON_OBJECT_MODE = "CHIYO_LLM_JSON_OBJECT_MODE"
+VALID_JSON_OBJECT_MODES: tuple[str, ...] = ("auto", "true", "false")
+MAX_PROMPT_PUBLIC_ORDERS = 6
+MAX_PROMPT_SALES_COUNTS = 10
+
+_PROMPT_PUBLIC_ORDER_KEYS: frozenset[str] = frozenset(
+    {
+        "order_id",
+        "commitment_id",
+        "venue_id",
+        "store_id",
+        "item_title_cn",
+        "template_id",
+        "status",
+        "due_at",
+    }
+)
 
 UNCONFIGURED_DETAIL_CN = "尚未配置外接大模型，请先前往「设置 -> 模型与通道」配置"
 
@@ -611,6 +631,9 @@ def read_external_llm_status_zero_write(
     }
 
 
+get_external_llm_status_zero_write = read_external_llm_status_zero_write
+
+
 def _strip_emojis_and_ctrl(text: str) -> str:
     out: list[str] = []
     for ch in text:
@@ -720,6 +743,8 @@ def _normalize_item_candidate(
         ("description", 120),
         ("aroma_cn", 60),
         ("taste_note_cn", 80),
+        ("sweetness_cn", 24),
+        ("warmth_cn", 24),
         ("material_cn", 32),
         ("argument_thesis_cn", 160),
         ("sample_excerpt_cn", 240),
@@ -749,6 +774,31 @@ def _normalize_item_candidate(
             val = _coerce_int(item[sk], lo=1, hi=999, default=3)
             if val is not None:
                 item[sk] = val
+
+    if tpl_id in ("drink_warm", "meal_light", "snack_portable"):
+        if "sweetness_level" in item:
+            sw_l = str(item.get("sweetness_level") or "").strip().lower()
+            if sw_l in _catalog.ALLOWED_SWEETNESS_LEVELS:
+                item["sweetness_level"] = sw_l
+            else:
+                item.pop("sweetness_level", None)
+        if "warmth_effect" in item:
+            w_e = str(item.get("warmth_effect") or "").strip().lower()
+            if w_e in _catalog.ALLOWED_WARMTH_EFFECTS:
+                item["warmth_effect"] = w_e
+            else:
+                item.pop("warmth_effect", None)
+        if "ingredients_cn" in item:
+            raw_ings = item.get("ingredients_cn")
+            if isinstance(raw_ings, list):
+                cleaned_ings: list[str] = []
+                for elem in raw_ings[: _catalog.MAX_INGREDIENTS_COUNT]:
+                    cleaned_e = _strip_emojis_and_ctrl(str(elem))[: _catalog.MAX_INGREDIENT_ITEM_CHARS]
+                    if cleaned_e and cleaned_e not in cleaned_ings:
+                        cleaned_ings.append(cleaned_e)
+                item["ingredients_cn"] = cleaned_ings
+            else:
+                item.pop("ingredients_cn", None)
 
     if tpl_id in ("drink_warm", "meal_light"):
         if "portions" in item:
@@ -874,26 +924,176 @@ def _normalize_usage(raw_usage: Mapping[str, Any]) -> dict[str, int]:
     return out
 
 
+def resolve_json_object_mode(env: Optional[Mapping[str, str]] = None) -> str:
+    """Resolve ``CHIYO_LLM_JSON_OBJECT_MODE`` into ``'auto' | 'true' | 'false'``."""
+
+    env_map = os.environ if env is None else env
+    raw = _clean_scalar(env_map.get(ENV_JSON_OBJECT_MODE)).lower()
+    if raw in ("true", "1", "yes", "on"):
+        return "true"
+    if raw in ("false", "0", "no", "off"):
+        return "false"
+    return "auto"
+
+
+def _transport_supports_request_json_object() -> bool:
+    cls = getattr(_pmt, "OpenAICompatibleTransport", None)
+    if cls is None:
+        return False
+    try:
+        sig = inspect.signature(cls.__init__)
+    except (TypeError, ValueError):
+        return False
+    if "request_json_object" in sig.parameters:
+        return True
+    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+
+
+def _is_agency_model_client_error(exc: BaseException) -> bool:
+    if isinstance(exc, _amc.AgencyModelClientError):
+        return True
+    return type(exc).__name__ == "AgencyModelClientError" and hasattr(exc, "failure_class")
+
+
+def _is_response_format_unsupported_400(exc: BaseException) -> bool:
+    """Return True when an upstream HTTP 400 rejects ``response_format`` / ``json_object``."""
+
+    raw_status = getattr(exc, "status", 0) or 0
+    try:
+        status_int = int(raw_status)
+    except (TypeError, ValueError):
+        status_int = 0
+    msg = str(exc or "").lower()
+    if status_int != 400 and "http 400" not in msg:
+        return False
+    return any(
+        tok in msg
+        for tok in (
+            "response_format",
+            "json_object",
+            "json mode",
+            "json_schema",
+            "structured output",
+        )
+    )
+
+
+def _resolve_prompt_tier_and_bounds(
+    clean_ctx: Mapping[str, Any],
+) -> tuple[str, dict[str, dict[str, tuple[int, int]]]]:
+    """Resolve ``store_tier`` and dynamic per-template ``(price_range, stock_range)`` hints."""
+
+    try:
+        from components.world.scripts import world_content_generator as _wcg
+    except ImportError:  # pragma: no cover
+        import world_content_generator as _wcg  # type: ignore[no-redef]
+
+    valid_tiers = tuple(getattr(_wcg, "VALID_STORE_TIERS", ("corner", "neighborhood", "campus", "artisan", "boutique")))
+    default_map = getattr(_wcg, "STORE_DEFAULT_TIERS", {}) or {}
+    store_id = str(clean_ctx.get("store_id") or "").strip().lower()
+    raw_tier = str(clean_ctx.get("store_tier") or "").strip().lower()
+    if raw_tier in valid_tiers:
+        store_tier = raw_tier
+    elif store_id in default_map and default_map[store_id] in valid_tiers:
+        store_tier = str(default_map[store_id])
+    else:
+        store_tier = "neighborhood"
+
+    tpl_to_cat = (
+        ("drink_warm", "drink"),
+        ("meal_light", "food"),
+        ("snack_portable", "food"),
+        ("desk_vessel", "daily"),
+        ("decor_fixture", "furnish"),
+        ("reading_booklet", "reading"),
+    )
+    bounds_by_tpl: dict[str, dict[str, tuple[int, int]]] = {}
+    for tpl_id, cat in tpl_to_cat:
+        p_lo = int(_wcg._price_bounds_jpy(cat, "budget", store_tier)[0])
+        p_hi = int(_wcg._price_bounds_jpy(cat, "hearty", store_tier)[1])
+        s_lo, s_hi = _wcg._stock_bounds(cat, store_tier)
+        bounds_by_tpl[tpl_id] = {
+            "price": (p_lo, p_hi),
+            "stock": (int(s_lo), int(s_hi)),
+        }
+    return store_tier, bounds_by_tpl
+
+
+def _sanitize_prompt_public_orders(raw_orders: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_orders, Sequence) or isinstance(raw_orders, (str, bytes)):
+        return []
+    out: list[dict[str, Any]] = []
+    for row in raw_orders:
+        if len(out) >= MAX_PROMPT_PUBLIC_ORDERS:
+            break
+        if not isinstance(row, Mapping):
+            continue
+        if row.get("shared") is False:
+            continue
+        clean_row: dict[str, Any] = {}
+        for ok_key in _PROMPT_PUBLIC_ORDER_KEYS:
+            val = row.get(ok_key)
+            if val is None:
+                continue
+            if isinstance(val, str):
+                cleaned = _strip_emojis_and_ctrl(val)[:80]
+                if cleaned:
+                    clean_row[ok_key] = cleaned
+            elif isinstance(val, int) and not isinstance(val, bool):
+                clean_row[ok_key] = int(val)
+        if clean_row:
+            out.append(clean_row)
+    return out
+
+
+def _sanitize_prompt_sales_counts(raw_sales: Any) -> dict[str, int]:
+    if not isinstance(raw_sales, Mapping):
+        return {}
+    pairs: list[tuple[str, int]] = []
+    for raw_k, raw_v in raw_sales.items():
+        if not isinstance(raw_k, str):
+            continue
+        if isinstance(raw_v, bool) or not isinstance(raw_v, int) or raw_v <= 0:
+            continue
+        clean_k = _strip_emojis_and_ctrl(raw_k)[:96]
+        if clean_k:
+            pairs.append((clean_k, int(raw_v)))
+    pairs.sort(key=lambda kv: (-kv[1], kv[0]))
+    return {k: v for k, v in pairs[:MAX_PROMPT_SALES_COUNTS]}
+
+
 def build_world_content_prompts(clean_ctx: Mapping[str, Any]) -> tuple[str, str]:
     """Build concise Chinese system & user prompts strictly from public world context."""
     allowed_tpls = list(clean_ctx.get("allowed_templates") or ())
     if not allowed_tpls:
         allowed_tpls = list(_catalog.ITEM_CAPABILITY_TEMPLATES.keys())
 
+    store_tier, tier_bounds = _resolve_prompt_tier_and_bounds(clean_ctx)
+    b_drink = tier_bounds["drink_warm"]
+    b_meal = tier_bounds["meal_light"]
+    b_snack = tier_bounds["snack_portable"]
+    b_vessel = tier_bounds["desk_vessel"]
+    b_fixture = tier_bounds["decor_fixture"]
+    b_book = tier_bounds["reading_booklet"]
+
     system_prompt = (
-        "你是街区小店的真实货架上新企划员，只依据公开的店铺、季节与天气信息生成 1 到 2 件接地气、有质感、具象克制的新商品"
-        "（可选附带 0 或 1 条店铺本地小活动）。禁止使用表情符号，禁止编造私人隐私或强制偏好。\n"
+        "你是街区小店的真实货架上新企划员，只依据公开的店铺定位、季节天气、公开货架销量与公开预订记录生成 1 到 2 件接地气、有质感、具象克制的纯素日常新商品"
+        "（可选附带 0 或 1 条店铺本地小活动）。禁止使用表情符号，禁止编造私人隐私或强制偏好，所有饮品与餐食必须严格纯素。\n"
+        f"当前店铺档位 store_tier={store_tier}，请严格按对应档位价格与库存区间报价。\n"
         "必须只输出一个严格合法的 JSON 对象，结构为 {\"items\": [...], \"events\": [...]}，不要附加解释文字。\n"
         "商品必须使用以下 6 种合法 template_id 之一（优先从 allowed_templates 中选择）并仅使用对应字段：\n"
-        "1. drink_warm（热饮）: template_id, name_cn(<=20字), description_cn(<=60字), price_tier(budget|standard|hearty), price(220-1200整数), stock_initial(2-6整数), portions(1-4), aroma_cn, taste_note_cn\n"
-        "2. meal_light（轻食）: template_id, name_cn, description_cn, price_tier, price(380-1500整数), stock_initial(2-5整数), portions(1-4), taste_note_cn\n"
-        "3. snack_portable（便携点心，可选带可复用空盒）: template_id, name_cn, description_cn, price_tier, price(280-1200整数), stock_initial(2-6整数), portions(1-6), taste_note_cn, reusable_container_spec(可选:{container_kind,label_cn,capacity_slots,drinkware,supported_capabilities,material_cn})\n"
-        "4. desk_vessel（案头器皿/杯具）: template_id, name_cn, description_cn, price_tier, price(480-2400整数), stock_initial(2-5整数), capacity_slots(1-6), drinkware(true/false), material_cn\n"
-        "5. decor_fixture（居家陈设/灯具）: template_id, name_cn, description_cn, price_tier, price(800-4800整数), stock_initial(1-3整数), surfaces([]或[\"desk_surface\"]), light_band(null|\"dim\"|\"moderate\"|\"bright\"), material_cn\n"
-        "6. reading_booklet（小开本读物册子）: template_id, name_cn, description_cn, price_tier, price(320-1400整数), stock_initial(2-5整数), pages_count(8-32), topic_tags(2-4短词数组), argument_thesis_cn, sample_excerpt_cn\n"
+        f"1. drink_warm（热饮）: template_id, name_cn(<=20字), description_cn(<=60字), price_tier(budget|standard|hearty), price({b_drink['price'][0]}-{b_drink['price'][1]}整数), stock_initial({b_drink['stock'][0]}-{b_drink['stock'][1]}整数), portions(1-4), aroma_cn, taste_note_cn, 可选 sweetness_cn(<=24字), sweetness_level(unsweetened|light|medium|sweet), warmth_cn(<=24字), warmth_effect(warming|neutral|cooling), ingredients_cn(纯素食材<=8项)\n"
+        f"2. meal_light（轻食）: template_id, name_cn, description_cn, price_tier, price({b_meal['price'][0]}-{b_meal['price'][1]}整数), stock_initial({b_meal['stock'][0]}-{b_meal['stock'][1]}整数), portions(1-4), aroma_cn, taste_note_cn, 可选 sweetness_cn, sweetness_level, warmth_cn, warmth_effect, ingredients_cn(纯素食材<=8项)\n"
+        f"3. snack_portable（便携点心，可选带可复用空盒）: template_id, name_cn, description_cn, price_tier, price({b_snack['price'][0]}-{b_snack['price'][1]}整数), stock_initial({b_snack['stock'][0]}-{b_snack['stock'][1]}整数), portions(1-6), aroma_cn, taste_note_cn, 可选 sweetness_cn, sweetness_level, warmth_cn, warmth_effect, ingredients_cn(纯素食材<=8项), reusable_container_spec(可选:{{container_kind,label_cn,capacity_slots,drinkware,supported_capabilities,material_cn}})\n"
+        f"4. desk_vessel（案头器皿/杯具）: template_id, name_cn, description_cn, price_tier, price({b_vessel['price'][0]}-{b_vessel['price'][1]}整数), stock_initial({b_vessel['stock'][0]}-{b_vessel['stock'][1]}整数), capacity_slots(1-6), drinkware(true/false), material_cn\n"
+        f"5. decor_fixture（居家陈设/灯具）: template_id, name_cn, description_cn, price_tier, price({b_fixture['price'][0]}-{b_fixture['price'][1]}整数), stock_initial({b_fixture['stock'][0]}-{b_fixture['stock'][1]}整数), surfaces([]或[\"desk_surface\"]), light_band(null|\"dim\"|\"moderate\"|\"bright\"), material_cn\n"
+        f"6. reading_booklet（小开本读物册子）: template_id, name_cn, description_cn, price_tier, price({b_book['price'][0]}-{b_book['price'][1]}整数), stock_initial({b_book['stock'][0]}-{b_book['stock'][1]}整数), pages_count(8-32), topic_tags(2-4短词数组), argument_thesis_cn, sample_excerpt_cn\n"
         "可选活动 events 默认可为 []；若生成 1 条，仅限 4 种合法 template_id：book_swap / tea_tasting / early_closing / porch_market。\n"
         "禁止与 existing_item_names 重名。"
     )
+
+    public_orders = _sanitize_prompt_public_orders(clean_ctx.get("public_placed_orders_only"))
+    public_sales = _sanitize_prompt_sales_counts(clean_ctx.get("store_sales_counts"))
 
     public_payload = {
         "world_id": clean_ctx.get("world_id", "shiomi_city"),
@@ -903,11 +1103,23 @@ def build_world_content_prompts(clean_ctx: Mapping[str, Any]) -> tuple[str, str]
         "weather": clean_ctx.get("weather", "clear"),
         "store_id": clean_ctx.get("store_id", ""),
         "store_name": clean_ctx.get("store_name", ""),
+        "store_tier": store_tier,
         "allowed_templates": allowed_tpls,
         "existing_item_names": list(clean_ctx.get("existing_item_names") or ())[:24],
+        "public_stats_scope": "public_storefront_only",
+        "public_placed_orders_only": public_orders,
+        "store_sales_counts": public_sales,
+        "tier_price_stock_ranges": {
+            tpl: {
+                "price_jpy": [vals["price"][0], vals["price"][1]],
+                "stock_initial": [vals["stock"][0], vals["stock"][1]],
+            }
+            for tpl, vals in tier_bounds.items()
+            if tpl in allowed_tpls
+        },
     }
     user_prompt = (
-        "请根据下面这家店的公开信息，生成 1 到 2 件贴合当季与店铺气质的新上货商品，直接输出 JSON：\n"
+        "请仅依据下面这家店的公开信息（含公开货架销量与公开预订统计，不涉及任何私人记录），生成 1 到 2 件贴合当季、档位与店铺气质的纯素新上货商品，直接输出 JSON：\n"
         + json.dumps(public_payload, ensure_ascii=False)
     )
     return system_prompt, user_prompt
@@ -923,11 +1135,17 @@ class WorldContentLLMProposalCallable:
         timeout_s: float = DEFAULT_TIMEOUT_S,
         max_tokens: int = DEFAULT_MAX_TOKENS,
         temperature: float = 0.4,
+        json_object_mode: Optional[str] = None,
     ) -> None:
         self._config = dict(config)
         self.timeout_s = float(timeout_s)
         self.max_tokens = int(max_tokens)
         self.temperature = float(temperature)
+        self._json_object_mode_override: Optional[str] = (
+            resolve_json_object_mode({ENV_JSON_OBJECT_MODE: json_object_mode})
+            if json_object_mode is not None
+            else None
+        )
         self.call_count = 0
         self.last_metadata: dict[str, Any] = {}
         self.status: dict[str, Any] = {
@@ -950,46 +1168,118 @@ class WorldContentLLMProposalCallable:
             raise WorldContentLLMUnconfiguredError()
 
         system_prompt, user_prompt = build_world_content_prompts(clean_ctx)
-        transport = _pmt.OpenAICompatibleTransport(
-            base_url=base_url,
-            api_key=api_key,
-            model=model_name,
-            provider=provider,
-            timeout_s=self.timeout_s,
-            purpose=PURPOSE_WORLD_CONTENT,
-            temperature=self.temperature,
-            request_json_object=False,
+        json_mode = (
+            self._json_object_mode_override
+            if self._json_object_mode_override is not None
+            else resolve_json_object_mode()
         )
+        supports_json_kw = _transport_supports_request_json_object()
+        if json_mode == "false":
+            initial_req_json = False
+        elif json_mode == "true":
+            initial_req_json = True
+        else:
+            initial_req_json = bool(supports_json_kw)
+
+        def _make_transport(req_json: bool) -> Any:
+            kwargs: dict[str, Any] = {
+                "base_url": base_url,
+                "api_key": api_key,
+                "model": model_name,
+                "provider": provider,
+                "timeout_s": self.timeout_s,
+                "purpose": PURPOSE_WORLD_CONTENT,
+                "temperature": self.temperature,
+            }
+            if supports_json_kw or req_json:
+                kwargs["request_json_object"] = bool(req_json)
+            return _pmt.OpenAICompatibleTransport(**kwargs)
+
+        current_req_json = initial_req_json
+        transport = _make_transport(current_req_json)
 
         self.call_count += 1
-        try:
-            t_res = transport.complete(
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
-                timeout_s=self.timeout_s,
-                max_output_tokens=self.max_tokens,
-            )
-        except _amc.AgencyModelClientError as exc:
-            safe_msg = redact_secrets(str(exc), [api_key])
-            raise WorldContentLLMGenerationError(
-                f"外接模型调用失败（{exc.failure_class}）：{safe_msg}",
-                meta={
-                    "failure_class": exc.failure_class,
-                    "http_status": exc.status,
-                    "endpoint_host": self.status["endpoint_host"],
-                    "provider": provider,
-                    "model_name": model_name,
-                    "shape": dict(exc.metadata or {}),
-                },
-            ) from None
-        except Exception as exc:
-            safe_msg = redact_secrets(f"{type(exc).__name__}: {exc}", [api_key])
+        _sleep_fn = getattr(transport, "_sleep_fn", time.sleep)
+        _max_retries = getattr(transport, "_max_transient_retries", 1)
+        json_format_retried = False
+        transient_attempt = 0
+        _last_exc: Optional[BaseException] = None
+        while True:
+            try:
+                t_res = transport.complete(
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    timeout_s=self.timeout_s,
+                    max_output_tokens=self.max_tokens,
+                )
+                _last_exc = None
+                break
+            except Exception as exc:
+                _last_exc = exc
+                if _is_agency_model_client_error(exc):
+                    if (
+                        current_req_json
+                        and not json_format_retried
+                        and _is_response_format_unsupported_400(exc)
+                    ):
+                        json_format_retried = True
+                        current_req_json = False
+                        transport = _make_transport(False)
+                        continue
+                    _status = getattr(exc, "status", 0) or 0
+                    _reason = getattr(exc, "failure_class", "") or ""
+                    _transient = (
+                        int(_status) in (502, 503, 504)
+                        or _reason in ("TRANSPORT_TIMEOUT", "EMPTY_BODY")
+                    )
+                    if not _transient or transient_attempt >= _max_retries:
+                        break
+                    transient_attempt += 1
+                    _sleep_fn(1.0)
+                else:
+                    if (
+                        current_req_json
+                        and not json_format_retried
+                        and _is_response_format_unsupported_400(exc)
+                    ):
+                        json_format_retried = True
+                        current_req_json = False
+                        transport = _make_transport(False)
+                        continue
+                    _exc_msg = str(exc).strip()
+                    if not _exc_msg or transient_attempt >= _max_retries:
+                        break
+                    transient_attempt += 1
+                    _sleep_fn(1.0)
+        if _last_exc is not None:
+            if _is_agency_model_client_error(_last_exc):
+                safe_msg = redact_secrets(str(_last_exc), [api_key])
+                raise WorldContentLLMGenerationError(
+                    f"外接模型调用失败（{getattr(_last_exc, 'failure_class', '')}）：{safe_msg}",
+                    meta={
+                        "failure_class": getattr(_last_exc, "failure_class", ""),
+                        "http_status": getattr(_last_exc, "status", None),
+                        "endpoint_host": self.status["endpoint_host"],
+                        "provider": provider,
+                        "model_name": model_name,
+                        "shape": dict(getattr(_last_exc, "metadata", None) or {}),
+                        "json_object_mode": json_mode,
+                        "request_json_object_initial": initial_req_json,
+                        "request_json_object_final": current_req_json,
+                        "json_object_fallback_retried": json_format_retried,
+                    },
+                ) from None
+            safe_msg = redact_secrets(f"{type(_last_exc).__name__}: {_last_exc}", [api_key])
             raise WorldContentLLMGenerationError(
                 f"外接模型请求异常：{safe_msg}",
                 meta={
                     "endpoint_host": self.status["endpoint_host"],
                     "provider": provider,
                     "model_name": model_name,
+                    "json_object_mode": json_mode,
+                    "request_json_object_initial": initial_req_json,
+                    "request_json_object_final": current_req_json,
+                    "json_object_fallback_retried": json_format_retried,
                 },
             ) from None
 
@@ -1006,6 +1296,10 @@ class WorldContentLLMProposalCallable:
             "finish_reason": t_res.finish_reason,
             "content_chars": int(t_res.content_chars),
             "reasoning_chars": int(t_res.reasoning_chars),
+            "json_object_mode": json_mode,
+            "request_json_object_initial": initial_req_json,
+            "request_json_object_final": current_req_json,
+            "json_object_fallback_retried": json_format_retried,
         }
         self.last_metadata = copy.deepcopy(meta)
 
@@ -1077,16 +1371,21 @@ def build_live_world_content_llm_proposal_fn(
     max_tokens: int = DEFAULT_MAX_TOKENS,
     temperature: float = 0.4,
     gateway_ip_fn: Optional[Callable[[], Optional[str]]] = None,
+    json_object_mode: Optional[str] = None,
 ) -> WorldContentLLMProposalCallable:
     """Build a secret-safe live proposal callable for ``world_content_generator``."""
     cfg = resolve_external_llm_config_zero_write(env, gateway_ip_fn=gateway_ip_fn)
     if not cfg.get("configured"):
         raise WorldContentLLMUnconfiguredError()
+    eff_json_mode = json_object_mode
+    if eff_json_mode is None and env is not None and ENV_JSON_OBJECT_MODE in env:
+        eff_json_mode = str(env.get(ENV_JSON_OBJECT_MODE) or "")
     return WorldContentLLMProposalCallable(
         cfg,
         timeout_s=timeout_s,
         max_tokens=max_tokens,
         temperature=temperature,
+        json_object_mode=eff_json_mode,
     )
 
 
@@ -1195,9 +1494,13 @@ __all__ = [
     "DEFAULT_MAX_TOKENS",
     "DEFAULT_RC1_PROFILE_DIR",
     "DEFAULT_TIMEOUT_S",
+    "ENV_JSON_OBJECT_MODE",
+    "MAX_PROMPT_PUBLIC_ORDERS",
+    "MAX_PROMPT_SALES_COUNTS",
     "PURPOSE_WORLD_CONTENT",
     "SAFE_STATUS_KEYS",
     "UNCONFIGURED_DETAIL_CN",
+    "VALID_JSON_OBJECT_MODES",
     "WorldContentLLMError",
     "WorldContentLLMGenerationError",
     "WorldContentLLMProposalCallable",
@@ -1206,9 +1509,11 @@ __all__ = [
     "build_world_content_prompts",
     "detect_wsl_default_gateway_ip",
     "extract_proposal_json",
+    "get_external_llm_status_zero_write",
     "open_content_request_budget",
     "read_external_llm_status_zero_write",
     "record_actual_usage_in_request_budget",
     "redact_secrets",
     "resolve_external_llm_config_zero_write",
+    "resolve_json_object_mode",
 ]

@@ -32,6 +32,17 @@ from . import service as phone_service  # noqa: E402
 from . import somatic_comfort_view as somatic_view  # noqa: E402
 from . import stance_containment_view as stance_view  # noqa: E402
 
+_LIFE_SCRIPTS = REPO_ROOT / "components" / "life" / "scripts"
+if str(_LIFE_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_LIFE_SCRIPTS))
+
+try:
+    from components.life.scripts import (  # noqa: E402
+        v03_copresence_unifier as copresence_unifier,
+    )
+except ImportError:  # pragma: no cover - flat layout fallback
+    import v03_copresence_unifier as copresence_unifier  # type: ignore[no-redef]
+
 VIEW_SCHEMA = "phone.v03.embodied_social.v1"
 ENDPOINT_PATH = "/api/phone/v03/embodied-social"
 CoPresenceAdapter = ecology.CoPresenceAdapter
@@ -711,6 +722,23 @@ def _compose_view_envelope(
         "style_migration": copy.deepcopy(projected["style_migration"]),
         "relationship_anchors": copy.deepcopy(projected["relationship_anchors"]),
     }
+    try:
+        unified_copresence = copresence_unifier.read_unified_copresence_readonly(
+            day_root, now_iso=projected["observed_at"]
+        )
+    except Exception as exc:  # read-only synthesis must never break the view
+        unified_copresence = {
+            "schema": copresence_unifier.UNIFIED_SCHEMA,
+            "read_only": True,
+            "zero_write": True,
+            "active": str(embodied_contact.get("partner_presence") or "absent") != "absent",
+            "presence": embodied_contact.get("partner_presence"),
+            "source_surfaces": [copresence_unifier.SURFACE_EMBODIED],
+            "degraded": True,
+            "reason_code": "UNIFIED_COPRESENCE_SYNTHESIS_FAILED",
+            "detail": "%s: %s" % (type(exc).__name__, exc),
+        }
+    data_block["unified_copresence"] = copy.deepcopy(unified_copresence)
     if extra_top:
         for k, v in extra_top.items():
             data_block[k] = copy.deepcopy(v)
@@ -733,6 +761,7 @@ def _compose_view_envelope(
         "town_npcs": copy.deepcopy(data_block["town_npcs"]),
         "style_migration": copy.deepcopy(data_block["style_migration"]),
         "relationship_anchors": copy.deepcopy(data_block["relationship_anchors"]),
+        "unified_copresence": copy.deepcopy(data_block["unified_copresence"]),
     }
     if extra_top:
         for k, v in extra_top.items():
@@ -768,6 +797,35 @@ def read_v03_embodied_social_view(
         return 200, body
     except ecology.EmbodiedEcologyError as exc:
         return _error_response(exc.http_status, exc.reason_code, exc.detail)
+
+
+def _sync_unified_copresence(
+    root: Path,
+    *,
+    active: bool,
+    presence: str,
+    session_id: Optional[str],
+    now_iso: str,
+) -> dict[str, Any]:
+    """Propagate to the peer surfaces; a bridge failure must never break this owner."""
+
+    try:
+        return copresence_unifier.sync_copresence_across_surfaces(
+            root,
+            source_surface=copresence_unifier.SURFACE_EMBODIED,
+            active=bool(active),
+            presence=presence,
+            mode="attached" if active else "off",
+            session_id=session_id,
+            now_iso=now_iso,
+        )
+    except Exception as exc:  # pragma: no cover - defensive
+        return {
+            "ok": False,
+            "reason_code": "UNIFIED_COPRESENCE_SYNC_FAILED",
+            "detail": "%s: %s" % (type(exc).__name__, exc),
+            "synced_surfaces": [],
+        }
 
 
 def mutate_v03_embodied_social_view(
@@ -1017,6 +1075,20 @@ def mutate_v03_embodied_social_view(
                 action_result["adult_permit_cascade"] = stance_view.cascade_pause_adult_scene_permit(
                     root, now_iso=resolved_now, reason="copresence_absent"
                 )
+            presence_word = str(action_result.get("partner_presence") or "absent")
+            unified_active = presence_word != "absent"
+            raw_cps = action_result.get("copresence_session")
+            action_result["unified_copresence_sync"] = _sync_unified_copresence(
+                root,
+                active=unified_active,
+                presence=presence_word,
+                session_id=(
+                    raw_cps.get("session_id")
+                    if isinstance(raw_cps, Mapping)
+                    else None
+                ),
+                now_iso=resolved_now,
+            )
         elif action == "exit_copresence":
             action_result = ecology.apply_exit_copresence(
                 state,
@@ -1025,6 +1097,13 @@ def mutate_v03_embodied_social_view(
             )
             action_result["adult_permit_cascade"] = stance_view.cascade_pause_adult_scene_permit(
                 root, now_iso=resolved_now, reason="exit_copresence"
+            )
+            action_result["unified_copresence_sync"] = _sync_unified_copresence(
+                root,
+                active=False,
+                presence="absent",
+                session_id=None,
+                now_iso=resolved_now,
             )
         elif action == "tidy_bed":
             action_result = ecology.apply_tidy_bed(

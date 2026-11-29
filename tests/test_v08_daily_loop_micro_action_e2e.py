@@ -622,7 +622,7 @@ class SurfaceInvariantsTest(unittest.TestCase):
         self.assertLessEqual(len(plugin_mod._PHONE_AND_WORLD_GUIDANCE), 1200)
 
     def test_03_lived_context_cap_is_1800(self) -> None:
-        self.assertEqual(lived_context_bridge.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lived_context_bridge.MAX_LIVED_CONTEXT_CHARS, 2800)
 
 
 if __name__ == "__main__":

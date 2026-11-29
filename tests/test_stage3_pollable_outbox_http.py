@@ -16,7 +16,7 @@ Verifies Blueprint §3.2 C end-to-end over real loopback ``PhoneHTTPServer``:
   ``ack_failed`` / ``ack_unknown`` + idempotent ``operation_key`` replay removing
   delivered items from ``pending``.
 - Frozen quantitative invariants (``LIFE_UPDATE_SURFACES == 37``,
-  ``_PHONE_AND_WORLD_GUIDANCE == 1199``, ``MAX_LIVED_CONTEXT_CHARS == 1800``,
+  ``_PHONE_AND_WORLD_GUIDANCE == 1199``, ``MAX_LIVED_CONTEXT_CHARS == 2800``,
   ``soak_runner.GET_ROUTES == 24``) and file hygiene (pure LF, UTF-8 no BOM,
   zero ``unicode.So`` emojis, neutral ``"TA"``).
 """
@@ -1117,7 +1117,7 @@ class TestStage3PollableOutboxHTTP(unittest.TestCase):
     def test_06_frozen_invariants_and_owned_file_hygiene(self) -> None:
         # Frozen quantitative invariants
         self.assertEqual(len(phone_tool.LIFE_UPDATE_SURFACES), 37)
-        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 2800)
         plugin_mod = _load_chiyo_plugin_module()
         self.assertEqual(len(plugin_mod._PHONE_AND_WORLD_GUIDANCE), 1199)
         self.assertEqual(len(soak_runner.GET_ROUTES), 24)

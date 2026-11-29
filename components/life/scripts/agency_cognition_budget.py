@@ -468,3 +468,684 @@ def aggregate_ledger(path: Path | str) -> dict[str, Any]:
         "cost_usd_total": round(sum(cost_known), 6) if cost_known else COST_UNKNOWN,
         "cost_reporting": "provider_reported" if cost_known else "UNKNOWN",
     }
+
+
+# ---------------------------------------------------------------------------
+# Ch.94 Persisted RMB/Token Cost Honesty Ledger & power_saving_quiet
+# ---------------------------------------------------------------------------
+
+COST_HONESTY_SCHEMA = "nyairo.v09.cost_honesty_ledger.v1"
+COST_HONESTY_REL_PATH: tuple[str, ...] = ("state", "v09_cost_honesty_ledger.json")
+POWER_SAVING_QUIET_DAILY_BG_CAP = 2
+DEFAULT_DAILY_BG_LLM_CAP = 3
+MAX_COST_DAILY_BUCKETS = 45
+DEFAULT_USD_TO_RMB_RATE = 7.25
+
+# Transparent reference rates in RMB per 1,000,000 tokens when provider does not report RMB/USD.
+_DEFAULT_INPUT_RMB_PER_1M = 2.0
+_DEFAULT_CACHED_INPUT_RMB_PER_1M = 0.25
+_DEFAULT_OUTPUT_RMB_PER_1M = 8.0
+
+_AUTONOMOUS_BG_SOURCES: frozenset[str] = frozenset({
+    "daily_living_planner",
+    "daily_living_director",
+    "plan_today",
+    "replan_moment",
+    "world_content",
+    "world_director",
+    "autonomous_background",
+    "background",
+})
+
+_WORKSPACE_INIT_MARKER_DIRS: tuple[str, ...] = (
+    "phone",
+    "life",
+    "world",
+    "state",
+    "memory",
+    "governance",
+    "one-day",
+)
+
+_CANONICAL_INSTANCE_SUBDIRS: frozenset[str] = frozenset({
+    "one-day",
+    "world-home",
+    "world",
+    "life",
+    "body",
+    "memory",
+    "state",
+    "phone",
+    "run",
+    "chiyo",
+    "data",
+})
+
+
+def _is_empty_existing_dir(path: Path) -> bool:
+    try:
+        if path.is_symlink() or not path.is_dir():
+            return False
+        return not any(path.iterdir())
+    except OSError:
+        return False
+
+
+def _parse_cost_now(now_iso: Optional[str] = None) -> tuple[datetime, str, str]:
+    if isinstance(now_iso, str) and now_iso.strip():
+        txt = now_iso.strip()
+        if txt.endswith("Z") or txt.endswith("z"):
+            txt = txt[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(txt)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=BJT)
+            else:
+                dt = dt.astimezone(BJT)
+            return dt, dt.isoformat(timespec="seconds"), dt.strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+    dt = datetime.now(BJT)
+    return dt, dt.isoformat(timespec="seconds"), dt.strftime("%Y-%m-%d")
+
+
+def _resolve_cost_day_root_readonly(day_root: Path | str) -> Path:
+    raw = Path(str(day_root)).expanduser()
+    base_p = raw if raw.is_absolute() else Path(os.path.abspath(str(raw)))
+    if _is_empty_existing_dir(base_p):
+        return raw
+    try:
+        from components.world.scripts import instance_paths as _ip
+        resolved = _ip.resolve_instance_paths(raw).day_root
+        if resolved != base_p:
+            try:
+                rel_parts = base_p.relative_to(resolved).parts
+            except ValueError:
+                return raw
+            if not rel_parts or any(seg not in _CANONICAL_INSTANCE_SUBDIRS for seg in rel_parts):
+                return raw
+        return resolved
+    except Exception:
+        return raw
+
+
+def _cost_ledger_path(resolved_root: Path) -> Path:
+    return resolved_root.joinpath(*COST_HONESTY_REL_PATH)
+
+
+def _has_cost_symlink(raw_root: Path, resolved_root: Path, ledger_path: Path) -> bool:
+    lock_path = Path(str(ledger_path) + ".lock")
+    for cand in (raw_root, resolved_root, ledger_path.parent, ledger_path, lock_path):
+        try:
+            if cand.is_symlink():
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _is_workspace_initialized_readonly(resolved_root: Path) -> bool:
+    try:
+        if not resolved_root.exists() or resolved_root.is_symlink() or not resolved_root.is_dir():
+            return False
+    except OSError:
+        return False
+    for dname in _WORKSPACE_INIT_MARKER_DIRS:
+        cand = resolved_root / dname
+        try:
+            if cand.is_dir() and not cand.is_symlink():
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _read_power_saving_quiet_override_zero_write(resolved_root: Path) -> Optional[bool]:
+    rm_path = resolved_root / "phone" / "v02_runtime_migration.json"
+    try:
+        if rm_path.is_file() and not rm_path.is_symlink():
+            doc = json.loads(rm_path.read_text(encoding="utf-8"))
+            if isinstance(doc, Mapping):
+                if isinstance(doc.get("power_saving_quiet"), bool):
+                    return bool(doc["power_saving_quiet"])
+                mcfg = doc.get("mode_config")
+                if isinstance(mcfg, Mapping) and isinstance(mcfg.get("power_saving_quiet"), bool):
+                    return bool(mcfg["power_saving_quiet"])
+    except Exception:
+        pass
+    return None
+
+
+def _empty_cost_bucket() -> dict[str, Any]:
+    return {
+        "prompt_tokens": 0,
+        "cached_tokens": 0,
+        "completion_tokens": 0,
+        "rmb": 0.0,
+        "llm_calls": 0,
+        "autonomous_bg_llm_calls": 0,
+        "local_zero_cost_calls": 0,
+        "by_source": {},
+    }
+
+
+def _default_cost_ledger_state() -> dict[str, Any]:
+    return {
+        "schema": COST_HONESTY_SCHEMA,
+        "revision": 0,
+        "updated_at": None,
+        "power_saving_quiet": False,
+        "total_prompt_tokens": 0,
+        "total_cached_tokens": 0,
+        "total_completion_tokens": 0,
+        "total_local_zero_cost_calls": 0,
+        "last_model_id": "",
+        "last_source": "",
+        "cost_basis": "zero_local",
+        "daily_buckets": {},
+    }
+
+
+def _nonneg_int_or_zero(val: Any) -> int:
+    if isinstance(val, bool) or val is None:
+        return 0
+    if isinstance(val, int):
+        return max(0, val)
+    if isinstance(val, float):
+        return max(0, int(round(val)))
+    if isinstance(val, str) and val.strip().isdigit():
+        return max(0, int(val.strip()))
+    return 0
+
+
+def _extract_token_and_rmb_telemetry(
+    usage: Optional[Mapping[str, Any]],
+    *,
+    model_id: str,
+    source: str,
+) -> dict[str, Any]:
+    u = dict(usage) if isinstance(usage, Mapping) else {}
+    prompt_tok = _nonneg_int_or_zero(
+        u.get("prompt_tokens") if u.get("prompt_tokens") is not None else u.get("input_tokens")
+    )
+    comp_tok = _nonneg_int_or_zero(
+        u.get("completion_tokens") if u.get("completion_tokens") is not None else u.get("output_tokens")
+    )
+    raw_cached = u.get("cached_tokens")
+    if raw_cached is None:
+        raw_cached = u.get("cache_read_input_tokens")
+    if raw_cached is None and isinstance(u.get("prompt_tokens_details"), Mapping):
+        raw_cached = u["prompt_tokens_details"].get("cached_tokens")
+    cached_tok = min(prompt_tok, _nonneg_int_or_zero(raw_cached))
+
+    norm_model = str(model_id or "").strip().lower()
+    norm_source = str(source or "chat").strip().lower() or "chat"
+    is_local_zero = bool(
+        u.get("local_zero_cost") is True
+        or norm_source in ("local", "deterministic", "offline", "local_zero_cost")
+        or (
+            usage is None
+            and norm_model in ("", "local", "offline", "deterministic")
+        )
+        or (
+            prompt_tok == 0
+            and comp_tok == 0
+            and u.get("cost_rmb") is None
+            and u.get("reported_cost_rmb") is None
+            and u.get("cost_usd") is None
+            and u.get("reported_cost_usd") is None
+            and (usage is None or norm_model.startswith(("local", "ollama", "offline")))
+        )
+    )
+
+    raw_rmb = u.get("cost_rmb") if u.get("cost_rmb") is not None else u.get("reported_cost_rmb")
+    raw_usd = u.get("cost_usd") if u.get("cost_usd") is not None else u.get("reported_cost_usd")
+    fx_raw = u.get("usd_to_rmb_rate")
+    fx_rate = (
+        float(fx_raw)
+        if isinstance(fx_raw, (int, float)) and not isinstance(fx_raw, bool) and float(fx_raw) > 0
+        else DEFAULT_USD_TO_RMB_RATE
+    )
+
+    if is_local_zero:
+        rmb_delta = 0.0
+        basis = "zero_local"
+    elif isinstance(raw_rmb, (int, float)) and not isinstance(raw_rmb, bool) and float(raw_rmb) >= 0.0:
+        rmb_delta = float(raw_rmb)
+        basis = "provider_reported"
+    elif isinstance(raw_usd, (int, float)) and not isinstance(raw_usd, bool) and float(raw_usd) >= 0.0:
+        rmb_delta = float(raw_usd) * fx_rate
+        basis = "provider_reported"
+    elif prompt_tok > 0 or comp_tok > 0:
+        in_rate = _DEFAULT_INPUT_RMB_PER_1M
+        cached_rate = _DEFAULT_CACHED_INPUT_RMB_PER_1M
+        out_rate = _DEFAULT_OUTPUT_RMB_PER_1M
+        if "flash" in norm_model or "mini" in norm_model or "lite" in norm_model:
+            in_rate, cached_rate, out_rate = 1.0, 0.15, 4.0
+        uncached_in = max(0, prompt_tok - cached_tok)
+        rmb_delta = (
+            (uncached_in * in_rate) + (cached_tok * cached_rate) + (comp_tok * out_rate)
+        ) / 1_000_000.0
+        basis = "token_rate_estimate"
+    else:
+        rmb_delta = 0.0
+        basis = "zero_local"
+
+    return {
+        "prompt_tokens": prompt_tok,
+        "cached_tokens": cached_tok,
+        "completion_tokens": comp_tok,
+        "rmb_delta": round(max(0.0, rmb_delta), 8),
+        "is_local_zero_cost": is_local_zero,
+        "is_autonomous_bg": (not is_local_zero) and (norm_source in _AUTONOMOUS_BG_SOURCES),
+        "cost_basis": basis,
+        "source": norm_source[:48],
+        "model_id": str(model_id or "").strip()[:120],
+    }
+
+
+def _project_cost_ledger_view(
+    state: Mapping[str, Any],
+    *,
+    state_exists: bool,
+    now_dt: datetime,
+    now_str: str,
+    today_key: str,
+    power_saving_override: Optional[bool] = None,
+    fail_closed: bool = False,
+    corrupt: bool = False,
+) -> dict[str, Any]:
+    if fail_closed or corrupt:
+        return {
+            "schema": COST_HONESTY_SCHEMA,
+            "state_exists": bool(state_exists),
+            "observed_at": now_str,
+            "day_key": today_key,
+            "prompt_tokens": 0,
+            "cached_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "cache_hit_ratio": 0.0,
+            "today_rmb": 0.0,
+            "rolling_30d_rmb": 0.0,
+            "local_zero_cost_calls": 0,
+            "total_prompt_tokens": 0,
+            "total_cached_tokens": 0,
+            "total_completion_tokens": 0,
+            "total_local_zero_cost_calls": 0,
+            "autonomous_bg_llm_calls_today": 0,
+            "autonomous_bg_llm_daily_cap": POWER_SAVING_QUIET_DAILY_BG_CAP,
+            "power_saving_quiet": True if fail_closed else False,
+            "cost_basis": "fail_closed",
+            "forget_barrier_fail_closed": bool(fail_closed),
+            "corrupt": bool(corrupt),
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    buckets = state.get("daily_buckets") if isinstance(state.get("daily_buckets"), Mapping) else {}
+    today_b = buckets.get(today_key) if isinstance(buckets.get(today_key), Mapping) else {}
+    p_tok = _nonneg_int_or_zero(today_b.get("prompt_tokens"))
+    c_tok = min(p_tok, _nonneg_int_or_zero(today_b.get("cached_tokens")))
+    o_tok = _nonneg_int_or_zero(today_b.get("completion_tokens"))
+    local_zero_today = _nonneg_int_or_zero(today_b.get("local_zero_cost_calls"))
+    bg_calls_today = _nonneg_int_or_zero(today_b.get("autonomous_bg_llm_calls"))
+    today_rmb = round(max(0.0, float(today_b.get("rmb") or 0.0)), 6)
+
+    today_date = now_dt.date()
+    rolling_30d = 0.0
+    rolling_p_tok = 0
+    rolling_c_tok = 0
+    for d_key, b_row in buckets.items():
+        if not isinstance(b_row, Mapping):
+            continue
+        try:
+            b_date = datetime.strptime(str(d_key)[:10], "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        age_days = (today_date - b_date).days
+        if 0 <= age_days < 30:
+            rolling_30d += max(0.0, float(b_row.get("rmb") or 0.0))
+            bp = _nonneg_int_or_zero(b_row.get("prompt_tokens"))
+            bc = min(bp, _nonneg_int_or_zero(b_row.get("cached_tokens")))
+            rolling_p_tok += bp
+            rolling_c_tok += bc
+
+    total_p = max(p_tok, _nonneg_int_or_zero(state.get("total_prompt_tokens")))
+    total_c = min(total_p, max(c_tok, _nonneg_int_or_zero(state.get("total_cached_tokens"))))
+    total_o = max(o_tok, _nonneg_int_or_zero(state.get("total_completion_tokens")))
+    total_local_zero = max(
+        local_zero_today,
+        _nonneg_int_or_zero(state.get("total_local_zero_cost_calls")),
+    )
+
+    denom_p = p_tok if p_tok > 0 else (rolling_p_tok if rolling_p_tok > 0 else total_p)
+    numer_c = c_tok if p_tok > 0 else (rolling_c_tok if rolling_p_tok > 0 else total_c)
+    hit_ratio = round(numer_c / float(denom_p), 4) if denom_p > 0 else 0.0
+
+    ps_quiet = (
+        bool(power_saving_override)
+        if power_saving_override is not None
+        else bool(state.get("power_saving_quiet", False))
+    )
+
+    return {
+        "schema": COST_HONESTY_SCHEMA,
+        "state_exists": bool(state_exists),
+        "revision": _nonneg_int_or_zero(state.get("revision")),
+        "updated_at": state.get("updated_at"),
+        "observed_at": now_str,
+        "day_key": today_key,
+        "prompt_tokens": p_tok,
+        "cached_tokens": c_tok,
+        "completion_tokens": o_tok,
+        "total_tokens": p_tok + o_tok,
+        "cache_hit_ratio": hit_ratio,
+        "today_rmb": today_rmb,
+        "rolling_30d_rmb": round(rolling_30d, 6),
+        "local_zero_cost_calls": total_local_zero,
+        "today_local_zero_cost_calls": local_zero_today,
+        "total_prompt_tokens": total_p,
+        "total_cached_tokens": total_c,
+        "total_completion_tokens": total_o,
+        "total_local_zero_cost_calls": total_local_zero,
+        "autonomous_bg_llm_calls_today": bg_calls_today,
+        "autonomous_bg_llm_daily_cap": (
+            POWER_SAVING_QUIET_DAILY_BG_CAP if ps_quiet else DEFAULT_DAILY_BG_LLM_CAP
+        ),
+        "power_saving_quiet": ps_quiet,
+        "last_model_id": str(state.get("last_model_id") or ""),
+        "last_source": str(state.get("last_source") or ""),
+        "cost_basis": str(state.get("cost_basis") or "zero_local"),
+        "forget_barrier_fail_closed": False,
+        "corrupt": False,
+        "zero_write": True,
+        "llm_calls": 0,
+    }
+
+
+def read_cost_honesty_ledger_zero_write(
+    day_root: Path | str | None,
+    *,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """100% zero-write reader for ``state/v09_cost_honesty_ledger.json`` (Ch.94)."""
+    now_dt, now_str, today_key = _parse_cost_now(now_iso)
+    if day_root is None or not str(day_root).strip():
+        return _project_cost_ledger_view(
+            _default_cost_ledger_state(),
+            state_exists=False,
+            now_dt=now_dt,
+            now_str=now_str,
+            today_key=today_key,
+        )
+
+    raw_root = Path(str(day_root)).expanduser()
+    resolved_root = _resolve_cost_day_root_readonly(raw_root)
+    ledger_path = _cost_ledger_path(resolved_root)
+    if _has_cost_symlink(raw_root, resolved_root, ledger_path):
+        return _project_cost_ledger_view(
+            _default_cost_ledger_state(),
+            state_exists=False,
+            now_dt=now_dt,
+            now_str=now_str,
+            today_key=today_key,
+            fail_closed=True,
+        )
+
+    try:
+        from components.life.scripts import v02_representation_lease_forget as _rlf_cost
+        barrier = _rlf_cost.load_unified_forget_barrier_readonly(resolved_root)
+        if isinstance(barrier, Mapping) and bool(barrier.get("fail_closed")):
+            return _project_cost_ledger_view(
+                _default_cost_ledger_state(),
+                state_exists=ledger_path.is_file(),
+                now_dt=now_dt,
+                now_str=now_str,
+                today_key=today_key,
+                fail_closed=True,
+            )
+    except Exception:
+        pass
+
+    ps_override = _read_power_saving_quiet_override_zero_write(resolved_root)
+    if not ledger_path.exists():
+        return _project_cost_ledger_view(
+            _default_cost_ledger_state(),
+            state_exists=False,
+            now_dt=now_dt,
+            now_str=now_str,
+            today_key=today_key,
+            power_saving_override=ps_override,
+        )
+
+    try:
+        if not ledger_path.is_file():
+            raise ValueError("not regular file")
+        parsed = json.loads(ledger_path.read_text(encoding="utf-8"))
+        if not isinstance(parsed, Mapping) or parsed.get("schema") != COST_HONESTY_SCHEMA:
+            raise ValueError("schema mismatch")
+    except Exception:
+        return _project_cost_ledger_view(
+            _default_cost_ledger_state(),
+            state_exists=True,
+            now_dt=now_dt,
+            now_str=now_str,
+            today_key=today_key,
+            fail_closed=True,
+            corrupt=True,
+        )
+
+    state = _default_cost_ledger_state()
+    state.update(dict(parsed))
+    return _project_cost_ledger_view(
+        state,
+        state_exists=True,
+        now_dt=now_dt,
+        now_str=now_str,
+        today_key=today_key,
+        power_saving_override=ps_override,
+    )
+
+
+def record_turn_cost_telemetry(
+    day_root: Path | str | None,
+    *,
+    usage: Optional[Mapping[str, Any]] = None,
+    model_id: str = "",
+    source: str = "chat",
+    power_saving_quiet: Optional[bool] = None,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Atomically record RMB/token/cache telemetry into ``state/v09_cost_honesty_ledger.json``.
+
+    Strictly zero-write on empty/unbootstrapped roots: writes ONLY when workspace
+    foundation/phone/life/world/state directories already exist under ``day_root``.
+    """
+    now_dt, now_str, today_key = _parse_cost_now(now_iso)
+    if day_root is None or not str(day_root).strip():
+        view = _project_cost_ledger_view(
+            _default_cost_ledger_state(),
+            state_exists=False,
+            now_dt=now_dt,
+            now_str=now_str,
+            today_key=today_key,
+        )
+        return {**view, "ok": True, "recorded": False, "reason_code": "NO_DAY_ROOT"}
+
+    raw_root = Path(str(day_root)).expanduser()
+    if _is_empty_existing_dir(raw_root):
+        view = _project_cost_ledger_view(
+            _default_cost_ledger_state(),
+            state_exists=False,
+            now_dt=now_dt,
+            now_str=now_str,
+            today_key=today_key,
+        )
+        return {**view, "ok": True, "recorded": False, "reason_code": "UNINITIALIZED_ROOT"}
+
+    resolved_root = _resolve_cost_day_root_readonly(raw_root)
+    ledger_path = _cost_ledger_path(resolved_root)
+    if _has_cost_symlink(raw_root, resolved_root, ledger_path):
+        view = _project_cost_ledger_view(
+            _default_cost_ledger_state(),
+            state_exists=False,
+            now_dt=now_dt,
+            now_str=now_str,
+            today_key=today_key,
+            fail_closed=True,
+        )
+        return {**view, "ok": False, "recorded": False, "reason_code": "UNSAFE_SYMLINK"}
+
+    try:
+        from components.life.scripts import v02_representation_lease_forget as _rlf_cost
+        barrier = _rlf_cost.load_unified_forget_barrier_readonly(resolved_root)
+        if isinstance(barrier, Mapping) and bool(barrier.get("fail_closed")):
+            view = _project_cost_ledger_view(
+                _default_cost_ledger_state(),
+                state_exists=ledger_path.is_file(),
+                now_dt=now_dt,
+                now_str=now_str,
+                today_key=today_key,
+                fail_closed=True,
+            )
+            return {
+                **view,
+                "ok": False,
+                "recorded": False,
+                "reason_code": "FORGET_BARRIER_FAIL_CLOSED",
+            }
+    except Exception:
+        pass
+
+    if not _is_workspace_initialized_readonly(resolved_root):
+        view = _project_cost_ledger_view(
+            _default_cost_ledger_state(),
+            state_exists=False,
+            now_dt=now_dt,
+            now_str=now_str,
+            today_key=today_key,
+        )
+        return {**view, "ok": True, "recorded": False, "reason_code": "UNINITIALIZED_ROOT"}
+
+    try:
+        from components.life.scripts import state_tx_guard as _tx_guard
+    except ImportError:  # pragma: no cover
+        import state_tx_guard as _tx_guard  # type: ignore[no-redef]
+
+    telemetry = _extract_token_and_rmb_telemetry(usage, model_id=model_id, source=source)
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    if _has_cost_symlink(raw_root, resolved_root, ledger_path):
+        view = _project_cost_ledger_view(
+            _default_cost_ledger_state(),
+            state_exists=False,
+            now_dt=now_dt,
+            now_str=now_str,
+            today_key=today_key,
+            fail_closed=True,
+        )
+        return {**view, "ok": False, "recorded": False, "reason_code": "UNSAFE_SYMLINK"}
+
+    with _tx_guard.state_file_lock(ledger_path):
+        state = _default_cost_ledger_state()
+        if ledger_path.is_file() and not ledger_path.is_symlink():
+            try:
+                existing_doc = json.loads(ledger_path.read_text(encoding="utf-8"))
+                if isinstance(existing_doc, Mapping) and existing_doc.get("schema") == COST_HONESTY_SCHEMA:
+                    state.update(dict(existing_doc))
+            except Exception:
+                pass
+
+        buckets_raw = state.get("daily_buckets")
+        buckets: dict[str, Any] = dict(buckets_raw) if isinstance(buckets_raw, Mapping) else {}
+        cur_b_raw = buckets.get(today_key)
+        cur_b = _empty_cost_bucket()
+        if isinstance(cur_b_raw, Mapping):
+            cur_b.update(dict(cur_b_raw))
+
+        p_tok = telemetry["prompt_tokens"]
+        c_tok = telemetry["cached_tokens"]
+        o_tok = telemetry["completion_tokens"]
+        rmb_delta = telemetry["rmb_delta"]
+
+        cur_b["prompt_tokens"] = _nonneg_int_or_zero(cur_b.get("prompt_tokens")) + p_tok
+        cur_b["cached_tokens"] = _nonneg_int_or_zero(cur_b.get("cached_tokens")) + c_tok
+        cur_b["completion_tokens"] = _nonneg_int_or_zero(cur_b.get("completion_tokens")) + o_tok
+        cur_b["rmb"] = round(max(0.0, float(cur_b.get("rmb") or 0.0)) + rmb_delta, 8)
+        if telemetry["is_local_zero_cost"]:
+            cur_b["local_zero_cost_calls"] = _nonneg_int_or_zero(cur_b.get("local_zero_cost_calls")) + 1
+            state["total_local_zero_cost_calls"] = (
+                _nonneg_int_or_zero(state.get("total_local_zero_cost_calls")) + 1
+            )
+        else:
+            cur_b["llm_calls"] = _nonneg_int_or_zero(cur_b.get("llm_calls")) + 1
+            if telemetry["is_autonomous_bg"]:
+                cur_b["autonomous_bg_llm_calls"] = (
+                    _nonneg_int_or_zero(cur_b.get("autonomous_bg_llm_calls")) + 1
+                )
+
+        by_src = dict(cur_b.get("by_source") or {}) if isinstance(cur_b.get("by_source"), Mapping) else {}
+        src_key = telemetry["source"]
+        by_src[src_key] = _nonneg_int_or_zero(by_src.get(src_key)) + 1
+        cur_b["by_source"] = by_src
+
+        buckets[today_key] = cur_b
+        if len(buckets) > MAX_COST_DAILY_BUCKETS:
+            for stale_k in sorted(buckets.keys())[: len(buckets) - MAX_COST_DAILY_BUCKETS]:
+                buckets.pop(stale_k, None)
+        state["daily_buckets"] = buckets
+
+        state["total_prompt_tokens"] = _nonneg_int_or_zero(state.get("total_prompt_tokens")) + p_tok
+        state["total_cached_tokens"] = _nonneg_int_or_zero(state.get("total_cached_tokens")) + c_tok
+        state["total_completion_tokens"] = _nonneg_int_or_zero(state.get("total_completion_tokens")) + o_tok
+        if isinstance(power_saving_quiet, bool):
+            state["power_saving_quiet"] = power_saving_quiet
+        if isinstance(usage, Mapping) and isinstance(usage.get("power_saving_quiet"), bool):
+            state["power_saving_quiet"] = bool(usage["power_saving_quiet"])
+        if telemetry["model_id"]:
+            state["last_model_id"] = telemetry["model_id"]
+        state["last_source"] = src_key
+        if not telemetry["is_local_zero_cost"] or state.get("cost_basis") in (None, "", "zero_local"):
+            state["cost_basis"] = telemetry["cost_basis"]
+        state["revision"] = _nonneg_int_or_zero(state.get("revision")) + 1
+        state["updated_at"] = now_str
+
+        _tx_guard.atomic_write_json(ledger_path, state, sort_keys=True)
+        raw_bytes = ledger_path.read_bytes()
+        if b"\r\n" in raw_bytes:
+            ledger_path.write_bytes(raw_bytes.replace(b"\r\n", b"\n"))
+
+    ps_override = _read_power_saving_quiet_override_zero_write(resolved_root)
+    projected = _project_cost_ledger_view(
+        state,
+        state_exists=True,
+        now_dt=now_dt,
+        now_str=now_str,
+        today_key=today_key,
+        power_saving_override=ps_override,
+    )
+    return {
+        **projected,
+        "ok": True,
+        "recorded": True,
+        "zero_write": False,
+    }
+
+
+def set_power_saving_quiet_mode(
+    day_root: Path | str | None,
+    enabled: bool,
+    *,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Toggle ``power_saving_quiet`` (`<=2` autonomous background LLM calls/day) on initialized roots."""
+    if not isinstance(enabled, bool):
+        raise ValueError("INVALID_FIELDS: enabled must be a strict boolean")
+    return record_turn_cost_telemetry(
+        day_root,
+        usage={"local_zero_cost": True, "power_saving_quiet": enabled},
+        model_id="local",
+        source="power_saving_toggle",
+        power_saving_quiet=enabled,
+        now_iso=now_iso,
+    )

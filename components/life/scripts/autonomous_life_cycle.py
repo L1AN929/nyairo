@@ -260,6 +260,8 @@ ENV_AUTONOMOUS_ENABLED = "CHIYO_AUTONOMOUS_LIFE_ENABLED"
 #: Rounds per day the cycle may even *consider* running.  A round that stops before any model
 #: call does not spend budget.
 ENV_MAX_ROUNDS_PER_DAY = "CHIYO_AUTONOMOUS_MAX_ROUNDS_PER_DAY"
+#: 07 章 §四: explicit opt-in switch for the joint SlotQuota + DailyEnvelope gate.
+ENV_AUTONOMOUS_ENFORCE_SLOT_ENVELOPE = "CHIYO_AUTONOMOUS_ENFORCE_SLOT_ENVELOPE"
 DEFAULT_MAX_ROUNDS_PER_DAY = 4
 #: E09.2 reference values.  They are limits, not a personality rhythm: the point is
 #: that a long unattended day has a bounded cost, not that she acts this often.
@@ -1308,6 +1310,18 @@ class AutonomousLifeCycle:
         self.enabled = _flag(ENV_AUTONOMOUS_ENABLED, False) if enabled is None else bool(enabled)
         resolved_policy = self._load_budget_policy_readonly(self.state_root, budget_policy)
         self.budget_policy_source: dict[str, Any] = resolved_policy
+        # 07 章 §四: policy-driven opt-in joint SlotQuota + DailyEnvelope gate.  The
+        # default is ``False``; an explicit flag or the budget policy JSON may turn it on.
+        env_slot_flag = src.get(ENV_AUTONOMOUS_ENFORCE_SLOT_ENVELOPE)
+        if env_slot_flag is not None:
+            self.enforce_slot_envelope = str(env_slot_flag).strip().lower() in {
+                "1", "true", "yes", "on"
+            }
+        else:
+            self.enforce_slot_envelope = bool(resolved_policy.get("enforce_slot_envelope"))
+        self.slot_envelope_category = str(
+            resolved_policy.get("slot_envelope_category") or "INITIATION"
+        ).strip().upper() or "INITIATION"
 
         explicit_rounds = max_rounds_per_day
         if max_rounds_per_day is None:
@@ -3638,6 +3652,17 @@ class AutonomousLifeCycle:
             view = {"state": life_request_budget.STATE_CORRUPT,
                     "reason_code": life_request_budget.REASON_UNREADABLE,
                     "detail": f"{type(exc).__name__}: {exc}"}
+        # 07 章 §四: strictly read-only SlotQuota / DailyEnvelope projection.  It is
+        # reported in the same budget column so a caller can see both caps without a
+        # second ledger read; a missing ledger simply yields ``state == "absent"``.
+        try:
+            slot_snapshot = dict(requests.slot_and_daily_snapshot(now_dt=self._budget_now_dt()))
+        except Exception as exc:
+            slot_snapshot = {
+                "state": life_request_budget.STATE_CORRUPT,
+                "reason_code": life_request_budget.REASON_UNREADABLE,
+                "detail": f"{type(exc).__name__}: {exc}",
+            }
         return {
             "source": "life_request_budget.check",
             "allowed": checked.get("allowed"),
@@ -3650,7 +3675,94 @@ class AutonomousLifeCycle:
             "utc_day_max": view.get("utc_day_max"),
             "run_window_calls": checked.get("run_window_calls"),
             "run_window_max": view.get("run_window_max"),
+            "slot_and_daily": slot_snapshot,
+            "enforce_slot_envelope": bool(getattr(self, "enforce_slot_envelope", False)),
         }
+
+    @staticmethod
+    def _slot_kind_for_local_hour(hour: int) -> str:
+        """Map a local hour onto the 07-chapter three-slot closed set."""
+        if 6 <= int(hour) < 18:
+            return life_request_budget.SLOT_DAYTIME_ACTIVE
+        if 18 <= int(hour) < 22:
+            return life_request_budget.SLOT_EVENING_WIND_DOWN
+        return life_request_budget.SLOT_NIGHT_REST
+
+    def _budget_now_dt(self) -> datetime:
+        """The business-tz instant the request ledger reads (never a second clock)."""
+        now_dt = datetime.now(timezone.utc)
+        requests = getattr(self.budget, "requests", None)
+        tz = getattr(requests, "business_tz", None)
+        try:
+            if tz is not None:
+                return now_dt.astimezone(tz)
+        except Exception:
+            pass
+        return now_dt.astimezone()
+
+    def _slot_envelope_gate(self, observed_at: Optional[str] = None) -> dict[str, Any]:
+        """Read-only joint SlotQuota + DailyEnvelope check for this round (fail closed)."""
+        requests = getattr(self.budget, "requests", None)
+        if requests is None:
+            return {"checked": False, "allowed": True, "reason_code": "NO_REQUEST_LEDGER"}
+        now_dt: Optional[datetime] = None
+        if observed_at:
+            try:
+                now_dt = datetime.fromisoformat(str(observed_at).replace("Z", "+00:00"))
+            except ValueError:
+                now_dt = None
+        if now_dt is None:
+            now_dt = self._budget_now_dt()
+        tz = getattr(requests, "business_tz", None)
+        try:
+            local_dt = now_dt.astimezone(tz) if tz is not None else now_dt.astimezone()
+        except Exception:
+            local_dt = now_dt
+        slot_kind = self._slot_kind_for_local_hour(local_dt.hour)
+        gate = dict(requests.check_slot_and_daily_envelope(
+            slot_kind=slot_kind,
+            category=str(self.slot_envelope_category or "INITIATION"),
+            now_dt=now_dt,
+        ))
+        gate["checked"] = True
+        gate["slot_kind"] = slot_kind
+        gate["local_hour"] = int(local_dt.hour)
+        return gate
+
+    def _record_slot_envelope_consumption(
+        self, observed_at: Optional[str], *, operation_key: str
+    ) -> Optional[dict[str, Any]]:
+        """Persist one envelope consumption after the round is committed (never refunds)."""
+        requests = getattr(self.budget, "requests", None)
+        if requests is None:
+            return None
+        now_dt: Optional[datetime] = None
+        if observed_at:
+            try:
+                now_dt = datetime.fromisoformat(str(observed_at).replace("Z", "+00:00"))
+            except ValueError:
+                now_dt = None
+        if now_dt is None:
+            now_dt = self._budget_now_dt()
+        tz = getattr(requests, "business_tz", None)
+        try:
+            local_dt = now_dt.astimezone(tz) if tz is not None else now_dt.astimezone()
+        except Exception:
+            local_dt = now_dt
+        slot_kind = self._slot_kind_for_local_hour(local_dt.hour)
+        try:
+            return dict(requests.record_slot_and_daily_consumption(
+                slot_kind=slot_kind,
+                category=str(self.slot_envelope_category or "INITIATION"),
+                now_dt=now_dt,
+                operation_key=operation_key,
+            ))
+        except Exception as exc:
+            return {
+                "allowed": False,
+                "reason_code": getattr(exc, "reason_code", type(exc).__name__),
+                "detail": str(exc),
+            }
 
     def observations(self, now: str) -> list[dict[str, Any]]:
         """What was actually acquired this round, as A's knowledge column reads it.
@@ -4764,7 +4876,26 @@ class AutonomousLifeCycle:
             "max_actions_per_day": None,
             "governance_mode": "NORMAL",
             "governance_scale_pct": 100,
+            # 07 章 §四: opt-in joint SlotQuota + DailyEnvelope enforcement.  Defaults to
+            # ``False`` so the historical round path stays byte-for-byte unchanged.
+            "enforce_slot_envelope": False,
+            "slot_envelope_category": "INITIATION",
         }
+
+        def _extract_flag(mapping: Mapping[str, Any], *keys: str) -> Optional[bool]:
+            for k in keys:
+                if k not in mapping:
+                    continue
+                val = mapping.get(k)
+                if isinstance(val, bool):
+                    return val
+                if isinstance(val, str):
+                    raw = val.strip().lower()
+                    if raw in {"1", "true", "yes", "on"}:
+                        return True
+                    if raw in {"0", "false", "no", "off"}:
+                        return False
+            return None
 
         def _extract_positive_or_zero_int(mapping: Mapping[str, Any], *keys: str) -> Optional[int]:
             for k in keys:
@@ -4791,6 +4922,12 @@ class AutonomousLifeCycle:
             out["max_actions_per_day"] = _extract_positive_or_zero_int(
                 explicit_policy, "max_actions_per_day", "actions_per_day"
             )
+            flag = _extract_flag(explicit_policy, "enforce_slot_envelope")
+            if flag is not None:
+                out["enforce_slot_envelope"] = flag
+            category = explicit_policy.get("slot_envelope_category")
+            if isinstance(category, str) and category.strip():
+                out["slot_envelope_category"] = category.strip().upper()
 
         policy_paths = [
             state_root / "life_budget_policy.json",
@@ -4824,6 +4961,12 @@ class AutonomousLifeCycle:
                 out["max_actions_per_day"] = _extract_positive_or_zero_int(
                     raw_pol, "max_actions_per_day", "actions_per_day"
                 )
+            flag = _extract_flag(raw_pol, "enforce_slot_envelope")
+            if flag is not None and out["source"] != "explicit_policy":
+                out["enforce_slot_envelope"] = flag
+            category = raw_pol.get("slot_envelope_category")
+            if isinstance(category, str) and category.strip() and out["source"] != "explicit_policy":
+                out["slot_envelope_category"] = category.strip().upper()
 
         mig_paths = [
             state_root / "v02_runtime_migration.json",
@@ -7488,8 +7631,25 @@ class AutonomousLifeCycle:
                 detail="this exact state was already considered at %s (%s); no request was spent"
                        % (entry.get("last_at"), block.get("reason_code")))
 
+        if self.enforce_slot_envelope:
+            envelope_gate = self._slot_envelope_gate(obs)
+            base["slot_envelope"] = envelope_gate
+            if not envelope_gate.get("allowed"):
+                return self._finish(
+                    base, OUTCOME_BUDGET_EXHAUSTED, llm_calls=0,
+                    detail="slot/daily envelope refused: %s"
+                           % (envelope_gate.get("reason_code") or "SLOT_ENVELOPE_REFUSED"))
+
         self.budget.spend()
         self.rounds_run += 1
+        if self.enforce_slot_envelope:
+            base["slot_envelope_consumption"] = self._record_slot_envelope_consumption(
+                obs,
+                operation_key="life_round:%s:%d" % (
+                    self._budget_now_dt().date().isoformat(),
+                    int(self.budget.spent_today()),
+                ),
+            )
 
         # D (life-v1): the same selection the material check made -- the bound work, or the
         # artifact the admitted history points at.  ``latest_resumable`` is only reached when

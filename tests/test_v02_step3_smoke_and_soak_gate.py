@@ -23,7 +23,7 @@ class TestV02Step3SmokeAndSoakGate(unittest.TestCase):
         self.assertTrue(doc["ok"])
         self.assertEqual(doc["llm_calls"], 0)
         self.assertEqual(doc["invariants"]["life_update_surfaces"], 37)
-        self.assertEqual(doc["invariants"]["max_lived_context_chars"], 1800)
+        self.assertEqual(doc["invariants"]["max_lived_context_chars"], 2800)
 
         dirty = {
             "model": "demo",

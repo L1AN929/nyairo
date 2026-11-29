@@ -3,7 +3,7 @@
 Home Craft & Living Town Public Memory (Ch. 67, 97, 98, 101, 103, 106, 112).
 
 Verifies:
-- Frozen invariants: len(LIFE_UPDATE_SURFACES) == 37, MAX_LIVED_CONTEXT_CHARS == 1800,
+- Frozen invariants: len(LIFE_UPDATE_SURFACES) == 37, MAX_LIVED_CONTEXT_CHARS == 2800,
   len(plugins.chiyo._PHONE_AND_WORLD_GUIDANCE) == 1199, len(soak_runner.GET_ROUTES) == 24.
 - Dynamic routing for all 8 subject actions across /api/phone/v05/living-town and
   /api/phone/v05/home-craft, updated _SURFACE_SUPPORTED_HINTS, and
@@ -87,7 +87,7 @@ def _load_chiyo_plugin_module() -> Any:
 class TestV05HomeCraftStaticInvariantsAndSoak(unittest.TestCase):
     def test_01_frozen_invariants_soak_routes_and_file_hygiene(self) -> None:
         self.assertEqual(len(phone_tool.LIFE_UPDATE_SURFACES), 37)
-        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 2800)
 
         plugin_mod = _load_chiyo_plugin_module()
         self.assertEqual(len(plugin_mod._PHONE_AND_WORLD_GUIDANCE), 1199)

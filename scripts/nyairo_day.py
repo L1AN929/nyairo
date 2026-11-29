@@ -29,6 +29,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import math
 import os
@@ -635,6 +636,23 @@ def bootstrap_living_foundation_state(
         _build_v05_inner_spark,
     )
 
+    # 8. life/v09_daily_living_state.json
+    def _build_v09_daily_living() -> dict[str, Any]:
+        try:
+            from components.life.scripts import v09_daily_living_routine as v09_day
+        except Exception:  # pragma: no cover
+            import v09_daily_living_routine as v09_day  # type: ignore[no-redef]
+        day_dt = v09_day._parse_now(effective_iso)
+        state = v09_day._default_state(day_dt)
+        state["updated_at"] = effective_iso
+        return state
+
+    _seed_if_absent(
+        "life/v09_daily_living_state.json",
+        root_path / "life" / "v09_daily_living_state.json",
+        _build_v09_daily_living,
+    )
+
     return {
         "ok": True,
         "root": str(root_path),
@@ -646,12 +664,295 @@ def bootstrap_living_foundation_state(
     }
 
 
+def bootstrap_extended_living_siblings(
+    root: Path | str,
+    *,
+    now_iso: Optional[str] = None,
+    enable_dynamic_catalog: bool = True,
+) -> dict[str, Any]:
+    """Opt-in idempotent seeding of extended v0.5/v0.9 living sibling state files.
+
+    Kept strictly separate from ``bootstrap_living_foundation_state`` (which always
+    creates its fixed 8 files). Never overwrites existing files and respects
+    symlink safety.
+    """
+
+    root_path = Path(root)
+    effective_iso = now_iso or _now_iso()
+    if root_path.is_symlink() or not root_path.exists() or not root_path.is_dir():
+        return {
+            "ok": False,
+            "root": str(root_path),
+            "bootstrapped_at": effective_iso,
+            "created": [],
+            "skipped_existing": [],
+            "created_count": 0,
+            "llm_calls": 0,
+            "reason": "ROOT_UNAVAILABLE_OR_SYMLINK",
+        }
+
+    created: list[str] = []
+    skipped_existing: list[str] = []
+
+    def _seed_sibling_if_absent(
+        rel_path: str,
+        target: Path,
+        builder: Any,
+    ) -> None:
+        if target.parent.is_symlink() or target.is_symlink() or target.exists():
+            skipped_existing.append(rel_path)
+            return
+        try:
+            payload = builder()
+        except Exception:
+            return
+        if not isinstance(payload, Mapping):
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_json_0600(target, dict(payload))
+        created.append(rel_path)
+
+    # 1. phone/character_pack_state.json
+    def _build_character_pack() -> dict[str, Any]:
+        from components.phone import sensory_character_view as scv
+        state = scv.default_character_pack_state()
+        state["updated_at"] = effective_iso
+        return state
+
+    _seed_sibling_if_absent(
+        "phone/character_pack_state.json",
+        root_path / "phone" / "character_pack_state.json",
+        _build_character_pack,
+    )
+
+    # 2. phone/emotional_tension.json
+    def _build_emotional_tension() -> dict[str, Any]:
+        from components.phone import emotional_tension_view as etv
+        state = etv.default_emotional_tension_state(root_path)
+        state["updated_at"] = effective_iso
+        return state
+
+    _seed_sibling_if_absent(
+        "phone/emotional_tension.json",
+        root_path / "phone" / "emotional_tension.json",
+        _build_emotional_tension,
+    )
+
+    # 3. phone/adult_intimacy.json (gate closed, DRAFT seed)
+    def _build_adult_intimacy() -> dict[str, Any]:
+        from components.phone import adult_intimacy_view as aiv
+        char_ctx = aiv._load_character_context(root_path, subject_view=True)
+        state = aiv._default_state(char_ctx)
+        if isinstance(state.get("gate"), dict):
+            state["gate"]["adult_confirmed"] = False
+        if isinstance(state.get("seed"), dict):
+            state["seed"]["seed_status"] = "DRAFT"
+        state["updated_at"] = effective_iso
+        return state
+
+    _seed_sibling_if_absent(
+        "phone/adult_intimacy.json",
+        root_path / "phone" / "adult_intimacy.json",
+        _build_adult_intimacy,
+    )
+
+    # 4. life/v09_true_stance_state.json
+    def _build_true_stance() -> dict[str, Any]:
+        try:
+            from components.life.scripts import v09_true_stance_engine as v09_ts
+        except Exception:  # pragma: no cover
+            import v09_true_stance_engine as v09_ts  # type: ignore[no-redef]
+        state = v09_ts._empty_state()
+        state["updated_at"] = effective_iso
+        return state
+
+    _seed_sibling_if_absent(
+        "life/v09_true_stance_state.json",
+        root_path / "life" / "v09_true_stance_state.json",
+        _build_true_stance,
+    )
+
+    # 5. life/life_dwell.json
+    def _build_life_dwell() -> dict[str, Any]:
+        try:
+            from components.life.scripts import life_dwell as ld
+        except Exception:  # pragma: no cover
+            import life_dwell as ld  # type: ignore[no-redef]
+        state = ld.default_life_dwell_state()
+        state["updated_at"] = effective_iso
+        return state
+
+    _seed_sibling_if_absent(
+        "life/life_dwell.json",
+        root_path / "life" / "life_dwell.json",
+        _build_life_dwell,
+    )
+
+    # 6. world/dynamic_content_catalog.json (opt-in calm starter, auto_refresh_enabled=True)
+    if enable_dynamic_catalog:
+        def _build_dynamic_catalog() -> dict[str, Any]:
+            try:
+                from components.world.scripts import world_content_catalog as wcc
+            except Exception:  # pragma: no cover
+                import world_content_catalog as wcc  # type: ignore[no-redef]
+            state = wcc._empty_state(None)
+            state["auto_refresh_enabled"] = True
+            state["auto_refresh_interval_hours"] = 24
+            state["auto_refresh_stores"] = [
+                "convenience_store",
+                "bakery_corner",
+                "old_bookshop",
+            ]
+            state["bootstrapped_at"] = effective_iso
+            state["updated_at"] = None
+            return state
+
+        _seed_sibling_if_absent(
+            "world/dynamic_content_catalog.json",
+            root_path / "world" / "dynamic_content_catalog.json",
+            _build_dynamic_catalog,
+        )
+
+    return {
+        "ok": True,
+        "root": str(root_path),
+        "bootstrapped_at": effective_iso,
+        "created": created,
+        "skipped_existing": skipped_existing,
+        "created_count": len(created),
+        "llm_calls": 0,
+    }
+
+
+def _parse_starter_objects(raw_values: Any) -> list[str]:
+    if not raw_values:
+        return []
+    items = [raw_values] if isinstance(raw_values, str) else list(raw_values)
+    out: list[str] = []
+    for entry in items:
+        for part in str(entry or "").replace("，", ",").split(","):
+            clean = " ".join(part.split()).strip()
+            if clean and clean not in out:
+                out.append(clean[:80])
+                if len(out) >= 2:
+                    return out
+    return out
+
+
+def _is_forget_barrier_fail_closed_zero_write(root: Path) -> bool:
+    """Zero-write fail-closed check against ``v02_representation_lease_forget``."""
+
+    if root.is_symlink():
+        return True
+    try:
+        from components.life.scripts import v02_representation_lease_forget as _rlf
+    except Exception:  # pragma: no cover
+        try:
+            import v02_representation_lease_forget as _rlf  # type: ignore[no-redef]
+        except Exception:
+            return True
+    try:
+        resolved = root.resolve()
+        barrier = _rlf.load_unified_forget_barrier_readonly(resolved)
+        return not isinstance(barrier, Mapping) or bool(barrier.get("fail_closed"))
+    except Exception:
+        return True
+
+
+def _seed_hatched_starter_objects_to_matter(
+    root: Path,
+    starter_objects: list[str] | tuple[str, ...],
+    *,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Seed up to 2 starter objects into ``world/v08_matter_space.json`` safely."""
+
+    if not starter_objects:
+        return {"ok": True, "seeded": [], "skipped": [], "llm_calls": 0}
+    if _is_forget_barrier_fail_closed_zero_write(root):
+        return {
+            "ok": False,
+            "barrier_fail_closed": True,
+            "seeded": [],
+            "skipped": [],
+            "llm_calls": 0,
+        }
+
+    try:
+        from components.world.scripts import v08_universal_matter as _matter
+    except Exception:  # pragma: no cover
+        try:
+            import v08_universal_matter as _matter  # type: ignore[no-redef]
+        except Exception:
+            return {"ok": False, "reason": "V08_MATTER_UNAVAILABLE", "seeded": [], "llm_calls": 0}
+
+    mpath = _matter.state_path(root)
+    if root.is_symlink() or mpath.parent.is_symlink() or mpath.is_symlink():
+        return {"ok": False, "barrier_fail_closed": True, "seeded": [], "llm_calls": 0}
+
+    effective_iso = now_iso or _now_iso()
+    snap_state = _matter._read_state_zero_write(root)
+    existing_objs = dict(snap_state.get("matter_objects") or {})
+
+    seeded: list[dict[str, Any]] = []
+    skipped: list[str] = []
+    for idx, raw_name in enumerate(list(starter_objects)[:2]):
+        label = str(raw_name or "").strip()[:60]
+        if not label:
+            continue
+        object_id = f"starter_obj_{idx + 1}"
+        if object_id in existing_objs:
+            skipped.append(object_id)
+            continue
+        paper_like = any(tok in label for tok in ("本", "记", "纸", "画册", "速写", "信", "书"))
+        if paper_like:
+            item_kind = "paper"
+        elif any(tok in label for tok in ("杯", "茶", "壶", "碗")):
+            item_kind = "vessel"
+        else:
+            item_kind = "keepsake"
+
+        placed_ok = False
+        for target_zone in ("home_staging_corner", "dining_table", "home_desk"):
+            try:
+                _matter.partner_bring_item(
+                    root,
+                    {
+                        "object_id": object_id,
+                        "label_cn": label,
+                        "item_kind": item_kind,
+                        "target_parent_id": target_zone,
+                        "paper_like": paper_like,
+                    },
+                    now_iso=effective_iso,
+                )
+                seeded.append(
+                    {
+                        "object_id": object_id,
+                        "label_cn": label,
+                        "item_kind": item_kind,
+                        "target_parent_id": target_zone,
+                    }
+                )
+                placed_ok = True
+                break
+            except Exception:
+                continue
+        if not placed_ok:
+            skipped.append(object_id)
+
+    return {"ok": True, "seeded": seeded, "skipped": skipped, "llm_calls": 0}
+
+
 def _ensure_instance(root: Path, *, authority: Optional[Path] = None,
                      run_id: Optional[str] = None,
                      world_package: Optional[str] = None,
                      lived_needs: Optional[Mapping[str, Any]] = None,
                      no_lived_needs: bool = False,
-                     starter_reading: bool = False) -> dict[str, Any]:
+                     starter_reading: bool = False,
+                     opening_sentence: Optional[str] = None,
+                     starter_objects: Optional[Any] = None,
+                     include_extended_siblings: bool = False) -> dict[str, Any]:
     """Prepare exactly one new instance, or reuse the one already at ``root``.
 
     Package/profile are *creation* choices: an existing managed root accepts the
@@ -661,6 +962,9 @@ def _ensure_instance(root: Path, *, authority: Optional[Path] = None,
     """
 
     from components.phone import demo, life as phone_life, service as phone_service
+
+    clean_opening = " ".join(str(opening_sentence or "").split()).strip()
+    parsed_starters = _parse_starter_objects(starter_objects)
 
     if _is_instance(root):
         if not _is_managed(root):
@@ -681,11 +985,55 @@ def _ensure_instance(root: Path, *, authority: Optional[Path] = None,
             root, None, MEMORY_OPERATION_KEY,
             authority_path=authority or _default_authority(root))
         foundation_bootstrap = bootstrap_living_foundation_state(root)
-        return {"ok": str(memory.get("status")) == "READY",
-                "status": "ALREADY_PREPARED", "root": str(root),
-                "created": False, "phone": dict(reloaded), "memory": memory,
-                "living_foundation_bootstrap": foundation_bootstrap,
-                "config": marker}
+
+        ring_unlock_receipt = None
+        starter_matter_receipt = None
+        if clean_opening or parsed_starters:
+            from components.worldgen import generator as wg_gen
+
+            ring_snap = wg_gen.read_ring_unlock_state_zero_write(root)
+            if not ring_snap.get("exists") and not ring_snap.get("barrier_fail_closed"):
+                legacy_gen = wg_gen.hatch_world_from_three_inputs(
+                    opening_sentence_cn=(
+                        clean_opening
+                        or str(marker.get("opening_sentence") or "日常镇域旧档住处")
+                    ),
+                    starter_objects=parsed_starters,
+                    is_legacy_upgrade=True,
+                )
+                ring_unlock_receipt = wg_gen.write_ring_unlock_state_from_generated(
+                    root, legacy_gen, is_legacy_upgrade=True, now_iso=_now_iso()
+                )
+                starter_matter_receipt = _seed_hatched_starter_objects_to_matter(
+                    root, legacy_gen.starter_objects, now_iso=_now_iso()
+                )
+            elif parsed_starters:
+                starter_matter_receipt = _seed_hatched_starter_objects_to_matter(
+                    root, parsed_starters, now_iso=_now_iso()
+                )
+
+        extended_bootstrap = (
+            bootstrap_extended_living_siblings(root)
+            if include_extended_siblings
+            else None
+        )
+        out_existing: dict[str, Any] = {
+            "ok": str(memory.get("status")) == "READY",
+            "status": "ALREADY_PREPARED",
+            "root": str(root),
+            "created": False,
+            "phone": dict(reloaded),
+            "memory": memory,
+            "living_foundation_bootstrap": foundation_bootstrap,
+            "config": marker,
+        }
+        if ring_unlock_receipt is not None:
+            out_existing["ring_unlocks"] = ring_unlock_receipt
+        if starter_matter_receipt is not None:
+            out_existing["starter_matter"] = starter_matter_receipt
+        if extended_bootstrap is not None:
+            out_existing["extended_living_siblings"] = extended_bootstrap
+        return out_existing
 
     if not root.is_absolute():
         raise RuntimeError("ROOT_NOT_ABSOLUTE")
@@ -701,20 +1049,45 @@ def _ensure_instance(root: Path, *, authority: Optional[Path] = None,
     if effective_lived_needs is None and not no_lived_needs:
         effective_lived_needs = {"enabled": True, "hunger": 0.0, "thirst": 0.0, "toilet": 0.0}
 
-    reading = _package_reading_material(world_package)
-    # 包自带阅读材料优先；只有在明确 opt-in 且包没有声明时才用主题+seed 的本地分页读物。
-    starter = bool(starter_reading) and reading["content"] is None
-    prepared = demo.prepare_demo(
-        root, with_world=True,
-        # 阅读材料只来自所选世界包自己的 content.json；没有声明就不预置。
-        # 不预置占位作品：她的第一件作品由她自己产生，或由操作者 import 显式给。
-        reading_title=reading["title"], reading_content=reading["content"],
-        starter_reading=starter,
-        seed_work_artifact=False,
-        run_id=run_id,
-        world_package=world_package,
-        lived_needs=effective_lived_needs)
-    prepared["package_reading_material"] = reading
+    hatched_state = None
+    tmp_hatched_base: Optional[Path] = None
+    effective_world_package = world_package
+    if not world_package and clean_opening:
+        import shutil
+        from components.worldgen import generator as wg_gen
+
+        seed_src = f"{clean_opening}|{'|'.join(parsed_starters)}|{run_id or root.name}"
+        hatched_seed = int.from_bytes(sha256(seed_src.encode("utf-8")).digest()[:4], "big") % (2**31 - 1) or 1
+        hatched_state = wg_gen.hatch_world_from_three_inputs(
+            opening_sentence_cn=clean_opening,
+            starter_objects=parsed_starters,
+            is_legacy_upgrade=False,
+        )
+        tmp_hatched_base = Path(tempfile.mkdtemp(prefix="nyairo-hatched-pkg-"))
+        tmp_pkg_dir = tmp_hatched_base / "world_pkg"
+        wg_gen.materialize_hatched_package(hatched_state, tmp_pkg_dir, seed=hatched_seed)
+        effective_world_package = str(tmp_pkg_dir)
+
+    try:
+        reading = _package_reading_material(effective_world_package)
+        # 包自带阅读材料优先；只有在明确 opt-in 且包没有声明时才用主题+seed 的本地分页读物。
+        starter = bool(starter_reading) and reading["content"] is None
+        prepared = demo.prepare_demo(
+            root, with_world=True,
+            # 阅读材料只来自所选世界包自己的 content.json；没有声明就不预置。
+            # 不预置占位作品：第一件作品由自己产生，或由操作者 import 显式给。
+            reading_title=reading["title"], reading_content=reading["content"],
+            starter_reading=starter,
+            seed_work_artifact=False,
+            run_id=run_id,
+            world_package=effective_world_package,
+            lived_needs=effective_lived_needs)
+        prepared["package_reading_material"] = reading
+    finally:
+        if tmp_hatched_base is not None:
+            import shutil
+            shutil.rmtree(tmp_hatched_base, ignore_errors=True)
+
     package_identity = dict(prepared.get("world_package") or {})
     body_dir = Path(str(prepared["world_home"])) / "data" / "body"
     lived_report = None
@@ -727,8 +1100,7 @@ def _ensure_instance(root: Path, *, authority: Optional[Path] = None,
             toilet=float(effective_lived_needs["toilet"]),
             note="nyairo_day explicit virtual profile; not a human measurement")
     target_authority = authority or _default_authority(root)
-    # 先留归管标记：即使 Memory 这一步失败，重试 start 也只修 Memory，不会重建实例、不会接管别人的根。
-    _write_json(_managed_path(root), {
+    managed_doc: dict[str, Any] = {
         "schema": SCHEMA_MANAGED, "created_at": _now_iso(), "root": str(root),
         "memory_authority": str(target_authority),
         "world_package": package_identity,
@@ -736,7 +1108,17 @@ def _ensure_instance(root: Path, *, authority: Optional[Path] = None,
         "room_living": False, "world_gate": DEFAULT_WORLD_GATE,
         "world_actions": DEFAULT_WORLD_GATE != "off", "ambient_events": False,
         "note": "this instance was created by scripts/nyairo_day.py; foreign instances are never adopted",
-    })
+    }
+    if hatched_state is not None:
+        managed_doc["opening_sentence"] = clean_opening
+        managed_doc["starter_objects"] = list(hatched_state.starter_objects)
+        managed_doc["hatched_world"] = {
+            "terrain_base": hatched_state.terrain_base,
+            "climate_bias": hatched_state.climate_bias,
+            "outdoor_drying_zone": hatched_state.outdoor_drying_zone,
+        }
+    # 先留归管标记：即使 Memory 这一步失败，重试 start 也只修 Memory，不会重建实例、不会接管别人的根。
+    _write_json(_managed_path(root), managed_doc)
     memory = phone_life.enable_instance_memory(
         root, None, MEMORY_OPERATION_KEY, authority_path=target_authority)
     foundation_bootstrap = (
@@ -744,12 +1126,39 @@ def _ensure_instance(root: Path, *, authority: Optional[Path] = None,
         if _is_instance(root) and _is_managed(root)
         else None
     )
-    return {"ok": str(memory.get("status")) == "READY", "status": "PREPARED", "root": str(root),
-            "created": True, "prepared": prepared, "memory": memory,
-            "lived_needs": lived_report,
-            "living_foundation_bootstrap": foundation_bootstrap,
-            "config": _managed_config(root),
-            "phone": phone_service.load_instance(root)}
+
+    ring_unlock_receipt = None
+    starter_matter_receipt = None
+    if hatched_state is not None and _is_instance(root) and _is_managed(root):
+        from components.worldgen import generator as wg_gen
+
+        ring_unlock_receipt = wg_gen.write_ring_unlock_state_from_generated(
+            root, hatched_state, is_legacy_upgrade=False, now_iso=_now_iso()
+        )
+        starter_matter_receipt = _seed_hatched_starter_objects_to_matter(
+            root, hatched_state.starter_objects, now_iso=_now_iso()
+        )
+
+    extended_bootstrap = (
+        bootstrap_extended_living_siblings(root)
+        if include_extended_siblings and _is_instance(root) and _is_managed(root)
+        else None
+    )
+    out_new: dict[str, Any] = {
+        "ok": str(memory.get("status")) == "READY", "status": "PREPARED", "root": str(root),
+        "created": True, "prepared": prepared, "memory": memory,
+        "lived_needs": lived_report,
+        "living_foundation_bootstrap": foundation_bootstrap,
+        "config": _managed_config(root),
+        "phone": phone_service.load_instance(root),
+    }
+    if ring_unlock_receipt is not None:
+        out_new["ring_unlocks"] = ring_unlock_receipt
+    if starter_matter_receipt is not None:
+        out_new["starter_matter"] = starter_matter_receipt
+    if extended_bootstrap is not None:
+        out_new["extended_living_siblings"] = extended_bootstrap
+    return out_new
 
 
 def _prepare_text(report: Mapping[str, Any]) -> str:
@@ -816,7 +1225,10 @@ def cmd_init(args: argparse.Namespace) -> int:
             world_package=getattr(args, "world_package", None),
             lived_needs=lived_needs,
             no_lived_needs=bool(getattr(args, "no_lived_needs", False)),
-            starter_reading=bool(getattr(args, "starter_reading", False)))
+            starter_reading=bool(getattr(args, "starter_reading", False)),
+            opening_sentence=getattr(args, "opening_sentence", None),
+            starter_objects=getattr(args, "starter_objects", None),
+            include_extended_siblings=not bool(getattr(args, "no_extended_siblings", False)))
     except Exception as exc:
         return _refuse(_reason_of(exc), str(exc), as_json=bool(getattr(args, "json", False)))
     if str(report.get("reason") or "").startswith("INSTANCE_"):
@@ -1580,6 +1992,490 @@ def _maybe_tick_proactive_outreach(
     return out
 
 
+HOST_GAP_MIN_SECONDS = 900
+
+
+def _maybe_tick_host_gap_sensing(
+    root_path: Path,
+    now_iso: Optional[str],
+) -> Optional[dict[str, Any]]:
+    """O(1) zero-write HOST_GAP sensing for the 60s heartbeat.
+
+    Returns ``None`` with zero disk writes unless ``life_dwell.json`` already exists AND
+    the previous dwell/heartbeat instant is strictly more than 15 minutes behind ``now``.
+    """
+    try:
+        from components.life.scripts import life_dwell as _dwell
+    except Exception:  # pragma: no cover
+        try:
+            import life_dwell as _dwell  # type: ignore[no-redef]
+        except Exception:
+            return None
+
+    try:
+        state_path = _dwell.life_dwell_state_path(root_path)
+    except Exception:
+        return None
+    if state_path.is_symlink() or not state_path.is_file():
+        return None
+    if state_path.parent.exists() and state_path.parent.is_symlink():
+        return None
+
+    effective_iso = now_iso or _now_iso()
+    try:
+        state, err = _dwell.read_life_dwell_state(root_path)
+    except Exception:
+        return None
+    if err is not None:
+        return None
+
+    prev_iso = state.get("updated_at")
+    if not isinstance(prev_iso, str) or not prev_iso.strip():
+        gaps = state.get("host_gaps") or []
+        if gaps and isinstance(gaps[-1], Mapping):
+            prev_iso = gaps[-1].get("to_iso")
+    if not isinstance(prev_iso, str) or not prev_iso.strip():
+        return None
+
+    try:
+        report = _dwell.evaluate_host_gap(prev_iso, effective_iso)
+    except Exception:
+        return None
+    if not isinstance(report, Mapping):
+        return None
+    try:
+        offline_seconds = int(report.get("offline_seconds") or 0)
+    except (TypeError, ValueError):
+        return None
+    if offline_seconds <= HOST_GAP_MIN_SECONDS:
+        return None
+
+    # ERR-10: normalize the legacy HOST_DOWN alias to the canonical HOST_GAP marker.
+    raw_kind = str(report.get("kind") or "").strip().upper()
+    normalized_kind = _dwell.HOST_GAP_KIND
+    gap_id = str(report.get("gap_id") or "")
+    payload = {
+        "action": "record_host_gap",
+        "from_iso": report.get("from_iso"),
+        "to_iso": report.get("to_iso"),
+        "kind": normalized_kind,
+        "operation_key": "host_gap:%s" % (gap_id or "%s|%s" % (prev_iso, effective_iso)),
+    }
+    try:
+        projection = _dwell.apply_life_dwell_action(root_path, payload, now_iso=effective_iso)
+    except Exception:
+        return None
+    receipt = projection.get("action_receipt") if isinstance(projection, Mapping) else None
+    gap = (receipt or {}).get("host_gap") if isinstance(receipt, Mapping) else None
+    if not isinstance(gap, Mapping):
+        gap = report
+    return {
+        "ok": True,
+        "status": "already_recorded" if projection.get("replayed") else "recorded",
+        "kind": normalized_kind,
+        "original_kind": raw_kind if raw_kind in _dwell.HOST_GAP_LEGACY_ALIASES else normalized_kind,
+        "host_gap": dict(gap),
+        "offline_seconds": offline_seconds,
+        "cognitive_backfill_count": 0,
+        "fabricated_memories": 0,
+        "llm_calls": 0,
+    }
+
+
+def _maybe_tick_v03_embodied_kitchen_and_npc(
+    root_path: Path,
+    now_iso: Optional[str],
+) -> Optional[dict[str, Any]]:
+    """O(1) zero-write heartbeat hook for dish cooling-spoilage and NPC commitment windows.
+
+    The probe is a strict read; the state is advanced once and idempotently only when a
+    dish really spoiled or an NPC commitment window really closed by ``now``.
+    """
+    try:
+        from components.world.scripts import v03_embodied_npc_ecology as _ecology
+    except Exception:  # pragma: no cover
+        try:
+            import v03_embodied_npc_ecology as _ecology  # type: ignore[no-redef]
+        except Exception:
+            return None
+
+    try:
+        state_path = _ecology.state_file_path(root_path)
+    except Exception:
+        return None
+    if state_path.is_symlink() or not state_path.is_file():
+        return None
+    if state_path.parent.exists() and state_path.parent.is_symlink():
+        return None
+
+    effective_iso = now_iso or _now_iso()
+    try:
+        probe = _ecology.check_elapsed_kitchen_and_npc_due_zero_write(
+            root_path, now_iso=effective_iso
+        )
+    except Exception:
+        return None
+    if not isinstance(probe, Mapping) or not probe.get("due"):
+        return None
+
+    try:
+        state = _ecology.load_state_readonly(root_path)
+        advance = _ecology.advance_elapsed_kitchen_and_npc(state, now_iso=effective_iso)
+        if not isinstance(advance, Mapping) or not advance.get("mutated"):
+            return None
+        state["revision"] = int(state.get("revision") or 0) + 1
+        state["updated_at"] = effective_iso
+        _ecology.save_state_atomic(root_path, state)
+    except Exception:
+        return None
+    return {
+        "ok": True,
+        "status": "advanced",
+        "spoiled_dish_ids": list(advance.get("spoiled_dish_ids") or []),
+        "missed_commitment_ids": list(advance.get("missed_commitment_ids") or []),
+        "advanced_count": len(advance.get("spoiled_dish_ids") or [])
+        + len(advance.get("missed_commitment_ids") or []),
+        "relationship_score_mutated": False,
+        "affinity_or_trust_written": False,
+        "llm_calls": 0,
+    }
+
+
+def _maybe_tick_v03_reality_gateway(
+    root_path: Path,
+    now_iso: Optional[str],
+    *,
+    fetcher_fn: Any = None,
+    resolver_fn: Any = None,
+) -> Optional[dict[str, Any]]:
+    """Opt-in heartbeat sync for Ch.11 weather/RSS when the gateway file exists.
+
+    Zero-write and zero-network unless ``<root>/phone/v03_reality_gateway.json``
+    already exists and has ``enabled == True``. A cooldown gate prevents hammering
+    upstreams, and every failure is contained so the clock tick never crashes.
+    """
+
+    try:
+        from components.world.scripts import v03_reality_gateway as _rg
+    except Exception:  # pragma: no cover
+        try:
+            import v03_reality_gateway as _rg  # type: ignore[no-redef]
+        except Exception:
+            return None
+
+    try:
+        state_path = _rg.gateway_state_path(root_path)
+        if state_path.is_symlink() or not state_path.is_file():
+            return None
+    except Exception:
+        return None
+
+    try:
+        state = _rg.project_reality_gateway_zero_write(root_path)
+    except Exception:
+        return None
+    if not isinstance(state, Mapping) or state.get("enabled") is not True:
+        return None
+
+    try:
+        now_dt = _rg._parse_iso(now_iso)
+    except Exception:
+        return None
+    now_str = _rg._format_iso(now_dt)
+
+    cooldown_raw = state.get("rss_cooldown_minutes", state.get("cooldown_minutes"))
+    cooldown_min = (
+        int(cooldown_raw)
+        if isinstance(cooldown_raw, int) and not isinstance(cooldown_raw, bool)
+        else 30
+    )
+    cooldown_min = max(1, min(720, cooldown_min))
+    cooldown_seconds = cooldown_min * 60
+
+    def _due(raw_last: Any) -> bool:
+        if not isinstance(raw_last, str) or not raw_last.strip():
+            return True
+        try:
+            last_dt = _rg._parse_iso(raw_last)
+        except Exception:
+            return True
+        elapsed = (now_dt - last_dt).total_seconds()
+        return elapsed >= cooldown_seconds or elapsed < 0
+
+    synced: list[str] = []
+    errors: list[dict[str, Any]] = []
+
+    weather_city = str(state.get("weather_city") or "").strip()
+    if weather_city and _due(state.get("weather_last_sync_at")):
+        try:
+            _rg.sync_live_weather(
+                root_path,
+                {"weather_city": weather_city},
+                now_iso=now_str,
+                fetcher_fn=fetcher_fn,
+                resolver_fn=resolver_fn,
+            )
+            synced.append("weather")
+        except _rg.RealityGatewayError as exc:
+            errors.append({"slice": "weather", "reason_code": exc.reason_code})
+        except Exception as exc:
+            errors.append({"slice": "weather", "error": type(exc).__name__})
+
+    for feed in state.get("rss_feeds") or []:
+        if not isinstance(feed, Mapping):
+            continue
+        feed_id = str(feed.get("feed_id") or "").strip()
+        if not feed_id:
+            continue
+        if not _due(feed.get("last_sync_at") or feed.get("last_synced_at")):
+            continue
+        try:
+            _rg.sync_rss_feed(
+                root_path,
+                {"feed_id": feed_id},
+                now_iso=now_str,
+                fetcher_fn=fetcher_fn,
+                resolver_fn=resolver_fn,
+            )
+            synced.append(feed_id)
+        except _rg.RealityGatewayError as exc:
+            errors.append({"slice": "rss_feed", "feed_id": feed_id, "reason_code": exc.reason_code})
+        except Exception as exc:
+            errors.append({"slice": "rss_feed", "feed_id": feed_id, "error": type(exc).__name__})
+
+    if not synced and not errors:
+        return None
+
+    report: dict[str, Any] = {
+        "ok": not (errors and not synced),
+        "status": "synced" if not errors else ("partial" if synced else "error"),
+        "synced_slices": synced,
+        "errors": errors,
+        "advanced_count": len(synced),
+        "llm_calls": 0,
+    }
+    if errors:
+        first = errors[0]
+        report["error"] = first.get("reason_code") or first.get("error") or "REALITY_GATEWAY_ERROR"
+    return report
+
+
+def _maybe_tick_emotional_tension(
+    root_path: Path,
+    now_iso: Optional[str],
+) -> Optional[dict[str, Any]]:
+    """O(1) zero-write heartbeat hook for low-mood window transitions & missing-note maturation.
+
+    ``emotional_tension.json`` must already exist; with no genuine transition and no
+    matured note, nothing is read twice and nothing is written.
+    """
+    try:
+        from components.phone import emotional_tension_view as _et
+    except Exception:  # pragma: no cover
+        try:
+            import emotional_tension_view as _et  # type: ignore[no-redef]
+        except Exception:
+            return None
+
+    try:
+        state_path = _et.emotional_tension_state_path(root_path)
+    except Exception:
+        return None
+    if state_path.is_symlink() or not state_path.is_file():
+        return None
+    if state_path.parent.exists() and state_path.parent.is_symlink():
+        return None
+
+    effective_iso = now_iso or _now_iso()
+    try:
+        state, err = _et.read_emotional_tension_state(root_path)
+    except Exception:
+        return None
+    if err is not None:
+        return None
+
+    now_dt: Optional[datetime]
+    raw_now = str(effective_iso).strip()
+    if raw_now.endswith("Z"):
+        raw_now = raw_now[:-1] + "+00:00"
+    try:
+        now_dt = datetime.fromisoformat(raw_now)
+    except ValueError:
+        now_dt = None
+    if now_dt is None:
+        return None
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone(timedelta(hours=8)))
+    writes: list[str] = []
+    matured = False
+    matured_candidate: Optional[dict[str, Any]] = None
+
+    try:
+        probe = _et.mature_missing_partner_notes_for_outreach(
+            root_path, now=effective_iso, mark_surfaced=False
+        )
+        candidate = probe.get("candidate") if isinstance(probe, Mapping) else None
+        if isinstance(candidate, Mapping) and not probe.get("suppressed"):
+            applied = _et.mature_missing_partner_notes_for_outreach(
+                root_path, now=effective_iso, mark_surfaced=True
+            )
+            if isinstance(applied, Mapping) and not applied.get("zero_write", True):
+                matured = True
+                matured_candidate = dict(candidate)
+                writes.append("matured_missing_note")
+    except Exception:
+        pass
+
+    low_mood_report: Optional[dict[str, Any]] = None
+    try:
+        live_state, live_err = _et.read_emotional_tension_state(root_path)
+    except Exception:
+        live_state, live_err = None, "READ_FAILED"
+    if live_err is None and isinstance(live_state, Mapping):
+        changed = False
+        try:
+            window = _et.derive_weekly_low_mood_window(
+                str(live_state.get("instance_seed") or ""), now_dt
+            )
+        except Exception:
+            window = None
+        if isinstance(window, Mapping):
+            wkey = str(window.get("window_key") or "")
+            start_dt = window.get("_start_dt")
+            end_dt = window.get("_end_dt")
+            lm_dom = live_state.setdefault("low_mood_domain", {})
+            if isinstance(start_dt, datetime) and isinstance(end_dt, datetime):
+                if start_dt <= now_dt < end_dt and lm_dom.get("last_seen_window_key") != wkey:
+                    lm_dom["last_seen_window_key"] = wkey
+                    lm_dom["last_seen_at"] = effective_iso
+                    changed = True
+                    writes.append("low_mood_window_entered")
+                elif now_dt >= end_dt and lm_dom.get("last_settled_window_key") != wkey:
+                    lm_dom["last_settled_window_key"] = wkey
+                    lm_dom["last_settled_at"] = effective_iso
+                    changed = True
+                    writes.append("low_mood_window_settled")
+            low_mood_report = {
+                "window_key": wkey,
+                "start_at": window.get("start_at"),
+                "end_at": window.get("end_at"),
+                "in_low_mood_spell": bool(
+                    isinstance(start_dt, datetime)
+                    and isinstance(end_dt, datetime)
+                    and start_dt <= now_dt < end_dt
+                ),
+            }
+
+        quarrel_dom = live_state.setdefault("quarrel_domain", {})
+        frictions = quarrel_dom.setdefault("frictions", {})
+        if isinstance(frictions, dict):
+            for _scope, frow in sorted(frictions.items()):
+                if not isinstance(frow, dict) or frow.get("ended_reason") is not None:
+                    continue
+                fades_dt = _parse_any_iso_utc(frow.get("fades_at"))
+                if fades_dt is not None and now_dt >= fades_dt:
+                    frow["ended_reason"] = "NATURAL_DISSOLUTION"
+                    frow["ended_at"] = effective_iso
+                    changed = True
+                    writes.append("friction_dissolved")
+
+        ruptures = quarrel_dom.setdefault("ruptures", {})
+        history = quarrel_dom.setdefault("history", [])
+        if isinstance(ruptures, dict):
+            for rup_id, rup in sorted(ruptures.items()):
+                if not isinstance(rup, dict) or rup.get("status") not in ("OPEN", "IN_REPAIR"):
+                    continue
+                conds = rup.get("repair_conditions") or []
+                has_no_recur = any(
+                    isinstance(c, Mapping) and c.get("kind") == "NO_RECURRENCE"
+                    for c in conds
+                )
+                if not has_no_recur:
+                    continue
+                try:
+                    conds_met = bool(_et._rupture_conditions_met(rup, now_dt))
+                except Exception:
+                    conds_met = False
+                if conds_met:
+                    rup["status"] = "RESOLVED"
+                    rup["resolved_at"] = effective_iso
+                    if isinstance(history, list):
+                        history.append(
+                            {
+                                "rupture_id": rup_id,
+                                "scope": rup.get("scope"),
+                                "outcome": "RESOLVED_BY_NO_RECURRENCE",
+                                "resolved_at": effective_iso,
+                            }
+                        )
+                    changed = True
+                    writes.append("rupture_resolved")
+
+        try:
+            sched_dom = live_state.setdefault("schedule_domain", {})
+            has_schedule_opt_in = (
+                (root_path / "phone" / "character_pack_state.json").is_file()
+                or bool(sched_dom.get("surfaced_offer_ids"))
+                or bool(sched_dom.get("offer_decisions"))
+            )
+            offers: list[dict[str, Any]] = []
+            if has_schedule_opt_in:
+                char_bundle = _et._read_character_pack_bundle(root_path)
+                eff_obs = _et._effective_obligations(sched_dom, char_bundle)
+                iso_year, iso_week, monday_dt = _et._week_monday_midnight(now_dt)
+                offers = _et._derive_week_offers(
+                    eff_obs,
+                    instance_seed=str(live_state.get("instance_seed") or ""),
+                    pack_id=str(char_bundle.get("pack_id") or "default"),
+                    iso_year=iso_year,
+                    iso_week=iso_week,
+                    monday_dt=monday_dt,
+                )
+            offer_decisions = sched_dom.get("offer_decisions") or {}
+            surfaced_offers = sched_dom.setdefault("surfaced_offer_ids", []) if offers else []
+            if isinstance(surfaced_offers, list):
+                for off in offers:
+                    oid = str(off.get("offer_id") or "")
+                    if not oid or oid in offer_decisions or oid in surfaced_offers:
+                        continue
+                    off_dt = off.get("_offered_dt")
+                    due_dt = off.get("_due_dt")
+                    if (
+                        isinstance(off_dt, datetime)
+                        and off_dt <= now_dt
+                        and (not isinstance(due_dt, datetime) or now_dt <= due_dt)
+                    ):
+                        surfaced_offers.append(oid)
+                        changed = True
+                        if "ch39_offer_evaluated" not in writes:
+                            writes.append("ch39_offer_evaluated")
+                if len(surfaced_offers) > 64:
+                    del surfaced_offers[:-64]
+        except Exception:
+            pass
+
+        if changed:
+            live_state["revision"] = int(live_state.get("revision") or 0) + 1
+            live_state["updated_at"] = effective_iso
+            try:
+                _et.write_emotional_tension_state(root_path, live_state)
+            except Exception:
+                writes = ["matured_missing_note"] if matured else []
+
+    if not writes:
+        return None
+    return {
+        "ok": True,
+        "status": "advanced",
+        "writes": writes,
+        "matured_missing_note": matured,
+        "matured_candidate": matured_candidate,
+        "low_mood": low_mood_report,
+        "cognitive_backfill_count": 0,
+        "llm_calls": 0,
+    }
+
+
 def _atomic_write_json_0600(path: Path, payload: Mapping[str, Any]) -> None:
     if path.exists() and path.is_symlink():
         raise RuntimeError("SYMLINK_FORBIDDEN")
@@ -2096,6 +2992,1574 @@ def _maybe_tick_v09_world_commitments(
     return out
 
 
+_CANONICAL_INSTANCE_SUBDIRS: frozenset[str] = frozenset({
+    "one-day",
+    "world-home",
+    "world",
+    "life",
+    "body",
+    "memory",
+    "state",
+    "phone",
+    "run",
+    "chiyo",
+    "data",
+})
+
+
+def _is_empty_existing_dir(path: Path) -> bool:
+    try:
+        if path.is_symlink() or not path.is_dir():
+            return False
+        return not any(path.iterdir())
+    except OSError:
+        return False
+
+
+def _daily_living_state_hint_exists(root_path: Path) -> bool:
+    """O(1) read-only path probe so a clean root never imports the heavy modules."""
+
+    try:
+        current = Path(str(root_path))
+    except Exception:
+        return False
+    try:
+        if current.is_symlink():
+            return False
+    except OSError:
+        return False
+    if _is_empty_existing_dir(current):
+        return False
+
+    for step in range(6):
+        for relative in (
+            ("life", "v09_daily_living_state.json"),
+            ("one-day", "life", "v09_daily_living_state.json"),
+        ):
+            try:
+                cand = current.joinpath(*relative)
+                if not cand.is_symlink() and not cand.parent.is_symlink() and cand.is_file():
+                    return True
+            except OSError:
+                return False
+        if step >= 5:
+            break
+        if current.name not in _CANONICAL_INSTANCE_SUBDIRS:
+            break
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+    return False
+
+
+def _build_active_desire_snapshot_zero_write(
+    root_path: Path,
+    now_iso: Optional[str],
+) -> Optional[dict[str, Any]]:
+    """Return a public/partner-safe active desire_snapshot ONLY when v06_desire_mainline.json exists on disk."""
+    try:
+        if root_path.is_symlink() or not root_path.is_dir():
+            return None
+    except OSError:
+        return None
+    if _is_empty_existing_dir(root_path):
+        return None
+    try:
+        from components.world.scripts import instance_paths as _ip_ml
+        resolved_root = _ip_ml.resolve_instance_paths(root_path).day_root
+    except Exception:
+        resolved_root = root_path
+    try:
+        if resolved_root.is_symlink():
+            return None
+        if resolved_root != root_path and not (root_path / "one-day").is_dir():
+            return None
+        ml_file = resolved_root / "life" / "v06_desire_mainline.json"
+        if ml_file.parent.is_symlink() or ml_file.is_symlink() or not ml_file.is_file():
+            return None
+    except OSError:
+        return None
+
+    try:
+        from components.life.scripts import v06_desire_mainline_engine as _ml_eng
+    except Exception:  # pragma: no cover
+        try:
+            import v06_desire_mainline_engine as _ml_eng  # type: ignore[no-redef]
+        except Exception:
+            return None
+
+    try:
+        proj = _ml_eng.project_desire_mainline_zero_write(
+            resolved_root,
+            has_subject_capability=False,
+            now_iso=now_iso,
+        )
+    except Exception:
+        return None
+    if not isinstance(proj, Mapping) or not bool(proj.get("active")):
+        return None
+    if str(proj.get("status") or "").strip().lower() == "culminated":
+        return None
+    cur_season = proj.get("current_season")
+    if not isinstance(cur_season, Mapping):
+        return None
+    if bool(cur_season.get("season_completed", False)) or str(cur_season.get("status") or "").strip().lower() == "culminated":
+        return None
+    act_key = str(cur_season.get("current_act") or "")
+    k_link = cur_season.get("keeper_link") if isinstance(cur_season.get("keeper_link"), Mapping) else {}
+    t_ledger = cur_season.get("temptation_ledger") if isinstance(cur_season.get("temptation_ledger"), Mapping) else {}
+    terr = cur_season.get("territory") if isinstance(cur_season.get("territory"), Mapping) else {}
+    t_mode = str(terr.get("territory_mode") or "private_nook").strip().lower()
+    c_shared = bool(terr.get("corner_shared", False))
+    hide_private_nook = t_mode == "private_nook" and not c_shared
+    cur_season_copy = copy.deepcopy(dict(cur_season))
+    if hide_private_nook and isinstance(cur_season_copy.get("territory"), dict):
+        cur_season_copy["territory"]["secret_spot_id"] = None
+        cur_season_copy["territory"]["private_corner_secret_cn"] = None
+        cur_season_copy["territory"]["invited_peek_note_cn"] = None
+        cur_season_copy["territory"]["shared_territory_note_cn"] = None
+    return {
+        "active": True,
+        "season_index": max(1, int(cur_season.get("season_index") or proj.get("season_index") or 1)),
+        "active_act": act_key or None,
+        "desire_id": str(cur_season.get("season_id") or "")[:64],
+        "keeper_regular_id": str(k_link.get("keeper_id") or "")[:48],
+        "temptation_active": act_key in ("act_1_spark_and_temptation", "act_3_bottleneck_and_crumpled_drafts"),
+        "temptation_item_cn": str(t_ledger.get("default_temptation_item_cn") or "")[:32],
+        "secret_grove_active": (act_key == "act_4_secret_exploration_and_territory") and (not hide_private_nook),
+        "culmination_ready": act_key == "act_5_culmination_and_new_season",
+        "plaza_spot_id": "blank_grove" if hide_private_nook else (str(terr.get("secret_spot_id") or "blank_grove")[:48] or "blank_grove"),
+        "current_season": cur_season_copy,
+    }
+
+
+def _maybe_tick_v06_desire_mainline(
+    root_path: Path,
+    now_iso: Optional[str],
+    *,
+    host_gap_report: Optional[Mapping[str, Any]] = None,
+) -> Optional[dict[str, Any]]:
+    """Opt-in zero-LLM desire_mainline passive tick + missing inner-spark anchor sync.
+
+    100% zero-write when ``life/v06_desire_mainline.json`` is absent, dormant, or already synced.
+    """
+    if isinstance(host_gap_report, Mapping) and (
+        str(host_gap_report.get("kind") or "") == "HOST_GAP"
+        or str(host_gap_report.get("gap_policy") or "") == "HOST_GAP"
+    ):
+        return None
+    try:
+        if root_path.is_symlink() or not root_path.is_dir():
+            return None
+    except OSError:
+        return None
+    if _is_empty_existing_dir(root_path):
+        return None
+    try:
+        from components.world.scripts import instance_paths as _ip_mlt
+        resolved_root = _ip_mlt.resolve_instance_paths(root_path).day_root
+    except Exception:
+        resolved_root = root_path
+    try:
+        if resolved_root.is_symlink():
+            return None
+        if resolved_root != root_path and not (root_path / "one-day").is_dir():
+            return None
+        ml_file = resolved_root / "life" / "v06_desire_mainline.json"
+        if ml_file.parent.is_symlink() or ml_file.is_symlink() or not ml_file.is_file():
+            return None
+    except OSError:
+        return None
+
+    try:
+        from components.life.scripts import v06_desire_mainline_engine as _ml_tick
+    except Exception:  # pragma: no cover
+        try:
+            import v06_desire_mainline_engine as _ml_tick  # type: ignore[no-redef]
+        except Exception:
+            return None
+
+    effective_iso = now_iso or _now_iso()
+    try:
+        passive = _ml_tick.tick_desire_mainline_passive(resolved_root, now_iso=effective_iso)
+    except Exception:
+        return None
+    if not isinstance(passive, Mapping) or not bool(passive.get("active")):
+        return None
+    if str(passive.get("status") or "").strip().lower() == "culminated":
+        return None
+
+    if _is_calm_gate_quiet_or_cooldown_zero_write(resolved_root, effective_iso):
+        return None
+
+    spark_file = resolved_root / "life" / "v05_inner_spark.json"
+    try:
+        if spark_file.is_symlink() or spark_file.parent.is_symlink():
+            return None
+        spark_exists = spark_file.is_file()
+    except OSError:
+        return None
+
+    ml_doc = _read_json(ml_file)
+    if isinstance(ml_doc, Mapping):
+        if str(ml_doc.get("status") or "").strip().lower() == "culminated":
+            return None
+        ml_cur = ml_doc.get("current_season")
+        if isinstance(ml_cur, Mapping) and (
+            bool(ml_cur.get("season_completed", False))
+            or str(ml_cur.get("status") or "").strip().lower() == "culminated"
+        ):
+            return None
+
+    try:
+        cands = _ml_tick.build_mainline_spark_candidates_zero_write(resolved_root)
+    except Exception:
+        cands = []
+    if not cands:
+        return None
+
+    slot_desire_ids_by_anchor: dict[str, str] = {}
+    slot_desire_ids_by_layer: dict[str, str] = {}
+    if isinstance(ml_doc, Mapping) and isinstance(ml_doc.get("current_season"), Mapping):
+        drawer = ml_doc["current_season"].get("open_drawer")
+        if isinstance(drawer, Mapping):
+            for lyr, sl in drawer.items():
+                if isinstance(sl, Mapping):
+                    s_did = str(sl.get("desire_id") or "").strip()
+                    s_anc = str(sl.get("world_anchor") or "").strip()
+                    if s_did:
+                        slot_desire_ids_by_layer[str(lyr)] = s_did
+                        if s_anc:
+                            slot_desire_ids_by_anchor[s_anc] = s_did
+
+    spark_doc = _read_json(spark_file) if spark_exists else {}
+    existing_anchors: set[str] = set()
+    settled_anchors: set[str] = set()
+    settled_desire_ids: set[str] = set()
+    raw_desires = spark_doc.get("desires")
+    if isinstance(raw_desires, list):
+        for row in raw_desires:
+            if not isinstance(row, Mapping):
+                continue
+            row_st = str(row.get("status") or "active").strip().lower()
+            anc = str(row.get("world_anchor") or "").strip()
+            did = str(row.get("desire_id") or "").strip()
+            if row_st == "active":
+                if anc:
+                    existing_anchors.add(anc)
+            elif row_st in ("fulfilled", "faded", "evicted_by_cap"):
+                if anc:
+                    settled_anchors.add(anc)
+                if did:
+                    settled_desire_ids.add(did)
+
+    missing: list[Mapping[str, Any]] = []
+    for cand in cands:
+        anc_c = str(cand.get("world_anchor") or "").strip()
+        lyr_c = str(cand.get("layer") or "").strip()
+        did_c = str(
+            cand.get("desire_id")
+            or slot_desire_ids_by_anchor.get(anc_c)
+            or slot_desire_ids_by_layer.get(lyr_c)
+            or ""
+        ).strip()
+        if anc_c in existing_anchors or anc_c in settled_anchors:
+            continue
+        if did_c and did_c in settled_desire_ids:
+            continue
+        missing.append(cand)
+    if not missing:
+        return None
+
+    try:
+        from components.life.scripts import v05_dreams_desires_foreshadow as _v05_sp_sync
+    except Exception:  # pragma: no cover
+        try:
+            import v05_dreams_desires_foreshadow as _v05_sp_sync  # type: ignore[no-redef]
+        except Exception:
+            return None
+
+    synced: list[str] = []
+    for cand in missing:
+        try:
+            _v05_sp_sync.record_subject_desire(
+                resolved_root,
+                layer=str(cand["layer"]),
+                category=str(cand.get("category") or "craft_ambition"),
+                origin=str(cand.get("origin") or "self_emerged"),
+                world_anchor=str(cand["world_anchor"]),
+                text=str(cand["text"]),
+                intensity=float(cand.get("intensity", 0.80)),
+                decay_per_hour=float(cand["decay_per_hour"]),
+                estimated_cost_jpy=int(cand.get("estimated_cost_jpy", 0)),
+                requires_outing=bool(cand.get("requires_outing", False)),
+                shared=bool(cand.get("shared", True)),
+                now_iso=effective_iso,
+                actor_side="subject",
+            )
+            synced.append(str(cand["world_anchor"]))
+        except Exception:
+            continue
+    if not synced:
+        return None
+    return {
+        "ok": True,
+        "active": True,
+        "season_index": int(passive.get("season_index") or 1),
+        "current_act": passive.get("current_act"),
+        "synced_spark_anchors": synced,
+        "llm_calls": 0,
+    }
+
+
+def _maybe_tick_v05_world_director(
+    root_path: Path,
+    now_iso: Optional[str],
+    *,
+    weather_changed: bool = False,
+    new_weather: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Beat-1/Morning zero-LLM WorldDirector daily sheet planner (O(1) zero-write on uninitialized/same-day roots).
+
+    Strictly zero-write when ``root_path`` has no initialized town/daily-living/clock state or when
+    today's daily sheet is already planned and weather has not changed. Always runs with ``llm_calls == 0``.
+    """
+    try:
+        if root_path.is_symlink() or not root_path.is_dir():
+            return None
+    except OSError:
+        return None
+    if _is_empty_existing_dir(root_path):
+        return None
+
+    try:
+        from components.world.scripts import instance_paths as _ip
+        resolved_root = _ip.resolve_instance_paths(root_path).day_root
+    except Exception:
+        resolved_root = root_path
+
+    try:
+        if resolved_root.is_symlink():
+            return None
+        if resolved_root != root_path and not (root_path / "one-day").is_dir():
+            return None
+    except OSError:
+        return None
+
+    effective_iso = now_iso or _now_iso()
+    desire_snap = _build_active_desire_snapshot_zero_write(root_path, effective_iso)
+
+    # Require at least one initialized living/town state file (or active desire mainline) before planning so bare dirs stay 0-write.
+    init_markers = (
+        resolved_root / "world" / "v05_world_director.json",
+        resolved_root / "world" / "v05_living_town.json",
+        resolved_root / "life" / "v09_daily_living_state.json",
+    )
+    initialized = desire_snap is not None
+    if not initialized:
+        for m_path in init_markers:
+            try:
+                if m_path.parent.is_symlink() or m_path.is_symlink():
+                    return None
+                if m_path.is_file():
+                    initialized = True
+                    break
+            except OSError:
+                continue
+    if not initialized:
+        return None
+
+    try:
+        from components.world.scripts import v05_world_director as _wd
+    except Exception:  # pragma: no cover
+        try:
+            import v05_world_director as _wd  # type: ignore[no-redef]
+        except Exception:
+            return None
+
+    now_dt = _parse_any_iso_utc(effective_iso)
+    if now_dt is None:
+        return None
+    biz_dt = now_dt.astimezone(timezone(timedelta(hours=8)))
+    local_date = biz_dt.strftime("%Y-%m-%d")
+
+    target_file = _wd.director_state_path(root_path)
+    try:
+        if target_file.parent.is_symlink() or target_file.is_symlink():
+            return None
+        if target_file.is_file():
+            existing = json.loads(target_file.read_text(encoding="utf-8"))
+            if isinstance(existing, Mapping):
+                ds = existing.get("daily_sheet") if isinstance(existing.get("daily_sheet"), Mapping) else {}
+                stored_date = str(ds.get("local_date") or "").strip()
+                stored_weather = str(ds.get("weather") or "").strip().lower()
+                norm_new_w = str(new_weather or "").strip().lower().replace(" ", "_")
+                if stored_date == local_date and (
+                    not weather_changed or not norm_new_w or stored_weather == norm_new_w
+                ):
+                    if desire_snap is None:
+                        return None
+                    wmeta = existing.get("desire_witness_meta") if isinstance(existing.get("desire_witness_meta"), Mapping) else {}
+                    if (
+                        str(wmeta.get("local_date") or "") == local_date
+                        and str(wmeta.get("weather") or "").strip().lower() == stored_weather
+                        and str(wmeta.get("active_act") or "") == str(desire_snap.get("active_act") or "")
+                    ):
+                        return None
+                    witness_only = _wd.tick_world_director_desire_witness(
+                        root_path,
+                        desire_snapshot=desire_snap,
+                        now_iso=effective_iso,
+                        weather=stored_weather or None,
+                        persist_if_active=True,
+                    )
+                    if not isinstance(witness_only, Mapping) or not witness_only.get("wrote_disk"):
+                        return None
+                    return {
+                        "ok": True,
+                        "status": "desire_witness_updated",
+                        "local_date": local_date,
+                        "smoke_knob": str(existing.get("smoke_knob") or "offline_zero"),
+                        "weather": stored_weather or "clear",
+                        "chalkboard_lines": list(ds.get("chalkboard_lines") or []),
+                        "is_quiet_day": bool(witness_only.get("calm_gate_blocked")),
+                        "weather_veto_active": bool(witness_only.get("weather_veto_active")),
+                        "desire_active": True,
+                        "active_act": desire_snap.get("active_act"),
+                        "desire_beats_count": int(witness_only.get("beat_count") or 0),
+                        "llm_calls": 0,
+                    }
+    except Exception:
+        return None
+
+    try:
+        snap = _wd.plan_daily_world_sheet_zero_llm(
+            root_path,
+            now_iso=effective_iso,
+            weather=new_weather if (weather_changed and new_weather) else None,
+            weather_changed=bool(weather_changed),
+            desire_snapshot=desire_snap,
+        )
+        if desire_snap is not None and isinstance(snap, Mapping) and snap.get("ok"):
+            planned_w = str(((snap.get("daily_sheet") or {}).get("weather")) or "").strip().lower() or None
+            _wd.tick_world_director_desire_witness(
+                root_path,
+                desire_snapshot=desire_snap,
+                now_iso=effective_iso,
+                weather=planned_w,
+                persist_if_active=True,
+            )
+    except Exception:
+        return None
+
+    if not isinstance(snap, Mapping) or not snap.get("ok"):
+        return None
+    sheet = snap.get("daily_sheet") if isinstance(snap.get("daily_sheet"), Mapping) else {}
+    calm = snap.get("calm_gate") if isinstance(snap.get("calm_gate"), Mapping) else {}
+    veto = snap.get("weather_veto") if isinstance(snap.get("weather_veto"), Mapping) else {}
+    out_wd: dict[str, Any] = {
+        "ok": True,
+        "status": str(snap.get("status") or "planned"),
+        "local_date": str(sheet.get("local_date") or local_date),
+        "smoke_knob": str(snap.get("smoke_knob") or "offline_zero"),
+        "weather": str(sheet.get("weather") or "clear"),
+        "chalkboard_lines": list(sheet.get("chalkboard_lines") or []),
+        "is_quiet_day": bool(calm.get("is_quiet_day")),
+        "weather_veto_active": bool(veto.get("active")),
+        "revision": int(snap.get("revision") or 0),
+        "llm_calls": 0,
+    }
+    if desire_snap is not None:
+        out_wd["desire_active"] = True
+        out_wd["active_act"] = desire_snap.get("active_act")
+    return out_wd
+
+
+def _maybe_tick_v09_daily_living(
+    root_path: Path,
+    now_iso: Optional[str],
+    *,
+    weather_changed: bool = False,
+    new_weather: str = "",
+) -> Optional[dict[str, Any]]:
+    """O(1) zero-write 60s heartbeat hook for the v0.9 visible daily living routine.
+
+    Calls ``check_daily_living_tick_needed_zero_write`` first and returns ``None``
+    immediately (0 disk writes, 0 ``.lock`` files, 0 LLM calls) when the state file
+    is absent OR when ``(local_date, kind, started_hm)`` already matches
+    ``last_tick_marker``.
+    """
+    if not _daily_living_state_hint_exists(root_path):
+        return None
+    try:
+        from components.life.scripts import v09_daily_living_routine as _routine
+    except Exception:  # pragma: no cover
+        try:
+            import v09_daily_living_routine as _routine  # type: ignore[no-redef]
+        except Exception:
+            return None
+
+    effective_iso = now_iso or _now_iso()
+    try:
+        tick_res: Optional[dict[str, Any]] = None
+        if _routine.check_daily_living_tick_needed_zero_write(root_path, effective_iso):
+            tick_res = _routine.tick_daily_living_routine(root_path, effective_iso, release_autonomy=False)
+        auto_plan = None
+        maybe_auto = getattr(_routine, "maybe_auto_plan_today_with_llm", None)
+        if callable(maybe_auto):
+            auto_plan = maybe_auto(root_path, effective_iso)
+        shock_plan = None
+        weather_text = str(new_weather or "").strip()
+        if weather_changed and any(tok in weather_text.lower() for tok in ("rain", "雨", "storm", "shower")):
+            maybe_shock = getattr(_routine, "maybe_replan_on_shock_with_llm", None)
+            if callable(maybe_shock):
+                shock_plan = maybe_shock(
+                    root_path,
+                    effective_iso,
+                    shock_kind="weather_rain",
+                    shock_detail_cn=weather_text,
+                )
+        if tick_res is not None and (auto_plan is not None or shock_plan is not None):
+            out = dict(tick_res)
+            if auto_plan is not None:
+                out["llm_auto_plan"] = auto_plan
+            if shock_plan is not None:
+                out["llm_shock_plan"] = shock_plan
+            return out
+        return tick_res if tick_res is not None else (auto_plan if auto_plan is not None else shock_plan)
+    except Exception:
+        return None
+
+
+def _find_dynamic_catalog_file_zero_write(root_path: Path) -> Optional[Path]:
+    """O(1) zero-write check for ``<day_root>/world/dynamic_content_catalog.json`` (rejects symlinks)."""
+
+    try:
+        if root_path.is_symlink() or not root_path.is_dir():
+            return None
+    except OSError:
+        return None
+
+    direct = root_path / "world" / "dynamic_content_catalog.json"
+    try:
+        if direct.parent.is_symlink() or direct.is_symlink():
+            return None
+        if direct.is_file():
+            return direct
+    except OSError:
+        return None
+
+    try:
+        from components.world.scripts import instance_paths as _ip
+    except Exception:  # pragma: no cover
+        try:
+            import instance_paths as _ip  # type: ignore[no-redef]
+        except Exception:
+            return None
+
+    try:
+        canonical_root = _ip.resolve_instance_paths(root_path).day_root
+        cand = canonical_root / "world" / "dynamic_content_catalog.json"
+        if canonical_root.is_symlink() or cand.parent.is_symlink() or cand.is_symlink():
+            return None
+        return cand if cand.is_file() else None
+    except Exception:
+        return None
+
+
+def _maybe_tick_dynamic_catalog(
+    root_path: Path,
+    now_iso: Optional[str],
+) -> Optional[dict[str, Any]]:
+    """Low-frequency morning refresh hook for an existing dynamic content catalog.
+
+    Strict zero-write invariant:
+    - Returns ``None`` immediately (0 disk writes, 0 ``.lock`` files, ``llm_calls == 0``)
+      when ``root_path`` is uninitialized or ``world/dynamic_content_catalog.json`` is absent.
+    - Returns ``None`` unless ``auto_refresh_enabled`` is explicitly ``True`` in the
+      catalog file, local business time is within the morning window (06:00-09:59 +08:00),
+      and ``world_content_generator.is_refresh_window_due_zero_write`` is ``True``.
+    - Defaults to ``generation_mode="offline"`` (``llm_calls == 0``) unless
+      ``auto_llm_refresh`` is explicitly ``True``. Any error is caught and returns
+      ``None`` so other heartbeat beats are never blocked.
+    """
+
+    catalog_path = _find_dynamic_catalog_file_zero_write(root_path)
+    if catalog_path is None:
+        return None
+
+    try:
+        raw_doc = json.loads(catalog_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(raw_doc, Mapping):
+        return None
+    if raw_doc.get("auto_refresh_enabled") is not True:
+        return None
+
+    effective_iso = now_iso or _now_iso()
+    now_dt = _parse_any_iso_utc(effective_iso)
+    if now_dt is None:
+        return None
+
+    biz_tz = timezone(timedelta(hours=8))
+    local_dt = now_dt.astimezone(biz_tz)
+    if not (6 <= local_dt.hour < 10):
+        return None
+
+    try:
+        from components.world.scripts import world_content_generator as _wcg
+    except Exception:  # pragma: no cover
+        try:
+            import world_content_generator as _wcg  # type: ignore[no-redef]
+        except Exception:
+            return None
+
+    raw_interval = raw_doc.get("auto_refresh_interval_hours")
+    if isinstance(raw_interval, int) and not isinstance(raw_interval, bool):
+        interval_hours = max(int(getattr(_wcg, "MIN_GENERATION_COOLDOWN_HOURS", 12)), min(168, raw_interval))
+    else:
+        interval_hours = 24
+
+    store_ids: list[str] = []
+    raw_stores = raw_doc.get("auto_refresh_stores")
+    if isinstance(raw_stores, (list, tuple)):
+        for entry in raw_stores[:6]:
+            if isinstance(entry, str) and entry.strip() and entry.strip() not in store_ids:
+                store_ids.append(entry.strip())
+    if not store_ids:
+        seen_stores: set[str] = set()
+        raw_cooldowns = raw_doc.get("store_cooldowns")
+        if isinstance(raw_cooldowns, Mapping):
+            for sid in raw_cooldowns.keys():
+                if isinstance(sid, str) and sid.strip():
+                    seen_stores.add(sid.strip())
+        raw_items = raw_doc.get("items")
+        if isinstance(raw_items, Mapping):
+            for item_row in raw_items.values():
+                if isinstance(item_row, Mapping):
+                    sid = str(item_row.get("store_id") or "").strip()
+                    if sid:
+                        seen_stores.add(sid)
+        raw_events = raw_doc.get("events")
+        if isinstance(raw_events, Mapping):
+            for ev_row in raw_events.values():
+                if isinstance(ev_row, Mapping):
+                    vid = str(ev_row.get("venue_id") or "").strip()
+                    if vid:
+                        seen_stores.add(vid)
+        store_ids = sorted(seen_stores)[:6]
+    if not store_ids:
+        store_ids = ["home_goods_store"]
+
+    due_stores: list[str] = []
+    for sid in store_ids:
+        try:
+            if _wcg.is_refresh_window_due_zero_write(
+                root_path,
+                sid,
+                effective_iso,
+                interval_hours=interval_hours,
+            ):
+                due_stores.append(sid)
+        except Exception:
+            continue
+
+    if not due_stores:
+        return None
+
+    gen_mode = "llm" if (raw_doc.get("auto_llm_refresh") is True) else "offline"
+    local_date = local_dt.strftime("%Y-%m-%d")
+
+    refreshed_stores: list[str] = []
+    store_tiers: dict[str, str] = {}
+    total_items = 0
+    total_events = 0
+    total_llm_calls = 0
+    last_revision = 0
+    last_updated_at = effective_iso
+
+    resolve_tier_fn = getattr(_wcg, "resolve_store_tier_zero_write", None)
+    for sid in due_stores[:3]:
+        tier = "neighborhood"
+        if callable(resolve_tier_fn):
+            try:
+                tier = str(resolve_tier_fn(root_path, sid) or "neighborhood")
+            except Exception:
+                tier = "neighborhood"
+        op_key = f"hb_dyn_cat:{sid}:{local_date}"[:96]
+        try:
+            res = _wcg.generate_world_content_batch(
+                root_path,
+                store_id=sid,
+                trigger_reason="DAILY_MORNING_REFRESH",
+                generation_mode=gen_mode,
+                world_context={"store_tier": tier},
+                operation_key=op_key,
+                now_iso=effective_iso,
+            )
+        except Exception:
+            continue
+        if not isinstance(res, Mapping) or not res.get("ok"):
+            continue
+        status = str(res.get("status") or "")
+        if status in ("already_applied", "noop") or res.get("idempotent_replay"):
+            continue
+        reg_items = list(res.get("registered_items") or [])
+        reg_events = list(res.get("registered_events") or [])
+        if not reg_items and not reg_events:
+            continue
+        refreshed_stores.append(sid)
+        store_tiers[sid] = tier
+        total_items += len(reg_items)
+        total_events += len(reg_events)
+        total_llm_calls += int(res.get("llm_calls") or 0)
+        last_revision = int(res.get("revision") or last_revision)
+        last_updated_at = str(res.get("updated_at") or last_updated_at)
+
+    if not refreshed_stores:
+        return None
+
+    return {
+        "ok": True,
+        "status": "applied",
+        "store_id": refreshed_stores[0],
+        "refreshed_stores": refreshed_stores,
+        "store_tiers": store_tiers,
+        "generation_mode": gen_mode,
+        "registered_items_count": total_items,
+        "registered_events_count": total_events,
+        "revision": last_revision,
+        "updated_at": last_updated_at,
+        "llm_calls": total_llm_calls,
+    }
+
+
+def _is_calm_gate_quiet_or_cooldown_zero_write(
+    root_path: Path,
+    now_iso: Optional[str],
+) -> bool:
+    """Zero-write wrapper around ``v05_world_director.is_calm_gate_quiet_or_cooldown_zero_write``."""
+
+    try:
+        from components.world.scripts import v05_world_director as _v05_wd
+    except Exception:  # pragma: no cover
+        try:
+            import v05_world_director as _v05_wd  # type: ignore[no-redef]
+        except Exception:
+            return False
+    try:
+        return bool(_v05_wd.is_calm_gate_quiet_or_cooldown_zero_write(root_path, now_iso=now_iso))
+    except Exception:
+        return True
+
+
+def _resolve_instance_start_dt_zero_write(root_path: Path) -> Optional[datetime]:
+    candidates = [
+        (root_path / "world" / "world_ring_unlocks.json", ("created_at",)),
+        (root_path / "phone" / "v03_clock_state.json", ("created_at", "started_at")),
+        (root_path / MANAGED_NAME, ("created_at",)),
+        (root_path / "world" / "v04_neighborhood_state.json", ("created_at", "updated_at")),
+    ]
+    parsed_dts: list[datetime] = []
+    for path, keys in candidates:
+        if root_path.is_symlink() or path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+            continue
+        doc = _read_json(path)
+        for key in keys:
+            dt = _parse_any_iso_utc(doc.get(key))
+            if dt is not None:
+                parsed_dts.append(dt)
+        wc = (doc.get("clocks") or {}).get("wall_clock") if isinstance(doc.get("clocks"), Mapping) else None
+        if isinstance(wc, Mapping):
+            dt = _parse_any_iso_utc(wc.get("started_at"))
+            if dt is not None:
+                parsed_dts.append(dt)
+    if not parsed_dts:
+        return None
+    return min(parsed_dts)
+
+
+def _resolve_current_day_and_hour_zero_write(
+    root_path: Path,
+    now_iso: Optional[str],
+    *,
+    fallback_file: Optional[Path] = None,
+) -> tuple[int, int]:
+    biz_tz = timezone(timedelta(hours=8))
+    now_dt = _parse_any_iso_utc(now_iso or _now_iso()) or datetime.now(tz=timezone.utc)
+    local_dt = now_dt.astimezone(biz_tz)
+    cur_hour = int(local_dt.hour)
+    start_dt = _resolve_instance_start_dt_zero_write(root_path)
+    if start_dt is not None:
+        days_delta = (local_dt.date() - start_dt.astimezone(biz_tz).date()).days
+        return (1 + max(0, days_delta)), cur_hour
+    if fallback_file is not None and fallback_file.is_file() and not fallback_file.is_symlink():
+        try:
+            st = fallback_file.stat()
+            file_dt = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).astimezone(biz_tz)
+            days_delta = (local_dt.date() - file_dt.date()).days
+            return (1 + max(0, days_delta)), cur_hour
+        except OSError:
+            pass
+    return int(local_dt.date().toordinal()), cur_hour
+
+
+def _is_heavy_rain_zero_write(
+    root_path: Path,
+    *,
+    weather_hint: Optional[str] = None,
+) -> bool:
+    storm_tokens = {
+        "heavy_rain",
+        "downpour",
+        "storm",
+        "typhoon",
+        "sea_gale",
+        "thunder_blackout",
+        "rain_heavy",
+        "rainstorm",
+        "大雨",
+        "暴雨",
+    }
+    if weather_hint:
+        if str(weather_hint).strip().lower() in storm_tokens:
+            return True
+    for rel in (
+        ("world", "v04_neighborhood_state.json"),
+        ("world", "v05_world_director.json"),
+    ):
+        cand = root_path.joinpath(*rel)
+        if root_path.is_symlink() or cand.parent.is_symlink() or cand.is_symlink() or not cand.is_file():
+            continue
+        doc = _read_json(cand)
+        env = doc.get("environment") if isinstance(doc.get("environment"), Mapping) else {}
+        ds = doc.get("daily_sheet") if isinstance(doc.get("daily_sheet"), Mapping) else {}
+        for raw_w in (env.get("weather"), ds.get("weather"), doc.get("weather")):
+            w = str(raw_w or "").strip().lower()
+            if w in storm_tokens:
+                return True
+    return False
+
+
+def _find_world_data_home_zero_write(
+    root_path: Path,
+    rel_subpath: tuple[str, ...],
+) -> Optional[Path]:
+    if root_path.is_symlink():
+        return None
+    direct_path = (root_path / "data" / "world").joinpath(*rel_subpath)
+    if not direct_path.is_symlink() and not direct_path.parent.is_symlink() and direct_path.is_file():
+        return root_path
+    try:
+        from components.world.scripts import instance_paths as _ip
+        resolved_home = _ip.resolve_instance_paths(root_path).world_home
+        nested_path = (resolved_home / "data" / "world").joinpath(*rel_subpath)
+        if (
+            not resolved_home.is_symlink()
+            and not nested_path.parent.is_symlink()
+            and not nested_path.is_symlink()
+            and nested_path.is_file()
+        ):
+            return resolved_home
+    except Exception:
+        pass
+    return None
+
+
+def _maybe_tick_ring_unlocks(
+    root_path: Path,
+    now_iso: Optional[str],
+) -> Optional[dict[str, Any]]:
+    """Advance ``world/world_ring_unlocks.json`` by days lived (zero-write when absent or unchanged)."""
+
+    ring_path = root_path / "world" / "world_ring_unlocks.json"
+    if root_path.is_symlink() or ring_path.parent.is_symlink() or ring_path.is_symlink() or not ring_path.is_file():
+        return None
+    try:
+        from components.worldgen import generator as _wg_gen
+    except Exception:  # pragma: no cover
+        return None
+
+    snap = _wg_gen.read_ring_unlock_state_zero_write(root_path)
+    if not snap.get("exists") or snap.get("barrier_fail_closed"):
+        return None
+    if not (snap.get("locked_places") or ()):
+        return None
+
+    biz_tz = timezone(timedelta(hours=8))
+    now_dt = _parse_any_iso_utc(now_iso or _now_iso()) or datetime.now(tz=timezone.utc)
+    anchor_dt = _parse_any_iso_utc(snap.get("created_at")) or _resolve_instance_start_dt_zero_write(root_path)
+    if anchor_dt is None:
+        return None
+    days_lived = max(0, (now_dt.astimezone(biz_tz).date() - anchor_dt.astimezone(biz_tz).date()).days)
+    res = _wg_gen.tick_ring_unlocks_by_days(root_path, days_lived, now_iso=now_iso)
+    if not isinstance(res, Mapping) or not res.get("changed"):
+        return None
+    return dict(res)
+
+
+def _maybe_tick_companionship_stroll(
+    root_path: Path,
+    now_iso: Optional[str],
+    *,
+    rain_heavy: bool = False,
+) -> Optional[dict[str, Any]]:
+    """Lazy heartbeat tick for active ``world_companionship_stroll.json`` (0-write when absent)."""
+
+    home_dir = _find_world_data_home_zero_write(root_path, ("world_companionship_stroll.json",))
+    if home_dir is None:
+        return None
+    try:
+        from components.world.scripts import world_travel_delivery as _wtd
+    except Exception:  # pragma: no cover
+        try:
+            import world_travel_delivery as _wtd  # type: ignore[no-redef]
+        except Exception:
+            return None
+
+    read_fn = getattr(_wtd, "read_companionship_stroll_zero_write", None)
+    tick_fn = getattr(_wtd, "tick_companionship_stroll", None)
+    if not callable(tick_fn):
+        return None
+    if callable(read_fn):
+        try:
+            snap = read_fn(home_dir)
+        except Exception:
+            return None
+        if not isinstance(snap, Mapping) or not snap.get("active"):
+            return None
+
+    partner_closed = False
+    for meta_path in (
+        root_path / MANAGED_NAME,
+        root_path / "one-day" / "instance.json",
+    ):
+        if meta_path.is_file() and not meta_path.is_symlink():
+            meta = _read_json(meta_path)
+            if meta.get("partner_window_closed") is True:
+                partner_closed = True
+                break
+
+    try:
+        res = tick_fn(
+            home_dir,
+            now_iso=now_iso,
+            rain_heavy=bool(rain_heavy),
+            partner_window_closed=partner_closed,
+        )
+    except Exception:
+        return None
+    if not isinstance(res, Mapping) or not res.get("changed"):
+        return None
+    return dict(res)
+
+
+def _maybe_tick_entryway_parcels(
+    root_path: Path,
+    now_iso: Optional[str],
+) -> Optional[dict[str, Any]]:
+    """Lazy heartbeat settlement for next-day entryway parcels (0-write when absent or nothing due)."""
+
+    home_dir = _find_world_data_home_zero_write(root_path, ("world_entryway_parcels.json",))
+    if home_dir is None:
+        return None
+    parcel_path = home_dir / "data" / "world" / "world_entryway_parcels.json"
+    doc = _read_json(parcel_path)
+    deliveries = doc.get("deliveries")
+    if not isinstance(deliveries, Mapping) or not any(
+        isinstance(row, Mapping) and not row.get("delivered_to_entrance")
+        for row in deliveries.values()
+    ):
+        return None
+
+    try:
+        from components.world.scripts import world_phone_shopping as _wps
+    except Exception:  # pragma: no cover
+        try:
+            import world_phone_shopping as _wps  # type: ignore[no-redef]
+        except Exception:
+            return None
+
+    cur_day, cur_hour = _resolve_current_day_and_hour_zero_write(
+        root_path, now_iso, fallback_file=parcel_path
+    )
+    try:
+        arrived = _wps.settle_arrived_entryway_parcels(
+            home_dir,
+            current_day=cur_day,
+            current_hour=cur_hour,
+        )
+    except Exception:
+        return None
+    if not arrived:
+        return None
+    return {
+        "ok": True,
+        "arrived": list(arrived),
+        "arrived_count": len(arrived),
+        "current_day": cur_day,
+        "current_hour": cur_hour,
+        "llm_calls": 0,
+    }
+
+
+def _maybe_tick_consignment_sales(
+    root_path: Path,
+    now_iso: Optional[str],
+) -> Optional[dict[str, Any]]:
+    """Lazy heartbeat settlement for neighborhood consignment sales (0-write unless eligible)."""
+
+    try:
+        from components.world.scripts import v04_neighborhood_living as _v04_nb
+    except Exception:  # pragma: no cover
+        try:
+            import v04_neighborhood_living as _v04_nb  # type: ignore[no-redef]
+        except Exception:
+            return None
+
+    mpath_fn = getattr(_v04_nb, "v05_moments_state_path", None)
+    settle_fn = getattr(_v04_nb, "settle_consignment_sales", None)
+    if not callable(mpath_fn) or not callable(settle_fn):
+        return None
+    mpath = Path(mpath_fn(root_path))
+    if root_path.is_symlink() or mpath.parent.is_symlink() or mpath.is_symlink() or not mpath.is_file():
+        return None
+
+    raw_doc = _read_json(mpath)
+    consignments = raw_doc.get("consignments")
+    if not isinstance(consignments, list):
+        return None
+    cur_day, _ = _resolve_current_day_and_hour_zero_write(
+        root_path, now_iso, fallback_file=mpath
+    )
+    has_due = any(
+        isinstance(row, Mapping)
+        and row.get("status") == "CONSIGNED"
+        and (cur_day - int(row.get("posted_day") or 0)) >= 2
+        for row in consignments
+    )
+    if not has_due:
+        return None
+
+    world_seed = "seed_town"
+    wp = raw_doc.get("world_seed")
+    if isinstance(wp, str) and wp.strip():
+        world_seed = wp.strip()
+    else:
+        marker = _read_json(root_path / MANAGED_NAME)
+        wid = str(((marker.get("world_package") or {}) if isinstance(marker.get("world_package"), Mapping) else {}).get("world_id") or "").strip()
+        if wid:
+            world_seed = wid
+
+    try:
+        res = settle_fn(
+            root_path,
+            world_seed=world_seed,
+            current_day=cur_day,
+            operation_key=f"hb_consign:{cur_day}"[:96],
+            now_iso=now_iso,
+        )
+    except Exception:
+        return None
+    if not isinstance(res, Mapping) or not res.get("newly_sold"):
+        return None
+    return dict(res)
+
+
+def _maybe_tick_adult_intimacy(
+    root_path: Path,
+    now_iso: Optional[str],
+) -> Optional[dict[str, Any]]:
+    """Advance adult intimacy timers & 30m solo window ONLY when ``adult_confirmed == True``."""
+
+    ai_path = root_path / "phone" / "adult_intimacy.json"
+    if root_path.is_symlink() or ai_path.parent.is_symlink() or ai_path.is_symlink() or not ai_path.is_file():
+        return None
+
+    raw_doc = _read_json(ai_path)
+    raw_gate = raw_doc.get("gate") if isinstance(raw_doc.get("gate"), Mapping) else None
+    if raw_gate is None or raw_gate.get("adult_confirmed") is not True:
+        return None
+
+    if _is_forget_barrier_fail_closed_zero_write(root_path):
+        return None
+
+    try:
+        from components.phone import adult_intimacy_view as _aiv
+    except Exception:
+        return None
+
+    try:
+        char_ctx = _aiv._load_character_context(root_path, subject_view=True)
+        state, err = _aiv._read_stored_state_zero_write(root_path, char_ctx)
+    except Exception:
+        return None
+    if err is not None or (state.get("gate") or {}).get("adult_confirmed") is not True:
+        return None
+
+    now_dt = _aiv._parse_now(now_iso)
+    now_str = _aiv._to_iso(now_dt)
+    biz_tz = timezone(timedelta(hours=8))
+    local_dt = now_dt.astimezone(biz_tz)
+    actions_taken: list[str] = []
+
+    permits = state.get("permits") if isinstance(state.get("permits"), dict) else {}
+    active_id = permits.get("active_permit_id")
+    records = permits.get("records") if isinstance(permits.get("records"), dict) else {}
+    rec = records.get(active_id) if active_id and isinstance(records, dict) else None
+    if isinstance(rec, dict):
+        p_state = str(rec.get("state") or "")
+        mutated_permit = False
+        if p_state == "ACTIVE":
+            last_dt = _aiv._parse_stored_iso(rec.get("last_activity_at"))
+            idle_sec = int(rec.get("idle_timeout_sec") or getattr(_aiv, "DEFAULT_IDLE_TIMEOUT_SEC", 600))
+            if last_dt is not None and (now_dt - last_dt).total_seconds() >= idle_sec:
+                ttl_sec = int(rec.get("paused_ttl_sec") or getattr(_aiv, "DEFAULT_PAUSED_DISCONNECT_TTL_SEC", 4 * 3600))
+                rec["state"] = "PAUSED"
+                rec["pause_reason"] = "IDLE_TIMEOUT"
+                rec["paused_ttl_sec"] = ttl_sec
+                rec["paused_expires_at"] = _aiv._to_iso(now_dt + timedelta(seconds=ttl_sec))
+                rec["pending_widen"] = None
+                rec["resume_confirms"] = []
+                rec["resume_epoch"] = int(rec.get("resume_epoch") or 0) + 1
+                rec["permit_revision"] = int(rec.get("permit_revision") or 1) + 1
+                _aiv._sync_permit_rev(rec)
+                rec["updated_at"] = now_str
+                _aiv._sync_intimacy_co_presence(state, rec, now_str, root_path)
+                mutated_permit = True
+                actions_taken.append("idle_timeout_paused")
+        elif p_state in ("PAUSED", "PAUSED_PRESENCE_UNKNOWN"):
+            pexp_dt = _aiv._parse_stored_iso(rec.get("paused_expires_at"))
+            if pexp_dt is None:
+                base_dt = _aiv._parse_stored_iso(rec.get("updated_at"))
+                ttl_sec = int(rec.get("paused_ttl_sec") or getattr(_aiv, "DEFAULT_PAUSED_DISCONNECT_TTL_SEC", 4 * 3600))
+                pexp_dt = (base_dt + timedelta(seconds=ttl_sec)) if base_dt is not None else None
+            if pexp_dt is not None and now_dt >= pexp_dt:
+                rec["state"] = "EXPIRED"
+                rec["phase"] = "ENDED"
+                rec["end_reason"] = "DISCONNECT_TTL_EXPIRED"
+                rec["pending_widen"] = None
+                rec["permit_revision"] = int(rec.get("permit_revision") or 1) + 1
+                _aiv._sync_permit_rev(rec)
+                rec["updated_at"] = now_str
+                permits["active_permit_id"] = None
+                _aiv._sync_intimacy_co_presence(state, rec, now_str, root_path)
+                mutated_permit = True
+                actions_taken.append("paused_ttl_expired")
+
+        if mutated_permit:
+            state["revision"] = int(state.get("revision") or 0) + 1
+            state["updated_at"] = now_str
+            _aiv._atomic_write_json(ai_path, state)
+            state, err = _aiv._read_stored_state_zero_write(root_path, char_ctx)
+            if err is not None:
+                return {
+                    "ok": True,
+                    "actions_taken": actions_taken,
+                    "llm_calls": 0,
+                }
+
+    slot_min = 0 if local_dt.minute < 30 else 30
+    slot_key = local_dt.replace(minute=slot_min, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M")
+    evaluated_slots = (state.get("solo") or {}).get("evaluated_slots") or {}
+    if slot_key not in evaluated_slots:
+        try:
+            gate_proj = _aiv._evaluate_adult_gate(state, char_ctx)
+            live_ov = _aiv._read_live_body_and_affect_zero_write(root_path, now_dt)
+            body_proj = _aiv._derive_body_and_desire(state, now_dt, live_overlay=live_ov)
+            space_proj = _aiv._derive_private_space(state)
+            alone = (state.get("permits") or {}).get("active_permit_id") is None
+            co_presence = "NONE" if alone else "ACTIVE"
+            ineligible = _aiv._solo_ineligible_reason(
+                state,
+                gate_proj,
+                body_proj,
+                space_proj,
+                co_presence=co_presence,
+                alone=alone,
+                busy=False,
+            )
+            if ineligible is None:
+                _aiv.apply_adult_intimacy_action(
+                    root_path,
+                    {
+                        "action": "evaluate_solo_window",
+                        "slot_id": slot_key,
+                        "co_presence": co_presence,
+                        "alone": alone,
+                        "busy": False,
+                    },
+                    now=now_str,
+                    subject_view=True,
+                )
+                actions_taken.append("solo_window_evaluated")
+        except Exception:
+            pass
+
+    if not actions_taken:
+        return None
+    return {
+        "ok": True,
+        "actions_taken": actions_taken,
+        "slot_id": slot_key,
+        "llm_calls": 0,
+    }
+
+
+# ======================= Wave 56 heartbeat closure (all strictly opt-in) =======================
+
+W56_UNPACK_MIN_AGE_SECONDS = 600
+W56_OFFER_STRESS_DECLINE = 0.65
+W56_OFFER_SLEEP_DEBT_DECLINE = 3.0
+W56_KEEPSAKE_MILESTONE_DAYS: tuple[int, ...] = (30, 100, 365)
+W56_KEEPSAKE_GRACE_DAYS = 3
+W56_KEEPSAKE_DAY_START_HOUR = 9
+W56_KEEPSAKE_DAY_END_HOUR = 20
+_W56_BJT = timezone(timedelta(hours=8))
+
+
+def _w56_regular_nonsymlink(path: Path) -> bool:
+    try:
+        for cand in (path, path.parent):
+            if cand.is_symlink():
+                return False
+        return path.is_file()
+    except OSError:
+        return False
+
+
+def _w56_managed_created_dt(root_path: Path) -> Optional[datetime]:
+    """``created_at`` of the managed instance marker (never created or touched here)."""
+    for cand in (
+        _managed_path(root_path),
+        root_path / MANAGED_NAME,
+        root_path / ".nyairo_day_managed.json",
+    ):
+        if not _w56_regular_nonsymlink(cand):
+            continue
+        try:
+            doc = json.loads(cand.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+        if isinstance(doc, Mapping):
+            dt = _parse_any_iso_utc(doc.get("created_at"))
+            if dt is not None:
+                return dt
+    return None
+
+
+def _maybe_tick_v04_elastic_play_maintenance(
+    root_path: Path,
+    now_iso: Optional[str],
+    *,
+    host_gap_detected: bool = False,
+) -> Optional[dict[str, Any]]:
+    """Ch.49/53: rollover / offline-pause / stale-game maintenance; ``None`` (zero-write) otherwise."""
+    if not _w56_regular_nonsymlink(root_path / "phone" / "v04_elastic_play.json"):
+        return None
+    try:
+        from components.life.scripts import v04_elastic_play_learning as _v04_ep_mt
+        report = _v04_ep_mt.tick_v04_elastic_play_maintenance(
+            root_path, now_iso=now_iso, host_gap_detected=bool(host_gap_detected),
+        )
+    except Exception:
+        return None
+    if not isinstance(report, Mapping) or not report.get("changed"):
+        return None
+    return dict(report)
+
+
+def _maybe_settle_starter_unpacking(root_path: Path, now_iso: Optional[str]) -> Optional[dict[str, Any]]:
+    """Ch.91: calmly move unmoved ``starter_obj_*`` out of ``home_staging_corner`` after >= 10 min."""
+    created_dt = _w56_managed_created_dt(root_path)
+    if created_dt is None:
+        return None
+    now_dt = _parse_any_iso_utc(now_iso or _now_iso())
+    if now_dt is None or (now_dt - created_dt).total_seconds() < W56_UNPACK_MIN_AGE_SECONDS:
+        return None
+    mpath = root_path / "world" / "v08_matter_space.json"
+    if root_path.is_symlink() or not _w56_regular_nonsymlink(mpath):
+        return None
+    try:
+        doc = json.loads(mpath.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    objs = doc.get("matter_objects") if isinstance(doc, Mapping) else None
+    if not isinstance(objs, Mapping):
+        return None
+    waiting = sorted(
+        str(oid)
+        for oid, row in objs.items()
+        if str(oid).startswith("starter_obj_")
+        and isinstance(row, Mapping)
+        and str(row.get("parent_id") or "") == "home_staging_corner"
+        and not row.get("discarded")
+    )
+    if not waiting or _is_forget_barrier_fail_closed_zero_write(root_path):
+        return None
+    try:
+        from components.world.scripts import v08_universal_matter as _um_unpack
+    except Exception:
+        return None
+    moved: list[dict[str, str]] = []
+    zones = doc.get("zones") if isinstance(doc.get("zones"), Mapping) else {}
+    occupancy: dict[str, int] = {}
+    for row in objs.values():
+        if isinstance(row, Mapping):
+            pid = str(row.get("parent_id") or "")
+            occupancy[pid] = occupancy.get(pid, 0) + 1
+
+    def _has_room(zone_id: str) -> bool:
+        zrow = zones.get(zone_id)
+        if not isinstance(zrow, Mapping):
+            return False
+        try:
+            cap = int(zrow.get("capacity_slots") or 0)
+        except (TypeError, ValueError):
+            cap = 0
+        if cap <= 0:
+            return True
+        if zone_id == "dining_table":
+            return occupancy.get(zone_id, 0) + 3 < cap
+        if zone_id == "kitchen_counter":
+            return occupancy.get(zone_id, 0) + 1 < cap
+        return occupancy.get(zone_id, 0) < cap
+
+    for oid in waiting[:2]:
+        row = objs.get(oid) if isinstance(objs.get(oid), Mapping) else {}
+        kind = str(row.get("item_kind") or "")
+        preferred = ("home_desk", "window_sill", "window_side", "windowsill") if kind in ("paper", "tool") else (
+            "window_sill", "window_side", "windowsill", "home_desk"
+        )
+        targets = [z for z in (*preferred, "kitchen_counter", "home_fridge_door", "dining_table") if _has_room(z)]
+        for target in targets:
+            try:
+                _um_unpack.apply_matter_action(
+                    root_path,
+                    {"action": "MOVE_OBJECT", "object_id": oid, "target_parent_id": target},
+                    actor_side="subject",
+                    operation_key=f"w56_unpack:{oid}",
+                    now_iso=now_iso,
+                )
+            except Exception:
+                continue
+            occupancy[target] = occupancy.get(target, 0) + 1
+            moved.append({"object_id": oid, "target_parent_id": target})
+            break
+    if not moved:
+        return None
+    return {
+        "ok": True,
+        "status": "advanced",
+        "moved": moved,
+        "moved_count": len(moved),
+        "cognitive_backfill_count": 0,
+        "llm_calls": 0,
+    }
+
+
+def _w56_find_number(node: Any, key: str, depth: int = 0) -> Optional[float]:
+    if depth > 4:
+        return None
+    if isinstance(node, Mapping):
+        val = node.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return float(val)
+        for sub in node.values():
+            found = _w56_find_number(sub, key, depth + 1)
+            if found is not None:
+                return found
+    return None
+
+
+def _maybe_settle_schedule_offers(root_path: Path, now_iso: Optional[str]) -> Optional[dict[str, Any]]:
+    """Ch.39: deterministically answer already-surfaced, still-undecided offers (opt-in only)."""
+    if not _w56_regular_nonsymlink(root_path / "phone" / "emotional_tension.json"):
+        return None
+    try:
+        from components.phone import emotional_tension_view as _et_off
+        state, err = _et_off.read_emotional_tension_state(root_path)
+    except Exception:
+        return None
+    if err is not None or not isinstance(state, Mapping):
+        return None
+    sched = state.get("schedule_domain") if isinstance(state.get("schedule_domain"), Mapping) else {}
+    has_schedule_opt_in = (
+        (root_path / "phone" / "character_pack_state.json").is_file()
+        or bool(sched.get("surfaced_offer_ids"))
+        or bool(sched.get("offer_decisions"))
+    )
+    if not has_schedule_opt_in:
+        return None
+    decisions = sched.get("offer_decisions") if isinstance(sched.get("offer_decisions"), Mapping) else {}
+    undecided = [
+        oid for oid in (sched.get("surfaced_offer_ids") or [])
+        if isinstance(oid, str) and oid and oid not in decisions
+    ]
+    if not undecided:
+        return None
+    ctx = state.get("context") if isinstance(state.get("context"), Mapping) else {}
+    try:
+        sleep_debt = float(ctx.get("sleep_debt_hours") or 0.0)
+    except (TypeError, ValueError):
+        sleep_debt = 0.0
+    stress = 0.0
+    try:
+        view = _et_off.read_emotional_tension(root_path, now=now_iso, subject_view=True)
+        found = _w56_find_number(view, "stress_index")
+        stress = float(found) if found is not None else 0.0
+    except Exception:
+        stress = 0.0
+    decision = (
+        "DECLINE"
+        if stress >= W56_OFFER_STRESS_DECLINE or sleep_debt >= W56_OFFER_SLEEP_DEBT_DECLINE
+        else "ACCEPT"
+    )
+    settled: list[dict[str, str]] = []
+    for oid in undecided[:4]:
+        safe_oid = re.sub(r"[^A-Za-z0-9_.:-]+", "_", oid)[:64]
+        try:
+            _et_off.apply_emotional_tension_action(
+                root_path,
+                {
+                    "action": "respond_offer",
+                    "offer_id": oid,
+                    "decision": decision,
+                    "operation_key": f"w56_offer:{safe_oid}",
+                },
+                now=now_iso,
+                subject_view=True,
+            )
+        except Exception:
+            continue
+        settled.append({"offer_id": oid, "decision": decision})
+    if not settled:
+        return None
+    return {
+        "ok": True,
+        "status": "advanced",
+        "settled_offers": settled,
+        "stress_index": round(stress, 4),
+        "sleep_debt_hours": round(sleep_debt, 2),
+        "cognitive_backfill_count": 0,
+        "llm_calls": 0,
+    }
+
+
+def _w56_declared_birthday_mmdd(root_path: Path, hc_doc: Mapping[str, Any]) -> str:
+    """Only an explicitly declared MM-DD counts; a birthday is never guessed."""
+    cands: list[Any] = [hc_doc.get("declared_birthday_mmdd")]
+    sd = hc_doc.get("special_days")
+    if isinstance(sd, Mapping):
+        cands.append(sd.get("declared_birthday_mmdd"))
+    for row in hc_doc.get("special_day_keepsakes") or []:
+        if isinstance(row, Mapping) and str(row.get("occasion_kind") or "") == "declared_birthday":
+            cands.append(row.get("declared_birthday_mmdd"))
+    for cand in cands:
+        txt = str(cand or "").strip()
+        if re.fullmatch(r"(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])", txt):
+            return txt
+    return ""
+
+
+def _maybe_tick_special_day_keepsakes(root_path: Path, now_iso: Optional[str]) -> Optional[dict[str, Any]]:
+    """Ch.92/96: daytime-only (09:00-20:00) keepsake on a declared birthday or 30/100/365-day mark."""
+    hc_path = root_path / "world" / "v05_home_craft.json"
+    if not _w56_regular_nonsymlink(hc_path):
+        return None
+    now_dt = _parse_any_iso_utc(now_iso or _now_iso())
+    if now_dt is None:
+        return None
+    local_dt = now_dt.astimezone(_W56_BJT)
+    if not (W56_KEEPSAKE_DAY_START_HOUR <= local_dt.hour < W56_KEEPSAKE_DAY_END_HOUR):
+        return None
+    try:
+        hc_doc = json.loads(hc_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(hc_doc, Mapping):
+        return None
+    local_date = local_dt.date().isoformat()
+    existing = [r for r in (hc_doc.get("special_day_keepsakes") or []) if isinstance(r, Mapping)]
+    due: Optional[tuple[str, str, Optional[str], str]] = None
+    mmdd = _w56_declared_birthday_mmdd(root_path, hc_doc)
+    if mmdd and local_dt.strftime("%m-%d") == mmdd:
+        if not any(
+            str(r.get("occasion_kind") or "") == "declared_birthday" and str(r.get("local_date") or "") == local_date
+            for r in existing
+        ):
+            due = ("declared_birthday", "生日这天桌上的小卡片", mmdd, f"birthday_{local_date}")
+    if due is None:
+        created_dt = _w56_managed_created_dt(root_path)
+        if created_dt is not None:
+            days = (local_dt.date() - created_dt.astimezone(_W56_BJT).date()).days
+            for mark in sorted(W56_KEEPSAKE_MILESTONE_DAYS, reverse=True):
+                if mark <= days < mark + W56_KEEPSAKE_GRACE_DAYS:
+                    title = f"住进来第{mark}天的小纪念卡"
+                    if not any(str(r.get("title_cn") or "") == title for r in existing):
+                        due = ("move_in_milestone", title, None, f"milestone_{mark}")
+                    break
+    if due is None or _is_forget_barrier_fail_closed_zero_write(root_path):
+        return None
+    occasion, title, bday, op_tok = due
+    try:
+        from components.world.scripts import v05_home_craft_engine as _hc_keep
+        receipt = _hc_keep.prepare_special_day_keepsake(
+            root_path,
+            occasion_kind=occasion,
+            title_cn=title,
+            declared_birthday_mmdd=bday,
+            local_date=local_date,
+            author_side="subject",
+            operation_key=f"w56_keepsake_{op_tok}",
+            now_iso=now_iso,
+        )
+    except Exception:
+        return None
+    if not isinstance(receipt, Mapping) or not receipt.get("ok") or receipt.get("idempotent_replay"):
+        return None
+    return {
+        "ok": True,
+        "status": "advanced",
+        "occasion_kind": occasion,
+        "title_cn": title,
+        "keepsake_id": receipt.get("keepsake_id"),
+        "midnight_push": False,
+        "cognitive_backfill_count": 0,
+        "llm_calls": 0,
+    }
+
+
+def _w56_run_heartbeat_closure(
+    root_path: Path,
+    now_iso: Optional[str],
+    *,
+    host_gap_report: Optional[Mapping[str, Any]],
+) -> list[tuple[str, dict[str, Any]]]:
+    """Run the 4 Wave 56 opt-in hooks; each returns ``None`` (zero-write) unless something is due."""
+    host_gap_detected = isinstance(host_gap_report, Mapping) and (
+        str(host_gap_report.get("kind") or "") == "HOST_GAP"
+        or str(host_gap_report.get("gap_policy") or "") == "HOST_GAP"
+    )
+    out: list[tuple[str, dict[str, Any]]] = []
+    for name, fn in (
+        ("v04_elastic_play_maintenance", lambda: _maybe_tick_v04_elastic_play_maintenance(
+            root_path, now_iso, host_gap_detected=host_gap_detected)),
+        ("starter_unpacking", lambda: _maybe_settle_starter_unpacking(root_path, now_iso)),
+        ("schedule_offers", lambda: _maybe_settle_schedule_offers(root_path, now_iso)),
+        ("special_day_keepsakes", lambda: _maybe_tick_special_day_keepsakes(root_path, now_iso)),
+    ):
+        try:
+            rep = fn()
+        except Exception:
+            rep = None
+        if isinstance(rep, Mapping):
+            out.append((name, dict(rep)))
+    return out
+
+
 def run_v03_background_clock_tick(
     root: Path,
     *,
@@ -2124,40 +4588,139 @@ def run_v03_background_clock_tick(
     clock_exists = clock_path.exists() or clock_path.is_symlink()
 
     if not force_init and not clock_exists:
+        # ============================= 4-Beat Heartbeat Spine =============================
+        # Pre-initialised path: no clock file exists and one is never created here, so
+        # Beat 1 has no clock mutation but still settles downtime/environment.
+        #
+        # Beat 1 -- Clock, Downtime & Environment
+        host_gap_report = _maybe_tick_host_gap_sensing(root_path, now_iso)
         nb_report = _maybe_tick_v04_neighborhood(root_path, now_iso)
         nb_weather_changed = bool((nb_report or {}).get("weather_changed"))
         nb_new_weather = _extract_weather_from_nb_report(nb_report)
-        town_report = _maybe_tick_v05_living_town(
+        world_director_report = _maybe_tick_v05_world_director(
             root_path,
             now_iso,
             weather_changed=nb_weather_changed,
+            new_weather=nb_new_weather,
         )
-        spark_report = _maybe_tick_v05_inner_spark(root_path, now_iso)
-        eco_report = _maybe_tick_v03_ecology(root_path, now_iso)
-        rhythm_report = _maybe_tick_autonomy_rhythm(root_path, now_iso)
-        desire_report = _maybe_tick_everyday_desires(
-            root_path,
-            now_iso,
-            weather_changed=nb_weather_changed,
-        )
-        outreach_report = _maybe_tick_proactive_outreach(root_path, now_iso)
+        reality_report = _maybe_tick_v03_reality_gateway(root_path, now_iso)
+        # Beat 2 -- Schedule & World Commitments
         v09_commitments_report = _maybe_tick_v09_world_commitments(
             root_path,
             now_iso,
             weather_changed=nb_weather_changed,
             new_weather=nb_new_weather,
         )
+        daily_living_report = _maybe_tick_v09_daily_living(
+            root_path,
+            now_iso,
+            weather_changed=nb_weather_changed,
+            new_weather=nb_new_weather,
+        )
+        # Beat 3 -- Autonomy Readiness & Outreach
+        rhythm_report = _maybe_tick_autonomy_rhythm(root_path, now_iso)
+        outreach_report = _maybe_tick_proactive_outreach(root_path, now_iso)
+        # Wave 56 heartbeat closure (opt-in only; every hook returns None on idle roots)
+        w56_reports = _w56_run_heartbeat_closure(root_path, now_iso, host_gap_report=host_gap_report)
+        # Beat 4 -- Slow Decay, Kitchen/Mood & Sparks
+        eco_report = _maybe_tick_v03_ecology(root_path, now_iso)
+        embodied_report = _maybe_tick_v03_embodied_kitchen_and_npc(root_path, now_iso)
+        tension_report = _maybe_tick_emotional_tension(root_path, now_iso)
+        v06_mainline_report = _maybe_tick_v06_desire_mainline(
+            root_path,
+            now_iso,
+            host_gap_report=host_gap_report,
+        )
+        desire_report = _maybe_tick_everyday_desires(
+            root_path,
+            now_iso,
+            weather_changed=nb_weather_changed,
+        )
+        town_report = _maybe_tick_v05_living_town(
+            root_path,
+            now_iso,
+            weather_changed=nb_weather_changed,
+        )
+        spark_report = _maybe_tick_v05_inner_spark(root_path, now_iso)
+        # --- W38: desire lifecycle tick + morning dream pulse (skip HOST_GAP & uninitialized roots) ---
+        v05_desire_tick_report = None
+        v05_dream_pulse_report = None
+        spark_file_pre = root_path / "life" / "v05_inner_spark.json"
+        if (
+            (host_gap_report or {}).get("gap_policy") != "HOST_GAP"
+            and spark_file_pre.is_file()
+            and not spark_file_pre.is_symlink()
+        ):
+            _now_dt_pre = _parse_any_iso_utc(now_iso or _now_iso())
+            if (
+                desire_report is None
+                and _now_dt_pre is not None
+                and _is_spark_desire_tick_due_zero_write(
+                    spark_file_pre,
+                    _now_dt_pre,
+                    weather_changed=nb_weather_changed,
+                )
+            ):
+                try:
+                    from components.life.scripts import v05_dreams_desires_foreshadow as _v05_dtick
+                    v05_desire_tick_report = _v05_dtick.tick_desire_lifecycle(root_path, now_iso=now_iso)
+                except Exception:
+                    pass
+            try:
+                spark_doc_pre = _read_json(spark_file_pre)
+                sw_pre = spark_doc_pre.get("sleep_wake_state") if isinstance(spark_doc_pre.get("sleep_wake_state"), Mapping) else {}
+                if str(sw_pre.get("phase") or "").strip().lower() == "just_woke":
+                    from components.life.scripts import v05_dreams_desires_foreshadow as _v05_dpulse
+                    calm_quiet_pre = _is_calm_gate_quiet_or_cooldown_zero_write(root_path, now_iso)
+                    v05_dream_pulse_report = _v05_dpulse.settle_morning_dream_pulse(
+                        root_path, now_iso=now_iso, actor_side="subject", phase="just_woke",
+                        calm_quiet=calm_quiet_pre,
+                    )
+            except Exception:
+                pass
+        dynamic_catalog_report = _maybe_tick_dynamic_catalog(root_path, now_iso)
+        ring_unlock_report = _maybe_tick_ring_unlocks(root_path, now_iso)
+        stroll_report = _maybe_tick_companionship_stroll(
+            root_path,
+            now_iso,
+            rain_heavy=_is_heavy_rain_zero_write(root_path, weather_hint=nb_new_weather),
+        )
+        parcel_report = _maybe_tick_entryway_parcels(root_path, now_iso)
+        consignment_report = _maybe_tick_consignment_sales(root_path, now_iso)
+        adult_intimacy_report = _maybe_tick_adult_intimacy(root_path, now_iso)
         compact_report = _maybe_compact_body_transitions(root_path)
+        desire_lifecycle_changed = bool(
+            isinstance(v05_desire_tick_report, Mapping) and v05_desire_tick_report.get("changed")
+        )
+        dream_pulse_occurred = bool(
+            isinstance(v05_dream_pulse_report, Mapping) and v05_dream_pulse_report.get("dream_occurred")
+        )
         if (
             nb_report is None
             and town_report is None
             and spark_report is None
+            and dynamic_catalog_report is None
+            and ring_unlock_report is None
+            and stroll_report is None
+            and parcel_report is None
+            and consignment_report is None
+            and adult_intimacy_report is None
             and eco_report is None
             and rhythm_report is None
             and desire_report is None
             and outreach_report is None
             and v09_commitments_report is None
             and compact_report is None
+            and host_gap_report is None
+            and embodied_report is None
+            and tension_report is None
+            and daily_living_report is None
+            and reality_report is None
+            and world_director_report is None
+            and v06_mainline_report is None
+            and not desire_lifecycle_changed
+            and not dream_pulse_occurred
+            and not w56_reports
         ):
             return {
                 "ok": True,
@@ -2186,6 +4749,36 @@ def run_v03_background_clock_tick(
                 (1 if spark_report.get("frost_updated") else 0)
                 + (1 if spark_report.get("morning_dream_settled") else 0)
             )
+        if isinstance(v05_desire_tick_report, Mapping) and v05_desire_tick_report.get("changed"):
+            ticked_only.append("v05_desire_lifecycle")
+            settled_only += int(
+                (v05_desire_tick_report.get("faded_count") or 0)
+                + (v05_desire_tick_report.get("decayed_count") or 0)
+            ) or 1
+        if isinstance(v05_dream_pulse_report, Mapping) and v05_dream_pulse_report.get("dream_occurred"):
+            ticked_only.append("v05_morning_dream_pulse")
+            settled_only += 1
+        if dynamic_catalog_report is not None:
+            ticked_only.append("dynamic_catalog")
+            settled_only += int(
+                (dynamic_catalog_report.get("registered_items_count") or 0)
+                + (dynamic_catalog_report.get("registered_events_count") or 0)
+            ) or 1
+        if ring_unlock_report is not None:
+            ticked_only.append("world_ring_unlocks")
+            settled_only += len(ring_unlock_report.get("newly_unlocked") or []) or 1
+        if stroll_report is not None:
+            ticked_only.append("companionship_stroll")
+            settled_only += 1
+        if parcel_report is not None:
+            ticked_only.append("entryway_parcels")
+            settled_only += int(parcel_report.get("arrived_count") or 1)
+        if consignment_report is not None:
+            ticked_only.append("consignment_sales")
+            settled_only += len(consignment_report.get("newly_sold") or []) or 1
+        if adult_intimacy_report is not None:
+            ticked_only.append("adult_intimacy")
+            settled_only += len(adult_intimacy_report.get("actions_taken") or []) or 1
         if eco_report is not None:
             ticked_only.append("v03_ecology")
             settled_only += (
@@ -2213,14 +4806,39 @@ def run_v03_background_clock_tick(
             ) or 1
         if compact_report is not None:
             ticked_only.append("body_transitions_compaction")
+        if host_gap_report is not None:
+            ticked_only.append("host_gap_sensing")
+            settled_only += 1
+        if embodied_report is not None:
+            ticked_only.append("v03_embodied_kitchen_and_npc")
+            settled_only += int(embodied_report.get("advanced_count") or 0) or 1
+        if tension_report is not None:
+            ticked_only.append("emotional_tension")
+            settled_only += 1
+        if daily_living_report is not None:
+            ticked_only.append("v09_daily_living")
+            settled_only += 1
+        if reality_report is not None:
+            ticked_only.append("v03_reality_gateway")
+            settled_only += int(reality_report.get("advanced_count") or 0) or 1
+        if world_director_report is not None:
+            ticked_only.append("v05_world_director")
+            settled_only += 1
+        if v06_mainline_report is not None:
+            ticked_only.append("v06_desire_mainline")
+            settled_only += len(v06_mainline_report.get("synced_spark_anchors") or []) or 1
+        for w56_name, w56_rep in w56_reports:
+            ticked_only.append(w56_name)
+            settled_only += 1
+        partial_llm_calls = int((dynamic_catalog_report or {}).get("llm_calls") or 0)
         partial_out: dict[str, Any] = {
             "ok": True,
             "status": "ticked",
             "http_status": 200,
             "root": str(root_path),
             "at": now_iso or _now_iso(),
-            "llm_calls": 0,
-            "model_called": False,
+            "llm_calls": partial_llm_calls,
+            "model_called": partial_llm_calls > 0,
             "slices_ticked": ticked_only,
             "settled_slow_vars": settled_only,
             "evaporated_count": 0,
@@ -2234,6 +4852,18 @@ def run_v03_background_clock_tick(
             partial_out["v05_living_town_receipt"] = town_report
         if spark_report is not None:
             partial_out["v05_inner_spark_receipt"] = spark_report
+        if dynamic_catalog_report is not None:
+            partial_out["dynamic_catalog_receipt"] = dynamic_catalog_report
+        if ring_unlock_report is not None:
+            partial_out["world_ring_unlocks_receipt"] = ring_unlock_report
+        if stroll_report is not None:
+            partial_out["companionship_stroll_receipt"] = stroll_report
+        if parcel_report is not None:
+            partial_out["entryway_parcels_receipt"] = parcel_report
+        if consignment_report is not None:
+            partial_out["consignment_sales_receipt"] = consignment_report
+        if adult_intimacy_report is not None:
+            partial_out["adult_intimacy_receipt"] = adult_intimacy_report
         if eco_report is not None:
             partial_out["ecology_receipt"] = eco_report
         if rhythm_report is not None:
@@ -2246,6 +4876,22 @@ def run_v03_background_clock_tick(
             partial_out["v09_world_commitments_receipt"] = v09_commitments_report
         if compact_report is not None:
             partial_out["body_transitions_compaction_receipt"] = compact_report
+        if host_gap_report is not None:
+            partial_out["host_gap_receipt"] = host_gap_report
+        if embodied_report is not None:
+            partial_out["v03_embodied_kitchen_and_npc_receipt"] = embodied_report
+        if tension_report is not None:
+            partial_out["emotional_tension_receipt"] = tension_report
+        if daily_living_report is not None:
+            partial_out["v09_daily_living_receipt"] = daily_living_report
+        if reality_report is not None:
+            partial_out["v03_reality_gateway_receipt"] = reality_report
+        if world_director_report is not None:
+            partial_out["v05_world_director_receipt"] = world_director_report
+        if v06_mainline_report is not None:
+            partial_out["v06_desire_mainline_receipt"] = v06_mainline_report
+        for w56_name, w56_rep in w56_reports:
+            partial_out[f"{w56_name}_receipt"] = w56_rep
         return partial_out
 
     http_status, clock_envelope = mutate_v03_clock_view(
@@ -2284,7 +4930,17 @@ def run_v03_background_clock_tick(
     slices_ticked = ["v03_clock"]
     settled_slow_vars = int(action_receipt.get("settled_slow_vars") or 0)
 
+    # =============================== 4-Beat Heartbeat Spine ===============================
+    # Beat 1 -- Clock, Downtime & Environment
+    # (the clock was already advanced above by ``mutate_v03_clock_view`` -> ``committed_at``)
+    host_gap_report = _maybe_tick_host_gap_sensing(root_path, committed_at)
+    if host_gap_report is not None:
+        slices_ticked.append("host_gap_sensing")
+        settled_slow_vars += 1
+
     nb_report = _maybe_tick_v04_neighborhood(root_path, committed_at)
+    nb_weather_changed = bool((nb_report or {}).get("weather_changed"))
+    nb_new_weather = _extract_weather_from_nb_report(nb_report)
     if nb_report is not None:
         slices_ticked.append("v04_neighborhood")
         settled_slow_vars += int(
@@ -2293,10 +4949,107 @@ def run_v03_background_clock_tick(
             or (1 if nb_report.get("changed") else 0)
         )
 
+    world_director_report = _maybe_tick_v05_world_director(
+        root_path,
+        committed_at,
+        weather_changed=nb_weather_changed,
+        new_weather=nb_new_weather,
+    )
+    if world_director_report is not None:
+        slices_ticked.append("v05_world_director")
+        settled_slow_vars += 1
+
+    reality_report = _maybe_tick_v03_reality_gateway(root_path, committed_at)
+    if reality_report is not None:
+        slices_ticked.append("v03_reality_gateway")
+        settled_slow_vars += int(reality_report.get("advanced_count") or 0) or 1
+
+    # Beat 2 -- Schedule & World Commitments
+    v09_commitments_report = _maybe_tick_v09_world_commitments(
+        root_path,
+        committed_at,
+        weather_changed=nb_weather_changed,
+        new_weather=nb_new_weather,
+    )
+    if v09_commitments_report is not None:
+        slices_ticked.append("v09_world_commitments")
+        settled_slow_vars += int(
+            (v09_commitments_report.get("advanced_count") or 0)
+            + (v09_commitments_report.get("affected_count") or 0)
+        ) or 1
+
+    daily_living_report = _maybe_tick_v09_daily_living(
+        root_path,
+        committed_at,
+        weather_changed=nb_weather_changed,
+        new_weather=nb_new_weather,
+    )
+    if daily_living_report is not None:
+        slices_ticked.append("v09_daily_living")
+        settled_slow_vars += 1
+
+    # Beat 3 -- Autonomy Readiness & Outreach
+    rhythm_report = _maybe_tick_autonomy_rhythm(root_path, committed_at)
+    if rhythm_report is not None:
+        slices_ticked.append("autonomy_rhythm")
+        settled_slow_vars += int(rhythm_report.get("promoted_count") or 1)
+
+    outreach_report = _maybe_tick_proactive_outreach(root_path, committed_at)
+    if outreach_report is not None:
+        slices_ticked.append("proactive_outreach")
+        settled_slow_vars += int(outreach_report.get("enqueued_count") or 1)
+
+    # Wave 56 heartbeat closure (opt-in only; every hook returns None on idle roots)
+    w56_reports_ce = _w56_run_heartbeat_closure(root_path, committed_at, host_gap_report=host_gap_report)
+    for w56_name_ce, _w56_rep_ce in w56_reports_ce:
+        slices_ticked.append(w56_name_ce)
+        settled_slow_vars += 1
+
+    # Beat 4 -- Slow Decay, Kitchen/Mood & Sparks
+    eco_report = _maybe_tick_v03_ecology(root_path, committed_at)
+    if eco_report is not None:
+        slices_ticked.append("v03_ecology")
+        settled_slow_vars += (
+            (1 if (eco_report.get("phase_changed") or eco_report.get("neglect_strain_recorded")) else 0)
+            + len(eco_report.get("withdrawn_expired_outbound") or [])
+        )
+
+    embodied_report = _maybe_tick_v03_embodied_kitchen_and_npc(root_path, committed_at)
+    if embodied_report is not None:
+        slices_ticked.append("v03_embodied_kitchen_and_npc")
+        settled_slow_vars += int(embodied_report.get("advanced_count") or 0) or 1
+
+    tension_report = _maybe_tick_emotional_tension(root_path, committed_at)
+    if tension_report is not None:
+        slices_ticked.append("emotional_tension")
+        settled_slow_vars += 1
+
+    v06_mainline_report_ce = _maybe_tick_v06_desire_mainline(
+        root_path,
+        committed_at,
+        host_gap_report=host_gap_report,
+    )
+    if v06_mainline_report_ce is not None:
+        slices_ticked.append("v06_desire_mainline")
+        settled_slow_vars += len(v06_mainline_report_ce.get("synced_spark_anchors") or []) or 1
+
+    desire_report = _maybe_tick_everyday_desires(
+        root_path,
+        committed_at,
+        weather_changed=nb_weather_changed,
+    )
+    if desire_report is not None:
+        slices_ticked.append("everyday_desires")
+        settled_slow_vars += int(
+            (desire_report.get("faded_count") or 0)
+            + (desire_report.get("decayed_count") or 0)
+            + (desire_report.get("emerged_count") or 0)
+        ) or 1
+
     town_report = _maybe_tick_v05_living_town(
         root_path,
         committed_at,
-        weather_changed=bool((nb_report or {}).get("weather_changed")),
+        weather_changed=nb_weather_changed,
     )
     if town_report is not None:
         slices_ticked.append("v05_living_town")
@@ -2310,54 +5063,94 @@ def run_v03_background_clock_tick(
             + (1 if spark_report.get("morning_dream_settled") else 0)
         )
 
-    eco_report = _maybe_tick_v03_ecology(root_path, committed_at)
-    if eco_report is not None:
-        slices_ticked.append("v03_ecology")
-        settled_slow_vars += (
-            (1 if (eco_report.get("phase_changed") or eco_report.get("neglect_strain_recorded")) else 0)
-            + len(eco_report.get("withdrawn_expired_outbound") or [])
-        )
-
-    rhythm_report = _maybe_tick_autonomy_rhythm(root_path, committed_at)
-    if rhythm_report is not None:
-        slices_ticked.append("autonomy_rhythm")
-        settled_slow_vars += int(rhythm_report.get("promoted_count") or 1)
-
-    desire_report = _maybe_tick_everyday_desires(
-        root_path,
-        committed_at,
-        weather_changed=bool((nb_report or {}).get("weather_changed")),
-    )
-    if desire_report is not None:
-        slices_ticked.append("everyday_desires")
+    # --- W38: desire lifecycle tick + morning dream pulse (clock-exists, skip HOST_GAP) ---
+    v05_desire_tick_report_ce = None
+    v05_dream_pulse_report_ce = None
+    spark_file_ce = root_path / "life" / "v05_inner_spark.json"
+    if (
+        (host_gap_report or {}).get("gap_policy") != "HOST_GAP"
+        and spark_file_ce.is_file()
+        and not spark_file_ce.is_symlink()
+    ):
+        _now_dt_ce = _parse_any_iso_utc(committed_at)
+        if (
+            desire_report is None
+            and _now_dt_ce is not None
+            and _is_spark_desire_tick_due_zero_write(
+                spark_file_ce,
+                _now_dt_ce,
+                weather_changed=nb_weather_changed,
+            )
+        ):
+            try:
+                from components.life.scripts import v05_dreams_desires_foreshadow as _v05_dtick_ce
+                v05_desire_tick_report_ce = _v05_dtick_ce.tick_desire_lifecycle(root_path, now_iso=committed_at)
+            except Exception:
+                pass
+        try:
+            spark_doc_ce = _read_json(spark_file_ce)
+            sw_ce = spark_doc_ce.get("sleep_wake_state") if isinstance(spark_doc_ce.get("sleep_wake_state"), Mapping) else {}
+            if str(sw_ce.get("phase") or "").strip().lower() == "just_woke":
+                from components.life.scripts import v05_dreams_desires_foreshadow as _v05_dpulse_ce
+                calm_quiet_ce = _is_calm_gate_quiet_or_cooldown_zero_write(root_path, committed_at)
+                v05_dream_pulse_report_ce = _v05_dpulse_ce.settle_morning_dream_pulse(
+                    root_path, now_iso=committed_at, actor_side="subject", phase="just_woke",
+                    calm_quiet=calm_quiet_ce,
+                )
+        except Exception:
+            pass
+    if v05_desire_tick_report_ce is not None and isinstance(v05_desire_tick_report_ce, Mapping) and v05_desire_tick_report_ce.get("changed"):
+        slices_ticked.append("v05_desire_lifecycle")
         settled_slow_vars += int(
-            (desire_report.get("faded_count") or 0)
-            + (desire_report.get("decayed_count") or 0)
-            + (desire_report.get("emerged_count") or 0)
+            (v05_desire_tick_report_ce.get("faded_count") or 0)
+            + (v05_desire_tick_report_ce.get("decayed_count") or 0)
+        ) or 1
+    if v05_dream_pulse_report_ce is not None and isinstance(v05_dream_pulse_report_ce, Mapping) and v05_dream_pulse_report_ce.get("dream_occurred"):
+        slices_ticked.append("v05_morning_dream_pulse")
+        settled_slow_vars += 1
+
+    dynamic_catalog_report = _maybe_tick_dynamic_catalog(root_path, committed_at)
+    if dynamic_catalog_report is not None:
+        slices_ticked.append("dynamic_catalog")
+        settled_slow_vars += int(
+            (dynamic_catalog_report.get("registered_items_count") or 0)
+            + (dynamic_catalog_report.get("registered_events_count") or 0)
         ) or 1
 
-    outreach_report = _maybe_tick_proactive_outreach(root_path, committed_at)
-    if outreach_report is not None:
-        slices_ticked.append("proactive_outreach")
-        settled_slow_vars += int(outreach_report.get("enqueued_count") or 1)
+    ring_unlock_report = _maybe_tick_ring_unlocks(root_path, committed_at)
+    if ring_unlock_report is not None:
+        slices_ticked.append("world_ring_unlocks")
+        settled_slow_vars += len(ring_unlock_report.get("newly_unlocked") or []) or 1
 
-    v09_commitments_report = _maybe_tick_v09_world_commitments(
+    stroll_report = _maybe_tick_companionship_stroll(
         root_path,
         committed_at,
-        weather_changed=bool((nb_report or {}).get("weather_changed")),
-        new_weather=_extract_weather_from_nb_report(nb_report),
+        rain_heavy=_is_heavy_rain_zero_write(root_path, weather_hint=nb_new_weather),
     )
-    if v09_commitments_report is not None:
-        slices_ticked.append("v09_world_commitments")
-        settled_slow_vars += int(
-            (v09_commitments_report.get("advanced_count") or 0)
-            + (v09_commitments_report.get("affected_count") or 0)
-        ) or 1
+    if stroll_report is not None:
+        slices_ticked.append("companionship_stroll")
+        settled_slow_vars += 1
+
+    parcel_report = _maybe_tick_entryway_parcels(root_path, committed_at)
+    if parcel_report is not None:
+        slices_ticked.append("entryway_parcels")
+        settled_slow_vars += int(parcel_report.get("arrived_count") or 1)
+
+    consignment_report = _maybe_tick_consignment_sales(root_path, committed_at)
+    if consignment_report is not None:
+        slices_ticked.append("consignment_sales")
+        settled_slow_vars += len(consignment_report.get("newly_sold") or []) or 1
+
+    adult_intimacy_report = _maybe_tick_adult_intimacy(root_path, committed_at)
+    if adult_intimacy_report is not None:
+        slices_ticked.append("adult_intimacy")
+        settled_slow_vars += len(adult_intimacy_report.get("actions_taken") or []) or 1
 
     compact_report = _maybe_compact_body_transitions(root_path)
     if compact_report is not None:
         slices_ticked.append("body_transitions_compaction")
 
+    out_llm_calls = int((dynamic_catalog_report or {}).get("llm_calls") or 0)
     out: dict[str, Any] = {
         "ok": True,
         "status": "ticked",
@@ -2365,8 +5158,8 @@ def run_v03_background_clock_tick(
         "root": str(root_path),
         "at": committed_at,
         "revision": int(clock_data.get("revision") or 0),
-        "llm_calls": 0,
-        "model_called": False,
+        "llm_calls": out_llm_calls,
+        "model_called": out_llm_calls > 0,
         "slices_ticked": slices_ticked,
         "elapsed_seconds": int(action_receipt.get("elapsed_seconds") or 0),
         "settled_slow_vars": settled_slow_vars,
@@ -2390,6 +5183,18 @@ def run_v03_background_clock_tick(
         out["v05_living_town_receipt"] = town_report
     if spark_report is not None:
         out["v05_inner_spark_receipt"] = spark_report
+    if dynamic_catalog_report is not None:
+        out["dynamic_catalog_receipt"] = dynamic_catalog_report
+    if ring_unlock_report is not None:
+        out["world_ring_unlocks_receipt"] = ring_unlock_report
+    if stroll_report is not None:
+        out["companionship_stroll_receipt"] = stroll_report
+    if parcel_report is not None:
+        out["entryway_parcels_receipt"] = parcel_report
+    if consignment_report is not None:
+        out["consignment_sales_receipt"] = consignment_report
+    if adult_intimacy_report is not None:
+        out["adult_intimacy_receipt"] = adult_intimacy_report
     if eco_report is not None:
         out["ecology_receipt"] = eco_report
     if rhythm_report is not None:
@@ -2402,6 +5207,22 @@ def run_v03_background_clock_tick(
         out["v09_world_commitments_receipt"] = v09_commitments_report
     if compact_report is not None:
         out["body_transitions_compaction_receipt"] = compact_report
+    if host_gap_report is not None:
+        out["host_gap_receipt"] = host_gap_report
+    if embodied_report is not None:
+        out["v03_embodied_kitchen_and_npc_receipt"] = embodied_report
+    if tension_report is not None:
+        out["emotional_tension_receipt"] = tension_report
+    if daily_living_report is not None:
+        out["v09_daily_living_receipt"] = daily_living_report
+    if reality_report is not None:
+        out["v03_reality_gateway_receipt"] = reality_report
+    if world_director_report is not None:
+        out["v05_world_director_receipt"] = world_director_report
+    if v06_mainline_report_ce is not None:
+        out["v06_desire_mainline_receipt"] = v06_mainline_report_ce
+    for w56_name_ce, w56_rep_ce in w56_reports_ce:
+        out[f"{w56_name_ce}_receipt"] = w56_rep_ce
     return out
 
 
@@ -2477,6 +5298,7 @@ def _serve_forever(root: Path, port: int, *, room_living: bool = False,
         sys.stdout.write("服务就绪，尚未开始自主活动。\n")
         sys.stdout.flush()
 
+    _prev_v02_ctrl_root = os.environ.get("NYAIRO_V02_CONTROL_ROOT")
     os.environ.setdefault("NYAIRO_V02_CONTROL_ROOT", str(_default_v02_control_root(root)))
 
     gate = str(world_gate or DEFAULT_WORLD_GATE).strip().lower()
@@ -2524,6 +5346,10 @@ def _serve_forever(root: Path, port: int, *, room_living: bool = False,
                 _write_json(_record_path(root), record)
             except OSError:
                 pass
+        if _prev_v02_ctrl_root is None:
+            os.environ.pop("NYAIRO_V02_CONTROL_ROOT", None)
+        else:
+            os.environ["NYAIRO_V02_CONTROL_ROOT"] = _prev_v02_ctrl_root
     return EXIT_OK
 
 
@@ -3042,6 +5868,31 @@ def _status_text(root: Path, view: Mapping[str, Any], today: Mapping[str, Any],
     return "\n".join(lines)
 
 
+def _read_antipuppet_sixth_dim_zero_write(root: Path) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    """Purely zero-write evaluation of the v0.5 sixth antipuppet scorecard dimension."""
+
+    try:
+        from components.phone import v02_runtime_migration_view as _mig
+        sixth_dim, receipt_cn = _mig._build_sixth_dim_and_receipt_zero_write(root)
+        if isinstance(sixth_dim, Mapping):
+            return dict(sixth_dim), str(receipt_cn or "")
+    except Exception:
+        pass
+    try:
+        from components.life.scripts import v02_antipuppet_scorecard as _scorecard
+    except Exception:  # pragma: no cover
+        try:
+            import v02_antipuppet_scorecard as _scorecard  # type: ignore[no-redef]
+        except Exception:
+            return None, None
+    try:
+        sixth_dim = _scorecard.evaluate_v05_antipuppet_sixth_dim()
+        receipt_cn = _scorecard.format_plain_chinese_scorecard_receipt(sixth_dim)
+        return dict(sixth_dim), str(receipt_cn or "")
+    except Exception:
+        return None, None
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     root = Path(args.root).expanduser()
     json_output = bool(getattr(args, "json", False))
@@ -3059,11 +5910,16 @@ def cmd_status(args: argparse.Namespace) -> int:
     projects = _projects_read(root, port)
     reading = _reading_summary(root, port, view)
     text = _status_text(root, view, today, arrangements, projects, running, reading)
+    sixth_dim, sixth_dim_receipt = _read_antipuppet_sixth_dim_zero_write(root)
+    if sixth_dim_receipt and (bool(getattr(args, "verbose", False)) or bool(sixth_dim_receipt.strip())):
+        text = text + "\n" + sixth_dim_receipt
     payload = {"ok": True, "status": "RUNNING" if running else "STOPPED",
                "root": str(root), "service": running or None,
                "view": view, "today": today, "arrangements": arrangements,
                "projects": projects, "reading": reading,
                "config": _managed_config(root), "body": _body_bands(root),
+               "antipuppet_sixth_dim": sixth_dim,
+               "antipuppet_receipt": sixth_dim_receipt,
                "model_configured": _model_configured().get("configured"),
                "model_called": False}
     _emit(payload, as_json=json_output, text=None if json_output else text)
@@ -3420,6 +6276,12 @@ def _add_creation_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--starter-reading", action="store_true", dest="starter_reading",
                         help="when the package declares no reading material, give the new root "
                              "a deterministic theme+seed starter reading (explicit opt-in)")
+    parser.add_argument("--opening-sentence", default=None, dest="opening_sentence",
+                        help="three-input genesis opening sentence (used when --world-package is omitted)")
+    parser.add_argument("--starter-object", action="append", default=None, dest="starter_objects",
+                        help="starter object name (repeatable or comma-separated; up to 2)")
+    parser.add_argument("--no-extended-siblings", action="store_true", dest="no_extended_siblings",
+                        help="skip opt-in seeding of extended v0.5/v0.9 living sibling state files on init")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -3468,6 +6330,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     status = sub.add_parser("status", help="用中文看她在做什么、今天/作品/安排/预算")
     status.add_argument("--root", required=True)
+    status.add_argument("--verbose", action="store_true")
     status.add_argument("--json", action="store_true")
     status.set_defaults(handler=cmd_status)
 

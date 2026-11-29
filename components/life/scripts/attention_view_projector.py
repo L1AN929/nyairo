@@ -160,10 +160,113 @@ def discover_obtained_pages_index(
             elif isinstance(items, Mapping):
                 for k, row in items.items():
                     if isinstance(row, Mapping):
+                        if str(row.get("item_type") or "") == "source_acquisition":
+                            continue
                         _merge_entry(str(row.get("scope_ref") or k), row)
             single_sref = doc.get("scope_ref") or doc.get("material_id")
             if isinstance(single_sref, str) and single_sref.strip():
                 _merge_entry(single_sref, doc)
+
+    def _ingest_source_acquisition_rows(rows_iter: Any) -> None:
+        for row in rows_iter:
+            if not isinstance(row, Mapping):
+                continue
+            if str(row.get("item_type") or "") != "source_acquisition":
+                continue
+            if row.get("available", True) is False:
+                continue
+            sref = str(row.get("source_id") or row.get("scope_ref") or "").strip()
+            if not sref:
+                continue
+            acq_pages: set[int] = set()
+            acq_tracks = False
+            row_tracks, row_p_set = _extract_obtained_pages_from_entry(row)
+            if row_tracks:
+                acq_tracks = True
+                acq_pages.update(row_p_set)
+            if "pages" in row and isinstance(row["pages"], list):
+                acq_tracks = True
+                for raw_p in row["pages"]:
+                    p_num = parse_page_number(raw_p)
+                    if p_num is not None:
+                        acq_pages.add(p_num)
+            obtained_obj = row.get("obtained")
+            if isinstance(obtained_obj, Mapping):
+                t_flag, p_set = _extract_obtained_pages_from_entry(obtained_obj)
+                if t_flag:
+                    acq_tracks = True
+                    acq_pages.update(p_set)
+                if "pages" in obtained_obj and isinstance(obtained_obj["pages"], list):
+                    acq_tracks = True
+                    for raw_p in obtained_obj["pages"]:
+                        p_num = parse_page_number(raw_p)
+                        if p_num is not None:
+                            acq_pages.add(p_num)
+                for single_k in ("page", "page_number", "page_or_anchor", "anchor", "position"):
+                    if single_k in obtained_obj:
+                        p_num = parse_page_number(obtained_obj.get(single_k))
+                        if p_num is not None:
+                            acq_tracks = True
+                            acq_pages.add(p_num)
+            for row_k in ("page", "page_or_anchor", "position"):
+                if row_k in row:
+                    p_num = parse_page_number(row.get(row_k))
+                    if p_num is not None:
+                        acq_tracks = True
+                        acq_pages.add(p_num)
+            if acq_tracks or acq_pages:
+                _merge_entry(sref, {"obtained_pages": sorted(acq_pages)})
+
+    def _ingest_pdi_doc(doc: Any) -> None:
+        if not isinstance(doc, Mapping):
+            return
+        raw_items = doc.get("items")
+        if isinstance(raw_items, Mapping):
+            _ingest_source_acquisition_rows(raw_items.values())
+        elif isinstance(raw_items, list):
+            _ingest_source_acquisition_rows(raw_items)
+        raw_acqs = doc.get("source_acquisitions")
+        if isinstance(raw_acqs, list):
+            _ingest_source_acquisition_rows(raw_acqs)
+
+    pdi_json_candidates = (
+        root / "life" / "private_daily_items.json",
+        root / "phone" / "private_daily_items.json",
+        root / "supply" / "private_daily_items.json",
+    )
+    for ppath in pdi_json_candidates:
+        if not ppath.exists() or ppath.is_symlink() or not ppath.is_file():
+            continue
+        try:
+            _ingest_pdi_doc(json.loads(ppath.read_text(encoding="utf-8")))
+        except Exception:
+            continue
+
+    inst_json = root / "one-day" / "instance.json"
+    if inst_json.exists() and not inst_json.is_symlink() and inst_json.is_file():
+        try:
+            inst_doc = json.loads(inst_json.read_text(encoding="utf-8"))
+        except Exception:
+            inst_doc = None
+        if isinstance(inst_doc, Mapping):
+            pdi_art_id = str(inst_doc.get("private_items_artifact_id") or "").strip()
+            sock_str = str(inst_doc.get("supply_socket") or "").strip()
+            if pdi_art_id and sock_str:
+                sock_path = Path(sock_str)
+                try:
+                    sock_ready = sock_path.exists() and not sock_path.is_symlink() and sock_path.is_socket()
+                except OSError:
+                    sock_ready = False
+                if sock_ready:
+                    try:
+                        from components.life.scripts import one_day_life as _odl
+                        from components.life.scripts import private_daily_items as _pdi
+
+                        adapter = _odl.private_items_adapter(root)
+                        if adapter is not None:
+                            _ingest_source_acquisition_rows(adapter.items(_pdi.ITEM_SOURCE_ACQUISITION))
+                    except Exception:
+                        pass
 
     if isinstance(extra_obtained_by_scope, Mapping):
         for sref, raw_val in extra_obtained_by_scope.items():

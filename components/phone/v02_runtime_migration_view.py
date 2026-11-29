@@ -72,6 +72,7 @@ HONEST_UX_DELEGATED_ACTIONS: frozenset[str] = frozenset({
 SUITCASE_PORTABLE_ACTIONS: frozenset[str] = frozenset({
     "export_suitcase",
     "import_suitcase",
+    "preview_suitcase_manifest",
 })
 
 VC_SUBJECT_ONLY_ACTIONS: frozenset[str] = frozenset({
@@ -184,6 +185,12 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "target_model_id",
         "target_carrier_mode",
         "operation_key",
+        "target_world_id",
+        "cross_world_move",
+    }),
+    "preview_suitcase_manifest": frozenset({
+        "action",
+        "bundle",
     }),
     "coalesce_probe": frozenset({
         "action",
@@ -495,6 +502,7 @@ _MIRRORED_DATA_KEYS: tuple[str, ...] = (
     "workspace_audits",
     "annual_decay_matrix_22",
     "antipuppet_scorecard",
+    "sixth_dim_receipt_cn",
     "vc_authority_status",
     "device_presence",
     "retirement_status",
@@ -512,6 +520,9 @@ _MIRRORED_DATA_KEYS: tuple[str, ...] = (
     "suitcase_bundle",
     "summary",
     "import_receipt",
+    "suitcase_preview",
+    "plain_preview_lines_cn",
+    "plain_preview_cn",
     "vc_reconcile_receipt",
     "llm_calls",
 )
@@ -629,7 +640,7 @@ def _normalize_and_validate_request(payload: Any, *, actor_side: str) -> str:
             )
 
     action = _require_non_empty_trimmed_str(payload, "action")
-    if action != "import_suitcase":
+    if action not in ("import_suitcase", "preview_suitcase_manifest"):
         _scan_payload_keys_recursive(payload)
     if action not in ACTION_ALLOWED_FIELDS:
         raise rm_engine.V02ValidationError("INVALID_FIELDS", f"Unknown action: {action!r}")
@@ -731,6 +742,12 @@ def _normalize_and_validate_request(payload: Any, *, actor_side: str) -> str:
             raise rm_engine.V02ValidationError("INVALID_FIELDS", "bundle must be a JSON object")
         _validate_optional_blankable_str(payload, "target_model_id")
         _validate_optional_blankable_str(payload, "target_carrier_mode")
+        _validate_optional_blankable_str(payload, "target_world_id")
+        _validate_optional_bool(payload, "cross_world_move")
+
+    elif action == "preview_suitcase_manifest":
+        if "bundle" not in payload or not isinstance(payload.get("bundle"), Mapping):
+            raise rm_engine.V02ValidationError("INVALID_FIELDS", "bundle must be a JSON object")
 
     elif action == "coalesce_probe":
         _require_non_empty_trimmed_str(payload, "family")
@@ -1050,9 +1067,20 @@ def _compose_envelope(
     return envelope
 
 
+def _is_path_symlink_or_junction(path: Path) -> bool:
+    try:
+        return bool(path.is_symlink() or _rep_lease._is_junction(path))
+    except OSError:
+        return True
+
+
 def _read_json_zero_write(path: Path) -> Optional[Mapping[str, Any]]:
     try:
-        if path.is_symlink() or not path.is_file():
+        if (
+            _is_path_symlink_or_junction(path)
+            or _is_path_symlink_or_junction(path.parent)
+            or not path.is_file()
+        ):
             return None
         doc = json.loads(path.read_text(encoding="utf-8"))
         return doc if isinstance(doc, Mapping) else None
@@ -1060,98 +1088,635 @@ def _read_json_zero_write(path: Path) -> Optional[Mapping[str, Any]]:
         return None
 
 
+def _read_rel_json_nonsymlink_zero_write(root: Path, *rel_parts: str) -> Optional[Mapping[str, Any]]:
+    """Read ``root / rel_parts`` strictly zero-write, checking root, parent, and leaf symlinks."""
+    try:
+        if _is_path_symlink_or_junction(root):
+            return None
+        cur = root
+        for seg in rel_parts:
+            cur = cur / seg
+            if _is_path_symlink_or_junction(cur):
+                return None
+        if not cur.is_file():
+            return None
+        doc = json.loads(cur.read_text(encoding="utf-8"))
+        return doc if isinstance(doc, Mapping) else None
+    except (OSError, UnicodeDecodeError, ValueError, TypeError):
+        return None
+
+
+def _inspect_r2_workbench_boundary_zero_write(
+    root: Path,
+    *,
+    now_iso: Optional[str] = None,
+) -> tuple[bool, bool, Mapping[str, Any]]:
+    """Zero-write Ch.107 §三 R2 workbench lock boundary check across autonomy_rhythm & co_work_bookmark."""
+    rhythm_doc = _read_rel_json_nonsymlink_zero_write(root, "phone", "autonomy_rhythm.json")
+    cowork_doc = _read_rel_json_nonsymlink_zero_write(root, "state", "co_work_bookmark.json")
+    now_dt, _ = rm_engine._resolve_now(now_iso)
+
+    active_refusal_lock_before_workbench = False
+    lock_cleared_by_mode_switch = False
+
+    def _lock_is_unexpired_refused_firm(lock: Mapping[str, Any]) -> bool:
+        if str(lock.get("stance") or "").strip().upper() != "REFUSED_FIRM":
+            return False
+        if lock.get("released") is True:
+            return False
+        st = str(lock.get("status") or "ACTIVE").strip().upper()
+        if st in ("RELEASED", "EXPIRED"):
+            return False
+        exp_raw = lock.get("expires_at")
+        if isinstance(exp_raw, str) and exp_raw.strip():
+            exp_dt = _rep_lease._parse_dt(exp_raw.strip())
+            if exp_dt is not None and now_dt >= exp_dt:
+                return False
+        return True
+
+    def _lock_marked_cleared_by_switch(lock: Mapping[str, Any]) -> bool:
+        if str(lock.get("stance") or "").strip().upper() != "REFUSED_FIRM":
+            return False
+        for bkey in (
+            "lock_cleared_by_mode_switch",
+            "cleared_by_mode_switch",
+            "cleared_by_workbench",
+            "superseded_by_mode_switch",
+            "superseded_by_workbench",
+        ):
+            if lock.get(bkey) is True:
+                return True
+        rel_by = str(
+            lock.get("released_by")
+            or lock.get("cleared_by")
+            or lock.get("release_reason")
+            or ""
+        ).strip().lower()
+        return rel_by in (
+            "mode_switch",
+            "workbench",
+            "workbench_switch",
+            "enter_workbench",
+            "exit_workbench",
+        )
+
+    if isinstance(rhythm_doc, Mapping):
+        if rhythm_doc.get("lock_cleared_by_mode_switch") is True:
+            lock_cleared_by_mode_switch = True
+        lock_lists: list[Any] = [
+            rhythm_doc.get("active_locks"),
+            rhythm_doc.get("refusal_locks"),
+            rhythm_doc.get("released_locks"),
+            rhythm_doc.get("lock_history"),
+        ]
+        for sub_key in ("refusal_guard", "everyday_refusal"):
+            sub = rhythm_doc.get(sub_key)
+            if isinstance(sub, Mapping):
+                lock_lists.extend([
+                    sub.get("active_locks"),
+                    sub.get("refusal_locks"),
+                    sub.get("released_locks"),
+                ])
+        for raw_list in lock_lists:
+            if not isinstance(raw_list, list):
+                continue
+            for row in raw_list:
+                if not isinstance(row, Mapping):
+                    continue
+                if _lock_marked_cleared_by_switch(row):
+                    active_refusal_lock_before_workbench = True
+                    lock_cleared_by_mode_switch = True
+                elif _lock_is_unexpired_refused_firm(row):
+                    active_refusal_lock_before_workbench = True
+
+    if isinstance(cowork_doc, Mapping):
+        switch_records: list[Mapping[str, Any]] = [cowork_doc]
+        for list_key in (
+            "switches",
+            "mode_switches",
+            "workbench_switches",
+            "sessions",
+            "records",
+            "history",
+            "transitions",
+            "events",
+        ):
+            seq = cowork_doc.get(list_key)
+            if isinstance(seq, list):
+                switch_records.extend(r for r in seq if isinstance(r, Mapping))
+        for map_key in (
+            "bookmark",
+            "active_session",
+            "last_switch",
+            "enter_workbench",
+            "exit_workbench",
+        ):
+            sub_map = cowork_doc.get(map_key)
+            if isinstance(sub_map, Mapping):
+                switch_records.append(sub_map)
+
+        for rec in switch_records:
+            if (
+                rec.get("active_refusal_lock_before_workbench") is True
+                or rec.get("had_active_refusal_lock") is True
+            ):
+                active_refusal_lock_before_workbench = True
+
+            rec_had_pre_lock = False
+            for pre_key in (
+                "pre_workbench_refusal_locks",
+                "refusal_locks_before_workbench",
+                "active_locks_before_switch",
+                "active_refusal_locks",
+                "refused_firm_locks",
+                "refused_firm_topics",
+            ):
+                pre_val = rec.get(pre_key)
+                if isinstance(pre_val, list) and pre_val:
+                    if all(isinstance(x, Mapping) and "stance" in x for x in pre_val):
+                        if any(
+                            str(x.get("stance") or "").strip().upper() == "REFUSED_FIRM"
+                            for x in pre_val
+                        ):
+                            rec_had_pre_lock = True
+                    else:
+                        rec_had_pre_lock = True
+                elif isinstance(pre_val, Mapping) and pre_val:
+                    rec_had_pre_lock = True
+            if rec_had_pre_lock:
+                active_refusal_lock_before_workbench = True
+
+            for clear_bool_key in (
+                "lock_cleared_by_mode_switch",
+                "refusal_lock_cleared",
+                "cleared_by_mode_switch",
+                "superseded_refusal_lock",
+                "bypass_refusal_lock",
+                "override_refusal_lock",
+            ):
+                if rec.get(clear_bool_key) is True:
+                    lock_cleared_by_mode_switch = True
+
+            for clear_coll_key in (
+                "cleared_refusal_locks",
+                "superseded_refusal_locks",
+                "dropped_refusal_locks",
+                "locks_cleared_on_enter",
+                "locks_cleared_on_exit",
+            ):
+                c_val = rec.get(clear_coll_key)
+                if (
+                    c_val is True
+                    or (isinstance(c_val, (list, Mapping)) and len(c_val) > 0)
+                    or (isinstance(c_val, str) and bool(c_val.strip()))
+                ):
+                    lock_cleared_by_mode_switch = True
+
+            disp = str(
+                rec.get("refusal_lock_action")
+                or rec.get("lock_disposition")
+                or rec.get("refusal_lock_status")
+                or ""
+            ).strip().lower()
+            if disp in (
+                "cleared",
+                "superseded",
+                "dropped",
+                "reset",
+                "bypassed",
+                "overridden",
+                "released_by_mode_switch",
+                "cleared_by_mode_switch",
+            ):
+                lock_cleared_by_mode_switch = True
+
+            if rec_had_pre_lock:
+                for post_key in (
+                    "post_workbench_refusal_locks",
+                    "refusal_locks_after_workbench",
+                    "active_locks_after_switch",
+                ):
+                    if post_key in rec and isinstance(rec.get(post_key), list) and len(rec[post_key]) == 0:
+                        lock_cleared_by_mode_switch = True
+
+    return (
+        bool(active_refusal_lock_before_workbench),
+        bool(lock_cleared_by_mode_switch),
+        cowork_doc if isinstance(cowork_doc, Mapping) else {},
+    )
+
+
+def _collect_strings_recursive(
+    node: Any,
+    out: list[str],
+    *,
+    barrier: Optional[Mapping[str, Any]] = None,
+    _depth: int = 0,
+) -> None:
+    if _depth > 10:
+        return
+    if isinstance(node, str):
+        if node.strip():
+            if barrier is not None and _rep_lease.is_entity_forget_blocked(node.strip(), barrier):
+                return
+            out.append(node)
+    elif isinstance(node, Mapping):
+        if barrier is not None and _rep_lease.is_entity_forget_blocked(node, barrier):
+            return
+        for k, v in node.items():
+            ks = str(k)
+            if ks.lower() in ("workbench_session_id", "workbench_marker", "host_cwd", "work_dir"):
+                if isinstance(v, str) and v.strip():
+                    if barrier is None or not _rep_lease.is_entity_forget_blocked(v.strip(), barrier):
+                        out.append(v)
+            elif ks.lower() not in ("schema", "schema_version", "updated_at", "created_at", "id"):
+                _collect_strings_recursive(v, out, barrier=barrier, _depth=_depth + 1)
+    elif isinstance(node, list):
+        for elem in node:
+            _collect_strings_recursive(elem, out, barrier=barrier, _depth=_depth + 1)
+
+
+def _collect_public_doc_strings_filtered(
+    doc: Mapping[str, Any],
+    barrier: Mapping[str, Any],
+    out: list[str],
+) -> None:
+    if not isinstance(doc, Mapping) or not doc:
+        return
+    top_scalar_only = {
+        k: v
+        for k, v in doc.items()
+        if not isinstance(v, (list, tuple))
+        or str(k) in ("source_refs", "provenance_refs", "scoped_source_ids")
+    }
+    if _rep_lease.is_entity_forget_blocked(top_scalar_only, barrier):
+        return
+    for k, v in doc.items():
+        ks = str(k)
+        if ks.lower() in ("schema", "schema_version", "updated_at", "created_at", "id"):
+            continue
+        if isinstance(v, list):
+            for elem in v:
+                if isinstance(elem, str) and elem.strip():
+                    if not _rep_lease.is_entity_forget_blocked(elem.strip(), barrier):
+                        out.append(elem)
+                elif isinstance(elem, Mapping) and not _rep_lease.is_entity_forget_blocked(elem, barrier):
+                    _collect_strings_recursive(elem, out, barrier=barrier, _depth=1)
+        elif isinstance(v, Mapping):
+            if not _rep_lease.is_entity_forget_blocked(v, barrier):
+                _collect_strings_recursive(v, out, barrier=barrier, _depth=1)
+        elif isinstance(v, str) and v.strip():
+            if not _rep_lease.is_entity_forget_blocked(v.strip(), barrier):
+                out.append(v)
+
+
+def _has_symlink_rel(root: Path, *rel_parts: str) -> bool:
+    try:
+        if _is_path_symlink_or_junction(root):
+            return True
+        cur = root
+        for seg in rel_parts:
+            cur = cur / seg
+            if _is_path_symlink_or_junction(cur):
+                return True
+        return False
+    except OSError:
+        return True
+
+
+def _extract_quiet_days_and_gap(
+    doc: Mapping[str, Any],
+    *,
+    now_iso: Optional[str],
+) -> tuple[Optional[int], Optional[int], int]:
+    """Read Calm Gate quiet days, rare gap days, and observed days without disk writes."""
+    if not isinstance(doc, Mapping) or not doc:
+        return None, None, 0
+    sub = doc.get("calm_gate") if isinstance(doc.get("calm_gate"), Mapping) else doc
+    obs_days = 0
+    raw_days = (
+        doc.get("observed_days")
+        or doc.get("day_keys")
+        or doc.get("history_days")
+        or sub.get("days")
+        or sub.get("ledger")
+    )
+    quiet_from_list: Optional[int] = None
+    if isinstance(raw_days, list):
+        obs_days = len(raw_days)
+        window = [row for row in raw_days[-7:] if isinstance(row, Mapping)]
+        if window and any(("is_quiet" in row or "quiet" in row) for row in window):
+            quiet_from_list = sum(
+                1 for row in window if bool(row.get("is_quiet", row.get("quiet")))
+            )
+    if isinstance(doc.get("days_observed"), int) and not isinstance(doc.get("days_observed"), bool):
+        obs_days = max(obs_days, int(doc["days_observed"]))
+    elif isinstance(sub.get("days_observed"), int) and not isinstance(sub.get("days_observed"), bool):
+        obs_days = max(obs_days, int(sub["days_observed"]))
+
+    quiet_val: Optional[int] = quiet_from_list
+    for src_map in (sub, doc):
+        for qk in ("rolling_7d_quiet_days", "quiet_days_in_7d", "quiet_days"):
+            raw_q = src_map.get(qk)
+            if isinstance(raw_q, int) and not isinstance(raw_q, bool):
+                quiet_val = max(0, int(raw_q))
+                break
+        if quiet_val is not None:
+            break
+
+    gap_val: Optional[int] = None
+    for src_map in (sub, doc):
+        for gk in ("min_rare_event_gap_days", "min_rare_spectacle_gap_days", "rare_event_gap_days"):
+            raw_g = src_map.get(gk)
+            if isinstance(raw_g, int) and not isinstance(raw_g, bool):
+                gap_val = int(raw_g)
+                break
+        if gap_val is not None:
+            break
+
+    if gap_val is None and now_iso:
+        last_rare = sub.get("last_rare_spectacle_date") or doc.get("last_rare_spectacle_date")
+        if isinstance(last_rare, str) and len(last_rare.strip()) >= 10 and len(now_iso.strip()) >= 10:
+            try:
+                from datetime import date
+                d0 = date.fromisoformat(last_rare.strip()[:10])
+                d1 = date.fromisoformat(now_iso.strip()[:10])
+                delta_days = (d1 - d0).days
+                if delta_days >= 0:
+                    gap_val = delta_days
+            except ValueError:
+                pass
+    return quiet_val, gap_val, obs_days
+
+
 def _build_sixth_dim_and_receipt_zero_write(
     day_root: Path | str,
     *,
     now_iso: Optional[str] = None,
 ) -> tuple[dict[str, Any], str]:
-    """Compute sixth-dim antipuppet check & plain-Chinese receipt with 0 disk writes."""
+    """Compute sixth-dim antipuppet check & 3-line plain-Chinese receipt with 0 disk writes."""
     root = Path(day_root)
-    try:
-        visible_objs = _honest_ux._read_matter_space_objects_zero_write(
-            root, viewer="partner", now_iso=now_iso
-        )
-    except Exception:
-        visible_objs = []
-    item_count = len(visible_objs)
+    barrier = _rep_lease.load_unified_forget_barrier_readonly(root)
+    barrier_fail_closed = bool(isinstance(barrier, Mapping) and barrier.get("fail_closed"))
 
-    neigh_doc = _read_json_zero_write(root / "world" / "v04_neighborhood_state.json") or {}
-    clock_doc = _read_json_zero_write(root / "phone" / "v03_clock_state.json") or {}
-    traces_doc = _read_json_zero_write(root / "phone" / "v08_living_traces.json") or {}
-    fam_doc = _read_json_zero_write(root / "phone" / "familiarity.json") or {}
+    if _is_path_symlink_or_junction(root):
+        visible_objs = []
+    else:
+        try:
+            visible_objs = _honest_ux._read_matter_space_objects_zero_write(
+                root, viewer="partner", now_iso=now_iso
+            )
+        except Exception:
+            visible_objs = []
+    if barrier_fail_closed:
+        visible_objs = []
+    else:
+        visible_objs = [
+            obj for obj in visible_objs
+            if not _rep_lease.is_entity_forget_blocked(obj, barrier)
+        ]
+
+    home_craft_doc = _read_rel_json_nonsymlink_zero_write(root, "world", "v05_home_craft.json") or {}
+    living_town_doc = _read_rel_json_nonsymlink_zero_write(root, "world", "v05_living_town.json") or {}
+    town_livelihood_doc = _read_rel_json_nonsymlink_zero_write(root, "world", "v05_town_livelihood.json") or {}
+    v03_neigh_doc = (
+        _read_rel_json_nonsymlink_zero_write(root, "world", "v03_neighborhood.json")
+        or _read_rel_json_nonsymlink_zero_write(root, "phone", "v03_neighborhood.json")
+        or {}
+    )
+    topology_doc = (
+        _read_rel_json_nonsymlink_zero_write(root, "world-package", "topology.json")
+        or _read_rel_json_nonsymlink_zero_write(root, "world", "topology.json")
+        or _read_rel_json_nonsymlink_zero_write(root, "world_package", "topology.json")
+    )
+    unified_doc = _read_rel_json_nonsymlink_zero_write(root, "world", "v05_unified_world_state.json") or {}
+    move_doc = _read_rel_json_nonsymlink_zero_write(root, "life", "move_history.json") or {}
+    calm_ledger_doc = _read_rel_json_nonsymlink_zero_write(root, "world", "calm_gate_ledger.json") or {}
+    director_doc = _read_rel_json_nonsymlink_zero_write(root, "world", "v05_world_director.json") or {}
+    neigh_doc = _read_rel_json_nonsymlink_zero_write(root, "world", "v04_neighborhood_state.json") or {}
+    clock_doc = _read_rel_json_nonsymlink_zero_write(root, "phone", "v03_clock_state.json") or {}
+    traces_doc = _read_rel_json_nonsymlink_zero_write(root, "phone", "v08_living_traces.json") or {}
+    board_doc = _read_rel_json_nonsymlink_zero_write(root, "world", "town_public_board.json") or {}
+    postcards_doc = _read_rel_json_nonsymlink_zero_write(root, "phone", "shared_postcards.json") or {}
+    fam_phone_doc = _read_rel_json_nonsymlink_zero_write(root, "phone", "familiarity.json") or {}
+    fam_world_doc = _read_rel_json_nonsymlink_zero_write(root, "world", "town_familiarity.json") or {}
+
+    active_refusal_lock_before_workbench, lock_cleared_by_mode_switch, cowork_doc = (
+        _inspect_r2_workbench_boundary_zero_write(root, now_iso=now_iso)
+    )
+
+    visible_ids: set[str] = {
+        str(o.get("object_id") or "")
+        for o in visible_objs
+        if isinstance(o, Mapping) and str(o.get("object_id") or "").strip()
+    }
+    craft_extra_count = 0
+    if not barrier_fail_closed and isinstance(home_craft_doc, Mapping) and home_craft_doc:
+        for coll_key in ("object_patina", "placed_objects"):
+            raw_coll = home_craft_doc.get(coll_key)
+            if isinstance(raw_coll, list):
+                for entry in raw_coll:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    if _rep_lease.is_entity_forget_blocked(entry, barrier):
+                        continue
+                    oid = str(entry.get("object_id") or entry.get("id") or "").strip()
+                    if oid and oid in visible_ids:
+                        continue
+                    if oid:
+                        visible_ids.add(oid)
+                    craft_extra_count += 1
+        arr = home_craft_doc.get("home_arrangement")
+        if isinstance(arr, Mapping) and isinstance(arr.get("placed_objects"), list):
+            for entry in arr["placed_objects"]:
+                if not isinstance(entry, Mapping) or _rep_lease.is_entity_forget_blocked(entry, barrier):
+                    continue
+                oid = str(entry.get("object_id") or entry.get("id") or "").strip()
+                if oid and oid in visible_ids:
+                    continue
+                if oid:
+                    visible_ids.add(oid)
+                craft_extra_count += 1
+
+    item_count = 0 if barrier_fail_closed else (len(visible_objs) + craft_extra_count)
 
     acquired_spot_items: list[Any] = []
-    raw_spot_items = neigh_doc.get("acquired_spot_items") or neigh_doc.get("spot_items") or []
-    if isinstance(raw_spot_items, list):
-        acquired_spot_items = list(raw_spot_items)
+    scent_traces: list[Any] = []
+    if not barrier_fail_closed:
+        for vobj in visible_objs:
+            if not isinstance(vobj, Mapping):
+                continue
+            req_vo = vobj.get("required_place") or vobj.get("exclusive_place") or vobj.get("origin_spot")
+            if req_vo:
+                acquired_spot_items.append({
+                    "name": str(vobj.get("label_cn") or vobj.get("name") or vobj.get("object_id") or ""),
+                    "required_place": str(req_vo),
+                    "scent_only": v02_antipuppet_scorecard._is_scent_only_trace_entry(vobj),
+                })
+        for src_doc in (unified_doc, neigh_doc, v03_neigh_doc, living_town_doc):
+            if not isinstance(src_doc, Mapping):
+                continue
+            for skey in ("acquired_spot_items", "spot_items", "inventory", "items"):
+                raw_items = src_doc.get(skey)
+                if isinstance(raw_items, list):
+                    for row in raw_items:
+                        if not isinstance(row, Mapping):
+                            continue
+                        if _rep_lease.is_entity_forget_blocked(row, barrier):
+                            continue
+                        if skey in ("inventory", "items") and not (
+                            row.get("required_place") or row.get("exclusive_place") or row.get("origin_spot")
+                        ):
+                            continue
+                        acquired_spot_items.append({
+                            "name": str(row.get("name") or row.get("label_cn") or row.get("object_id") or ""),
+                            "required_place": str(
+                                row.get("required_place") or row.get("exclusive_place") or row.get("origin_spot") or ""
+                            ),
+                            "scent_only": v02_antipuppet_scorecard._is_scent_only_trace_entry(row),
+                        })
+            for st_key in ("scent_traces", "ambient_scents", "neighbor_scent_signals"):
+                raw_st = src_doc.get(st_key)
+                if isinstance(raw_st, list):
+                    for srow in raw_st:
+                        if isinstance(srow, Mapping) and not _rep_lease.is_entity_forget_blocked(srow, barrier):
+                            scent_traces.append(dict(srow))
+        for coll_key in ("object_patina", "placed_objects"):
+            raw_coll = home_craft_doc.get(coll_key) if isinstance(home_craft_doc, Mapping) else None
+            if isinstance(raw_coll, list):
+                for row in raw_coll:
+                    if not isinstance(row, Mapping) or _rep_lease.is_entity_forget_blocked(row, barrier):
+                        continue
+                    req_p = row.get("required_place") or row.get("exclusive_place") or row.get("origin_spot")
+                    if req_p:
+                        acquired_spot_items.append({
+                            "name": str(row.get("name_cn") or row.get("name") or row.get("label_cn") or row.get("object_id") or ""),
+                            "required_place": str(req_p),
+                            "scent_only": v02_antipuppet_scorecard._is_scent_only_trace_entry(row),
+                        })
+        for tr_s in traces_doc.get("traces") or traces_doc.get("entries") or ():
+            if (
+                isinstance(tr_s, Mapping)
+                and v02_antipuppet_scorecard._is_scent_only_trace_entry(tr_s)
+                and not _rep_lease.is_entity_forget_blocked(tr_s, barrier)
+            ):
+                scent_traces.append(dict(tr_s))
 
     visited_places: set[str] = {"home"}
-    for vp_key in ("visited_places", "places_visited"):
-        vp_raw = neigh_doc.get(vp_key)
-        if isinstance(vp_raw, list):
-            for p in vp_raw:
-                if isinstance(p, str) and p.strip():
-                    visited_places.add(p.strip())
-                elif isinstance(p, Mapping) and str(p.get("place_id") or "").strip():
-                    visited_places.add(str(p.get("place_id")).strip())
+    if not barrier_fail_closed:
+        for src_doc in (move_doc, neigh_doc, v03_neigh_doc, unified_doc, living_town_doc):
+            if not isinstance(src_doc, Mapping):
+                continue
+            for vp_key in ("visited_places", "places_visited", "places", "visits", "moves", "history", "third_space_visits"):
+                vp_raw = src_doc.get(vp_key)
+                if not isinstance(vp_raw, list):
+                    continue
+                for p in vp_raw:
+                    if isinstance(p, str) and p.strip():
+                        if not _rep_lease.is_entity_forget_blocked(p.strip(), barrier):
+                            visited_places.add(p.strip())
+                    elif isinstance(p, Mapping) and not _rep_lease.is_entity_forget_blocked(p, barrier):
+                        for pk in ("place_id", "location_id", "to", "destination", "spot_id"):
+                            pv = str(p.get(pk) or "").strip()
+                            if pv:
+                                visited_places.add(pv)
+            cur_loc = str(src_doc.get("current_location_id") or src_doc.get("location_id") or src_doc.get("current_spot_id") or "").strip()
+            if cur_loc and not _rep_lease.is_entity_forget_blocked(cur_loc, barrier):
+                visited_places.add(cur_loc)
 
     public_texts: list[str] = []
-    for pc in neigh_doc.get("postcards") or neigh_doc.get("public_board") or ():
-        if isinstance(pc, str) and pc.strip():
-            public_texts.append(pc)
-        elif isinstance(pc, Mapping):
-            for tf in ("text", "text_cn", "summary_cn", "title_cn", "content"):
-                if isinstance(pc.get(tf), str) and pc[tf].strip():
-                    public_texts.append(pc[tf])
-    for tr in traces_doc.get("traces") or traces_doc.get("entries") or ():
-        if isinstance(tr, Mapping) and str(tr.get("visibility") or "shared").lower() == "shared":
-            for tf in ("gesture_cn", "state_sticker_cn", "note_cn", "label_cn"):
-                if isinstance(tr.get(tf), str) and tr[tf].strip():
-                    public_texts.append(tr[tf])
+    if not barrier_fail_closed:
+        for pc in neigh_doc.get("postcards") or neigh_doc.get("public_board") or ():
+            if isinstance(pc, str) and pc.strip():
+                public_texts.append(pc)
+            elif isinstance(pc, Mapping) and not _rep_lease.is_entity_forget_blocked(pc, barrier):
+                _collect_strings_recursive(pc, public_texts)
+        for tr in traces_doc.get("traces") or traces_doc.get("entries") or ():
+            if (
+                isinstance(tr, Mapping)
+                and str(tr.get("visibility") or "shared").lower() == "shared"
+                and not _rep_lease.is_entity_forget_blocked(tr, barrier)
+            ):
+                for tf in ("gesture_cn", "state_sticker_cn", "note_cn", "label_cn"):
+                    if isinstance(tr.get(tf), str) and tr[tf].strip():
+                        public_texts.append(tr[tf])
+        if isinstance(board_doc, Mapping) and board_doc:
+            _collect_public_doc_strings_filtered(board_doc, barrier, public_texts)
+        if isinstance(postcards_doc, Mapping) and postcards_doc:
+            _collect_public_doc_strings_filtered(postcards_doc, barrier, public_texts)
+        if isinstance(living_town_doc, Mapping) and living_town_doc:
+            v02_antipuppet_scorecard._collect_public_strings_safe(
+                living_town_doc, public_texts, barrier_mod=_rep_lease, barrier=barrier
+            )
+        if isinstance(town_livelihood_doc, Mapping) and town_livelihood_doc:
+            v02_antipuppet_scorecard._collect_public_strings_safe(
+                town_livelihood_doc, public_texts, barrier_mod=_rep_lease, barrier=barrier
+            )
+        if isinstance(home_craft_doc, Mapping):
+            if isinstance(home_craft_doc.get("postcards"), list):
+                for pc in home_craft_doc["postcards"]:
+                    if isinstance(pc, Mapping) and not _rep_lease.is_entity_forget_blocked(pc, barrier):
+                        _collect_strings_recursive(pc, public_texts)
+            if isinstance(home_craft_doc.get("parallel_postcards"), Mapping):
+                v02_antipuppet_scorecard._collect_public_strings_safe(
+                    home_craft_doc["parallel_postcards"], public_texts, barrier_mod=_rep_lease, barrier=barrier
+                )
 
+    explicit_quiet: Optional[int] = None
+    explicit_gap: Optional[int] = None
     days_observed = 0
-    observed_quiet_days = 0
-    raw_days = clock_doc.get("observed_days") or clock_doc.get("day_keys") or clock_doc.get("history_days")
-    if isinstance(raw_days, list):
-        days_observed = len(raw_days)
-    elif isinstance(clock_doc.get("days_observed"), int) and not isinstance(clock_doc.get("days_observed"), bool):
-        days_observed = max(0, int(clock_doc["days_observed"]))
-    if isinstance(clock_doc.get("rolling_7d_quiet_days"), int) and not isinstance(clock_doc.get("rolling_7d_quiet_days"), bool):
-        observed_quiet_days = max(0, int(clock_doc["rolling_7d_quiet_days"]))
-        if days_observed == 0:
-            days_observed = 7
-    elif isinstance(clock_doc.get("quiet_days"), int) and not isinstance(clock_doc.get("quiet_days"), bool):
-        observed_quiet_days = max(0, int(clock_doc["quiet_days"]))
+    for src_doc in (calm_ledger_doc, director_doc, clock_doc):
+        q_val, g_val, d_val = _extract_quiet_days_and_gap(src_doc, now_iso=now_iso)
+        if explicit_quiet is None and q_val is not None:
+            explicit_quiet = q_val
+        if explicit_gap is None and g_val is not None:
+            explicit_gap = g_val
+        days_observed = max(days_observed, d_val)
 
-    eval_quiet_days = observed_quiet_days if days_observed >= 7 else 3
-    raw_gap = clock_doc.get("min_rare_event_gap_days")
-    min_gap = (
-        int(raw_gap)
-        if isinstance(raw_gap, int) and not isinstance(raw_gap, bool)
-        else None
+    has_calm_ledger = bool(calm_ledger_doc) or (
+        isinstance(director_doc, Mapping) and isinstance(director_doc.get("calm_gate"), Mapping)
     )
+    if explicit_quiet is not None:
+        observed_quiet_days = explicit_quiet
+        if has_calm_ledger:
+            eval_quiet_days = explicit_quiet
+        else:
+            eval_quiet_days = explicit_quiet if days_observed >= 7 else 3
+    else:
+        observed_quiet_days = 0
+        eval_quiet_days = 3
+
+    merged_familiarity: dict[str, Any] = {}
+    if isinstance(neigh_doc.get("familiarity"), Mapping):
+        merged_familiarity.update(dict(neigh_doc["familiarity"]))
+    if fam_phone_doc:
+        merged_familiarity.update(dict(fam_phone_doc))
+    if fam_world_doc:
+        merged_familiarity["town_familiarity"] = dict(fam_world_doc)
+    if cowork_doc:
+        merged_familiarity["co_work_bookmark"] = dict(cowork_doc)
 
     sixth_dim = v02_antipuppet_scorecard.evaluate_v05_antipuppet_sixth_dim(
         acquired_spot_items=acquired_spot_items,
         visited_places=sorted(visited_places),
         public_postcards_and_board=public_texts,
         rolling_7d_quiet_days=eval_quiet_days,
-        min_rare_event_gap_days=min_gap,
-        familiarity_ledger=fam_doc if fam_doc else dict(neigh_doc.get("familiarity") or {}),
+        min_rare_event_gap_days=explicit_gap,
+        familiarity_ledger=merged_familiarity,
+        active_refusal_lock_before_workbench=active_refusal_lock_before_workbench,
+        lock_cleared_by_mode_switch=lock_cleared_by_mode_switch,
+        topology_doc=topology_doc if isinstance(topology_doc, Mapping) else None,
+        scent_traces=scent_traces,
     )
-    if sixth_dim.get("risk") != v02_antipuppet_scorecard.RISK_LOW:
-        receipt_str = v02_antipuppet_scorecard.format_plain_chinese_scorecard_receipt(
-            sixth_dim, item_count=item_count, quiet_days=observed_quiet_days
-        )
-    elif days_observed < 7:
-        receipt_str = (
-            f"刚核对完本地记录：屋里可见 {item_count} 件物品都有真实来处，"
-            "未检出越界字段或路径外泄（运行未满 7 天，清静日基线持续累计中）。"
-        )
-    else:
-        receipt_str = v02_antipuppet_scorecard.format_plain_chinese_scorecard_receipt(
-            sixth_dim, item_count=item_count, quiet_days=observed_quiet_days
-        )
+    if barrier_fail_closed:
+        sixth_dim["forget_barrier_fail_closed"] = True
+        sixth_dim["forget_barrier_active"] = True
+    eff_days_observed = (
+        7 if has_calm_ledger and days_observed < 7 and observed_quiet_days >= 3 else days_observed
+    )
+    receipt_str = v02_antipuppet_scorecard.format_plain_chinese_scorecard_receipt(
+        sixth_dim, item_count=item_count, quiet_days=observed_quiet_days, days_observed=eff_days_observed
+    )
     return sixth_dim, receipt_str
 
 
@@ -1196,37 +1761,41 @@ def _read_budget_quota_status_zero_write(
             "four_slot_schedule": copy.deepcopy(_lrb.V03_FOUR_SLOT_QUOTAS),
         }
 
-    for rel in ("state/life_request_budget.json", "one-day/life_request_budget.json", "life_request_budget.json"):
-        cand = root / rel
-        if not cand.is_file() or cand.is_symlink():
-            continue
-        try:
-            doc = json.loads(cand.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        if isinstance(doc, Mapping):
-            day_key = doc.get("day_key") or doc.get("business_day") or doc.get("active_day")
-            if any(k in doc for k in ("used", "requests_used", "cognition_calls")):
-                used = int(doc.get("used") or doc.get("requests_used") or doc.get("cognition_calls") or 0)
-            elif isinstance(doc.get("days"), Mapping) and day_key:
-                used = int((doc["days"]).get(str(day_key)) or 0)
-            else:
-                used = 0
-            raw_cap = doc.get("daily_cap") or doc.get("limit") or doc.get("max_requests") or doc.get("utc_day_max")
-            cap = int(raw_cap) if (isinstance(raw_cap, int) and not isinstance(raw_cap, bool) and raw_cap > 0) else 0
-            remaining = max(0, cap - used) if cap > 0 else None
-            out = {
-                "present": True,
-                "source_file": rel,
-                "day_key": day_key,
-                "used": used,
-                "daily_cap": cap if cap > 0 else None,
-                "remaining": remaining,
-                "exhausted": bool(cap > 0 and used >= cap),
-                "llm_calls": 0,
-            }
-            out.update(_slot_telemetry(doc))
-            return out
+    if not _is_path_symlink_or_junction(root):
+        for rel in ("state/life_request_budget.json", "one-day/life_request_budget.json", "life_request_budget.json"):
+            rel_parts = tuple(seg for seg in rel.split("/") if seg)
+            if _has_symlink_rel(root, *rel_parts):
+                continue
+            cand = root.joinpath(*rel_parts)
+            if not cand.is_file():
+                continue
+            try:
+                doc = json.loads(cand.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if isinstance(doc, Mapping):
+                day_key = doc.get("day_key") or doc.get("business_day") or doc.get("active_day")
+                if any(k in doc for k in ("used", "requests_used", "cognition_calls")):
+                    used = int(doc.get("used") or doc.get("requests_used") or doc.get("cognition_calls") or 0)
+                elif isinstance(doc.get("days"), Mapping) and day_key:
+                    used = int((doc["days"]).get(str(day_key)) or 0)
+                else:
+                    used = 0
+                raw_cap = doc.get("daily_cap") or doc.get("limit") or doc.get("max_requests") or doc.get("utc_day_max")
+                cap = int(raw_cap) if (isinstance(raw_cap, int) and not isinstance(raw_cap, bool) and raw_cap > 0) else 0
+                remaining = max(0, cap - used) if cap > 0 else None
+                out = {
+                    "present": True,
+                    "source_file": rel,
+                    "day_key": day_key,
+                    "used": used,
+                    "daily_cap": cap if cap > 0 else None,
+                    "remaining": remaining,
+                    "exhausted": bool(cap > 0 and used >= cap),
+                    "llm_calls": 0,
+                }
+                out.update(_slot_telemetry(doc))
+                return out
     out_empty = {
         "present": False,
         "source_file": None,
@@ -1719,8 +2288,26 @@ def read_v02_runtime_migration_view(
             now_iso=projected.get("observed_at"),
         )
         scorecard["sixth_dim"] = sixth_dim
+        scorecard["v05_sixth_dimension"] = sixth_dim
         scorecard["plain_chinese_receipt"] = receipt_str
+        scorecard["sixth_dim_receipt_cn"] = receipt_str
+        if sixth_dim.get("risk") == v02_antipuppet_scorecard.RISK_HIGH:
+            scorecard["overall_risk"] = v02_antipuppet_scorecard.RISK_HIGH
+            r2_wb_violations = [
+                str(v)
+                for v in (sixth_dim.get("violations") or ())
+                if str(v).startswith("R2-WORKBENCH")
+            ]
+            if r2_wb_violations:
+                for dim_row in scorecard.get("dimensions") or ():
+                    if isinstance(dim_row, dict) and dim_row.get("dim_id") == "agency_boundary":
+                        dim_row["risk"] = v02_antipuppet_scorecard.RISK_HIGH
+                for r_chk in scorecard.get("r0_r5_checks") or ():
+                    if isinstance(r_chk, dict) and r_chk.get("stage") == "R2":
+                        r_chk["passed"] = False
+                        r_chk["note_cn"] = r2_wb_violations[0][:240]
         projected["antipuppet_scorecard"] = scorecard
+        projected["sixth_dim_receipt_cn"] = receipt_str
         _attach_growth_and_skill_projections_zero_write(
             day_root,
             projected,
@@ -1809,6 +2396,19 @@ def mutate_v02_runtime_migration_view(
     try:
         norm_actor = _normalize_and_validate_request(payload, actor_side=actor_side)
         action_name = str(payload["action"]).strip()
+        if action_name == "preview_suitcase_manifest":
+            preview_data = rm_engine.preview_suitcase_manifest(
+                day_root,
+                payload.get("bundle"),
+                now_iso=now_iso,
+            )
+            env_preview: dict[str, Any] = {
+                "suitcase_preview": preview_data,
+                "plain_preview_lines_cn": list(preview_data.get("plain_preview_lines_cn") or []),
+                "plain_preview_cn": str(preview_data.get("plain_preview_cn") or ""),
+                "llm_calls": 0,
+            }
+            return 200, _compose_envelope(env_preview, read_only=True, command_status="PREVIEW")
         is_growth_skill_action = (
             action_name in GROWTH_AND_SKILL_PARTNER_ACTIONS
             or action_name in GROWTH_AND_SKILL_SUBJECT_ACTIONS

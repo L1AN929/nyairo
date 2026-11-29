@@ -159,7 +159,7 @@ class PhoneSurfaceWiring(unittest.TestCase):
 
 class LivedContextWiring(unittest.TestCase):
     def test_max_lived_context_chars_unchanged(self):
-        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 2800)
 
     def test_witnessed_empty_cue_surfaces_and_is_capped(self):
         doc = {

@@ -333,7 +333,7 @@ class TestV02Step12LiveWiring(unittest.TestCase):
     def test_04_phone_tool_invariants_and_newly_unlocked_v02_subject_actions(self) -> None:
         self.assertEqual(len(phone_tool.LIFE_UPDATE_SURFACES), 37)
         self.assertEqual(_load_chiyo_guidance_len(), 1199)
-        self.assertEqual(lived_context_bridge.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lived_context_bridge.MAX_LIVED_CONTEXT_CHARS, 2800)
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

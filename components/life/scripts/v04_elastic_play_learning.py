@@ -43,6 +43,14 @@ ALLOWED_PREFERENCE_SCOPES: frozenset[str] = frozenset({
     "partner_explanation",
     "work_revision",
     "world_claim_reported",
+    "work_note",
+})
+
+#: Scopes that are strictly protected from external rule injection.
+PRIVATE_STORY_PROTECTED_SCOPES: frozenset[str] = frozenset({
+    "private_story",
+    "casual_chat",
+    "diary",
 })
 
 ALLOWED_GAME_KINDS: frozenset[str] = frozenset({
@@ -410,6 +418,194 @@ def _clean_multiline(val: Any, *, max_len: int = 600, field_name: str = "field")
 
 def _short_hash(seed: str) -> str:
     return hashlib.sha256(seed.encode("utf-8")).hexdigest()[:10]
+
+
+#: Ch.78 shared-notebook outline card bounds (all fields optional / backward compatible).
+OUTLINE_CARD_MAX_POINTS = 6
+OUTLINE_CARD_MAX_NOTES = 6
+
+
+def _parse_outline_card_fields(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate optional ``premise_cn`` / ``settled_points`` / ``open_slot_cn`` / ``divergent_notes``."""
+    card: dict[str, Any] = {}
+    for key, max_len in (("premise_cn", 160), ("open_slot_cn", 160)):
+        raw = payload.get(key)
+        if raw is None:
+            continue
+        if not isinstance(raw, str):
+            raise V04ValidationError("INVALID_FIELDS", f"{key} must be a string")
+        if raw.strip():
+            card[key] = _clean_line(raw, max_len=max_len, field_name=key)
+    raw_points = payload.get("settled_points")
+    if raw_points is not None:
+        if not isinstance(raw_points, list) or len(raw_points) > OUTLINE_CARD_MAX_POINTS:
+            raise V04ValidationError(
+                "INVALID_FIELDS", f"settled_points must be a list of <= {OUTLINE_CARD_MAX_POINTS} strings"
+            )
+        points = [_clean_line(p, max_len=120, field_name="settled_points") for p in raw_points]
+        if points:
+            card["settled_points"] = points
+    raw_notes = payload.get("divergent_notes")
+    if raw_notes is not None:
+        if not isinstance(raw_notes, list) or len(raw_notes) > OUTLINE_CARD_MAX_NOTES:
+            raise V04ValidationError(
+                "INVALID_FIELDS", f"divergent_notes must be a list of <= {OUTLINE_CARD_MAX_NOTES} items"
+            )
+        notes: list[dict[str, str]] = []
+        for item in raw_notes:
+            if isinstance(item, str):
+                notes.append({"author": "", "note_cn": _clean_line(item, max_len=160, field_name="divergent_notes")})
+            elif isinstance(item, Mapping):
+                author = str(item.get("author") or item.get("author_side") or "").strip()
+                if author not in ("", "partner", "subject"):
+                    raise V04ValidationError("INVALID_FIELDS", "divergent_notes.author must be partner or subject")
+                notes.append({
+                    "author": author,
+                    "note_cn": _clean_line(
+                        item.get("note_cn") if "note_cn" in item else item.get("text"),
+                        max_len=160,
+                        field_name="divergent_notes.note_cn",
+                    ),
+                })
+            else:
+                raise V04ValidationError("INVALID_FIELDS", "divergent_notes items must be strings or objects")
+        if notes:
+            # Divergence is preserved side by side; nothing is merged or scored.
+            card["divergent_notes"] = notes
+    return card
+
+
+# ---------------------------------------------------------------------------
+# Wave 56: heartbeat maintenance (day-direction rollover, offline pause, stale game)
+# ---------------------------------------------------------------------------
+
+TEMP_GAME_STALE_MINUTES = 15
+_ROLLOVER_ACTIVE_STATUSES: frozenset[str] = frozenset({"active", "yielded_naturally"})
+_OFFLINE_PAUSE_NOTICE_CN = "那段时间没有连着发生，先停在这里，不用替它补写完。"
+
+
+def _plan_elastic_play_maintenance(
+    state: Mapping[str, Any],
+    now_dt: datetime,
+    *,
+    host_gap_detected: bool,
+) -> list[str]:
+    """Pure planner: which maintenance steps apply (never mutates ``state``)."""
+    steps: list[str] = []
+    dd = state.get("day_direction") if isinstance(state.get("day_direction"), Mapping) else {}
+    has_dir = bool(str(dd.get("direction") or "").strip() or dd.get("optional_directions") or str(dd.get("current_focus") or "").strip())
+    dd_status = str(dd.get("status") or "").strip().lower()
+    dd_stage = str(dd.get("direction_stage") or "").strip().lower()
+    if has_dir and dd_status in _ROLLOVER_ACTIVE_STATUSES:
+        raw_upd = dd.get("updated_at")
+        upd_dt = parse_iso_moment(str(raw_upd)) if isinstance(raw_upd, str) and raw_upd.strip() else None
+        if upd_dt is not None and upd_dt.astimezone(DEFAULT_TZ).date() < now_dt.astimezone(DEFAULT_TZ).date():
+            steps.append("fade_rollover")
+    if host_gap_detected and dd_stage == "in_progress" and "fade_rollover" not in steps:
+        steps.append("pause_offline")
+    tg = state.get("temporary_game") if isinstance(state.get("temporary_game"), Mapping) else {}
+    if bool(tg.get("active")):
+        raw_exp = tg.get("expires_at")
+        raw_start = tg.get("started_at")
+        exp_dt: Optional[datetime] = None
+        if isinstance(raw_exp, str) and raw_exp.strip():
+            exp_dt = parse_iso_moment(raw_exp)
+        elif isinstance(raw_start, str) and raw_start.strip():
+            exp_dt = parse_iso_moment(raw_start) + timedelta(minutes=TEMP_GAME_STALE_MINUTES)
+        if exp_dt is not None and now_dt >= exp_dt:
+            steps.append("expire_game")
+    return steps
+
+
+def tick_v04_elastic_play_maintenance(
+    day_root: Path | str,
+    *,
+    now_iso: Optional[str] = None,
+    host_gap_detected: bool = False,
+) -> dict[str, Any]:
+    """Heartbeat maintenance for ``phone/v04_elastic_play.json`` (``llm_calls == 0``).
+
+    - Gently fades a prior-date ``day_direction`` (``status="faded_rollover"``, ``failure_count=0``,
+      ``guilt_debt=0``; never backfilled as done).
+    - Marks an ``in_progress`` direction ``paused_offline`` when ``host_gap_detected``.
+    - Expires a stale (> 15 min) ``temporary_game`` session naturally.
+
+    100% zero-write when the state file is absent, the Forget Barrier fails closed, or nothing
+    needs rollover / expiry / pause.
+    """
+    root = Path(day_root)
+    now_dt = parse_iso_moment(now_iso)
+    eff_now = format_wall_iso(now_dt)
+    base: dict[str, Any] = {
+        "ok": True,
+        "status": "skipped",
+        "changed": False,
+        "steps": [],
+        "llm_calls": 0,
+    }
+    path = elastic_play_state_path(root)
+    try:
+        if root.is_symlink() or (root / "phone").is_symlink() or path.is_symlink():
+            return {**base, "status": "symlink_refused"}
+        if not path.is_file():
+            return {**base, "status": "skipped_absent"}
+    except OSError:
+        return {**base, "status": "skipped_absent"}
+    try:
+        try:
+            from . import v02_representation_lease_forget as _rlf_mt
+        except ImportError:
+            import v02_representation_lease_forget as _rlf_mt  # type: ignore[no-redef]
+        barrier = _rlf_mt.load_unified_forget_barrier_readonly(root)
+    except Exception:
+        return {**base, "status": "fail_closed"}
+    if not isinstance(barrier, Mapping) or bool(barrier.get("fail_closed")):
+        return {**base, "status": "fail_closed"}
+    try:
+        pre_state, exists = read_stored_elastic_play_zero_write(root, now_iso=eff_now)
+    except V04ElasticPlayError:
+        return {**base, "status": "unreadable"}
+    if not exists or not _plan_elastic_play_maintenance(pre_state, now_dt, host_gap_detected=bool(host_gap_detected)):
+        return {**base, "status": "nothing_due"}
+
+    with _tx.state_file_lock(path):
+        state, exists = read_stored_elastic_play_zero_write(root, now_iso=eff_now)
+        steps = _plan_elastic_play_maintenance(state, now_dt, host_gap_detected=bool(host_gap_detected)) if exists else []
+        if not steps:
+            return {**base, "status": "nothing_due"}
+        if "fade_rollover" in steps:
+            dd = state["day_direction"]
+            dd["status"] = "faded_rollover"
+            dd["direction_stage"] = "faded_rollover"
+            dd["failure_count"] = 0
+            dd["guilt_debt"] = 0
+            dd["backfilled_to_diary"] = False
+            dd["faded_at"] = eff_now
+            dd["updated_at"] = eff_now
+        if "pause_offline" in steps:
+            dd = state["day_direction"]
+            dd["direction_stage"] = "paused_offline"
+            dd["offline_gap_notice"] = str(dd.get("offline_gap_notice") or "") or _OFFLINE_PAUSE_NOTICE_CN
+            dd["failure_count"] = 0
+            dd["guilt_debt"] = 0
+            dd["backfilled_to_diary"] = False
+            dd["updated_at"] = eff_now
+        if "expire_game" in steps:
+            tg = state["temporary_game"]
+            tg["active"] = False
+            tg["status"] = "expired_naturally"
+            tg["expired_at"] = eff_now
+        state["revision"] = int(state.get("revision") or 0) + 1
+        state["updated_at"] = eff_now
+        _atomic_write_state(root, state)
+    return {
+        **base,
+        "status": "advanced",
+        "changed": True,
+        "steps": steps,
+        "revision": int(state["revision"]),
+        "host_gap_detected": bool(host_gap_detected),
+    }
 
 
 def _slug_token(value: Any, *, fallback: str = "project") -> str:
@@ -793,6 +989,7 @@ def project_v04_elastic_play(
         ),
         "grounded_alternatives": copy.deepcopy(list(state.get("grounded_alternatives") or [])),
         "admin_world_edits": copy.deepcopy(list(state.get("admin_world_edits") or [])),
+        "tiebreaker_lots": copy.deepcopy(list(state.get("tiebreaker_lots") or [])),
         "llm_calls": 0,
     }
     if has_subject_capability:
@@ -1593,7 +1790,25 @@ def _apply_elastic_play_mutation_locked(
     # 2. Both sides: Shared Notebook with non-destructive concurrent branch preservation (Ch. 46)
     elif action == "append_shared_notebook":
         raw_txt = payload.get("text") if "text" in payload else payload.get("body")
+        outline_card = _parse_outline_card_fields(payload)
+        if (not isinstance(raw_txt, str) or not raw_txt.strip()) and outline_card.get("premise_cn"):
+            raw_txt = outline_card["premise_cn"]
         text = _clean_multiline(raw_txt, max_len=500, field_name="text")
+
+        # Optional sketch reference and caption.
+        sketch_ref = ""
+        if isinstance(payload.get("sketch_ref"), str) and payload["sketch_ref"].strip():
+            sr = payload["sketch_ref"].strip()
+            if len(sr) > 96:
+                raise V04ValidationError("INVALID_FIELDS", "sketch_ref must be <= 96 characters")
+            sketch_ref = sr
+        sketch_caption_cn = ""
+        if isinstance(payload.get("sketch_caption_cn"), str) and payload["sketch_caption_cn"].strip():
+            sc = payload["sketch_caption_cn"].strip()
+            if len(sc) > 80:
+                raise V04ValidationError("INVALID_FIELDS", "sketch_caption_cn must be <= 80 characters")
+            sketch_caption_cn = sc
+
         sn = state["shared_notebook"]
         cur_head = int(sn.get("head_revision") or 0)
         exp_head = payload.get("expected_head_revision")
@@ -1623,7 +1838,22 @@ def _apply_elastic_play_mutation_locked(
             "head_revision": new_head,
             "branch_id": branch_id,
             "created_at": eff_now,
+            # No-deadline projection: explicitly strip deadline/waiting fields.
+            "has_deadline": False,
+            "waiting_days_tracked": False,
+            "nag_prompt": "",
         }
+        # Explicitly reject/strip deadline-related payload keys.
+        for forbidden_key in ("due_date", "waiting_days", "overdue_days"):
+            entry.pop(forbidden_key, None)
+        if sketch_ref:
+            entry["sketch_ref"] = sketch_ref
+        if sketch_caption_cn:
+            entry["sketch_caption_cn"] = sketch_caption_cn
+        if outline_card:
+            # Ch.78 optional outline card: backward compatible, only present when supplied.
+            entry.update(copy.deepcopy(outline_card))
+            sn["outline_card"] = {**copy.deepcopy(outline_card), "entry_id": entry["entry_id"], "updated_at": eff_now}
         entries = list(sn.get("entries") or [])
         entries.append(entry)
         sn["entries"] = entries[-64:]
@@ -1892,6 +2122,12 @@ def _apply_elastic_play_mutation_locked(
     # 6. Both sides: Scoped Preference Teaching — never bleeds into private writing (Ch. 48)
     elif action == "teach_scoped_preference":
         scope = str(payload.get("scope") or "").strip().lower()
+        # Reject attempts to inject rules into protected private scopes.
+        if scope in PRIVATE_STORY_PROTECTED_SCOPES:
+            raise V04ConflictError(
+                "PRIVATE_STORY_SCOPE_PROTECTED",
+                "个人故事、私密日记与日常闲聊保留原本笔法，不接受外部规矩改写",
+            )
         if scope not in ALLOWED_PREFERENCE_SCOPES:
             raise V04ValidationError("INVALID_FIELDS", f"Invalid preference scope: {scope!r}")
         raw_inst = payload.get("instruction") if "instruction" in payload else payload.get("preference")
@@ -1908,6 +2144,8 @@ def _apply_elastic_play_mutation_locked(
             "taught_by": actor_side,
             "status": "active",
             "applies_to_private_writing": False,
+            "applies_to_casual_chat": False,
+            "locked_scope": scope,
             "updated_at": eff_now,
         })
         state["scoped_preferences"] = prefs[:12]
@@ -2407,6 +2645,76 @@ def _apply_elastic_play_mutation_locked(
         })
         state["admin_world_edits"] = edits[:MAX_ADMIN_WORLD_EDITS]
 
+    # 14. Both sides: Ch.115 tiebreaker lot draw + tear (window_umbrella / paper_ball)
+    elif action == "draw_tiebreaker_lot":
+        option_a = _clean_line(payload.get("option_a"), max_len=80, field_name="option_a")
+        option_b = _clean_line(payload.get("option_b"), max_len=80, field_name="option_b")
+        if option_a == option_b:
+            raise V04ValidationError("INVALID_FIELDS", "option_a and option_b must differ")
+        method = str(payload.get("method") or "paper_ball").strip()
+        if method not in ("window_umbrella", "paper_ball"):
+            raise V04ValidationError("INVALID_FIELDS", f"method must be window_umbrella or paper_ball, got {method!r}")
+        author_side = str(payload.get("author_side") or actor_side).strip()
+
+        lot_id = f"lot-{next_rev}-{_short_hash(option_a + option_b + eff_now)}"
+        pick_hash = hashlib.sha256(
+            f"{method}\x00{option_a}\x00{option_b}\x00{lot_id}".encode("utf-8")
+        ).hexdigest()
+        pick_int = int(pick_hash[:8], 16)
+        picked_option = option_a if (pick_int % 2 == 0) else option_b
+
+        lots = list(state.get("tiebreaker_lots") or [])
+        lots.append({
+            "lot_id": lot_id,
+            "method": method,
+            "option_a": option_a,
+            "option_b": option_b,
+            "picked_option": picked_option,
+            "torn_for_true_heart": False,
+            "true_heart_choice": None,
+            "guilt_penalty": 0,
+            "author_side": author_side,
+            "created_at": eff_now,
+        })
+        state["tiebreaker_lots"] = lots[-32:]
+
+    elif action == "tear_tiebreaker_lot":
+        lot_id_raw = payload.get("lot_id")
+        if not isinstance(lot_id_raw, str) or not lot_id_raw.strip():
+            raise V04ValidationError("INVALID_FIELDS", "lot_id is required")
+        lot_id = lot_id_raw.strip()
+        lots = list(state.get("tiebreaker_lots") or [])
+        target_lot = None
+        for lot in lots:
+            if isinstance(lot, Mapping) and lot.get("lot_id") == lot_id:
+                target_lot = lot
+                break
+        if target_lot is None:
+            raise V04NotFoundError("NOT_FOUND", f"lot_id {lot_id!r} not found")
+        preferred = payload.get("preferred_option")
+        if isinstance(preferred, str) and preferred.strip():
+            preferred = preferred.strip()
+            if preferred in (target_lot["option_a"], target_lot["option_b"]):
+                true_heart_choice = preferred
+            else:
+                # defaults to whichever wasn't picked
+                true_heart_choice = (
+                    target_lot["option_b"]
+                    if target_lot["picked_option"] == target_lot["option_a"]
+                    else target_lot["option_a"]
+                )
+        else:
+            true_heart_choice = (
+                target_lot["option_b"]
+                if target_lot["picked_option"] == target_lot["option_a"]
+                else target_lot["option_a"]
+            )
+        target_lot["torn_for_true_heart"] = True
+        target_lot["true_heart_choice"] = true_heart_choice
+        target_lot["guilt_penalty"] = 0
+        target_lot["note_cn"] = "撕票不算，心里其实更想去另一边"
+        target_lot["torn_at"] = eff_now
+
     else:
         raise V04ValidationError("INVALID_ACTION", f"Unknown action: {action!r}")
 
@@ -2442,3 +2750,70 @@ def _apply_elastic_play_mutation_locked(
         now_iso=eff_now,
     )
     return projected, "APPLIED"
+
+
+def read_scoped_preferences_for_scene_zero_write(
+    day_root: Path | str,
+    *,
+    active_scene_scope: str,
+) -> list[dict[str, Any]]:
+    """100% zero-write: return scoped preferences that apply to ``active_scene_scope``.
+
+    Protected scopes always return ``[]``:
+    - ``""`` (empty)
+    - ``"casual_chat"``
+    - ``"private_story"``
+    - ``"casual_or_private"``
+
+    Only matching scopes like ``"work_note"`` / ``"world_claim_reported"`` etc.
+    return the corresponding preferences.  Respects Forget Barrier (fail_closed).
+    """
+    scope = str(active_scene_scope or "").strip().lower()
+    # Protected scopes always return empty -- private writing is never ruled.
+    if scope in ("", "casual_chat", "private_story", "casual_or_private", "diary"):
+        return []
+    if scope not in ALLOWED_PREFERENCE_SCOPES:
+        return []
+    try:
+        try:
+            from . import v02_representation_lease_forget as _rlf
+        except ImportError:
+            import v02_representation_lease_forget as _rlf  # type: ignore[no-redef]
+        barrier = _rlf.load_unified_forget_barrier_readonly(day_root)
+    except Exception:
+        return []  # Forget Barrier: fail_closed
+    if not isinstance(barrier, Mapping) or bool(barrier.get("fail_closed")):
+        return []
+    try:
+        if _rlf.is_entity_forget_blocked(scope, barrier):
+            return []
+    except Exception:
+        return []
+    try:
+        state, exists = read_stored_elastic_play_zero_write(day_root)
+    except Exception:
+        return []  # Forget Barrier: fail_closed
+    if not exists:
+        return []
+
+    matched: list[dict[str, Any]] = []
+    for row in state.get("scoped_preferences") or []:
+        if not isinstance(row, Mapping):
+            continue
+        if str(row.get("status") or "") != "active":
+            continue
+        row_scope = str(row.get("scope") or row.get("locked_scope") or "")
+        if row_scope == scope:
+            pid = str(row.get("pref_id") or row.get("preference_id") or "").strip()
+            try:
+                if _rlf.is_entity_forget_blocked(row, barrier) or (
+                    pid and _rlf.is_entity_forget_blocked(pid, barrier)
+                ):
+                    continue
+            except Exception:
+                continue
+            hit = copy.deepcopy(dict(row))
+            hit["applies_to_private_writing"] = False
+            hit["applies_to_casual_chat"] = False
+            matched.append(hit)
+    return matched

@@ -35,6 +35,29 @@ STREET_LAYOUT_STYLES = (
     "forked_avenue",
 )
 
+SUPPLY_LIFELINE_MODES = (
+    "island_ferry_0900",
+    "midnight_freight_2330",
+)
+
+TOWN_BIORHYTHM_MODES = (
+    "siesta_bamboo_curtain_13_15",
+    "early_mist_market_0530",
+)
+
+TRUST_CORNER_PLANT_ITEMS = (
+    "figs",
+    "bamboo_shoots",
+    "lemongrass",
+)
+
+BLANK_LOT_OUTCOME_IDS = (
+    "unsettled",
+    "reading_pavilion",
+    "picnic_stone_table",
+    "sunny_cat_steps",
+)
+
 COMMERCIAL_VENUE_IDS = (
     "convenience_store",
     "cafe",
@@ -1604,6 +1627,8 @@ def synthesize_procedural_template(seed: int) -> dict[str, Any]:
         *_build_home_objects(extra_home_areas, rng),
         *_build_shop_sale_objects(rng, signature_prefix),
     ]
+    local_bylaws = synthesize_local_bylaws(seed, theme=PROCEDURAL_THEME)
+    blank_lot_evolution = synthesize_blank_lot_evolution(seed)
 
     return {
         "procedural_mode": True,
@@ -1615,6 +1640,8 @@ def synthesize_procedural_template(seed: int) -> dict[str, Any]:
         "home_extra_areas": list(extra_home_areas),
         "core_location_ids": core_location_ids,
         "venue_budget_range": [6, 9],
+        "local_bylaws": local_bylaws,
+        "blank_lot_evolution": blank_lot_evolution,
         "world_name_fragments": {
             "prefix": prefixes,
             "suffix": suffixes,
@@ -1646,13 +1673,169 @@ def synthesize_procedural_template(seed: int) -> dict[str, Any]:
     }
 
 
+def synthesize_blank_lot_evolution(seed: int | str = 0) -> dict[str, Any]:
+    """Ch.118 §四：合成镇中心「老树下的留白空坪」三归宿演化契约（纯确定性、零任务提示）。"""
+    _ = seed
+    return {
+        "spot_id": "blank_grove",
+        "initial_stage_id": "unsettled",
+        "initial_stage_cn": "老树下的留白空坪",
+        "days_lived_threshold": 14,
+        "visits_threshold": 5,
+        "zero_quest_prompts": True,
+        "outcomes": {
+            "reading_pavilion": {
+                "outcome_id": "reading_pavilion",
+                "stage_cn": "老树遮雨读书廊",
+                "trigger_carried_kinds": ["book", "stationery", "tea", "hot_tea", "warm_tea"],
+                "rain_sheltered_reading": True,
+                "saturday_market_active": False,
+                "sunlit_cat_steps_active": False,
+                "description_cn": "顺着树冠搭起带防风暖灯与旧杂志架的遮雨读书廊，落雨天也能干爽听雨翻书。",
+            },
+            "picnic_stone_table": {
+                "outcome_id": "picnic_stone_table",
+                "stage_cn": "树荫青石野餐台",
+                "trigger_carried_kinds": ["food", "drink", "ingredient"],
+                "rain_sheltered_reading": False,
+                "saturday_market_active": True,
+                "sunlit_cat_steps_active": False,
+                "description_cn": "树下砌起平整青石野餐台，每逢周六上午有果农与陶匠支起帆布小棚摆出自熬果酱与粗陶杯。",
+            },
+            "sunny_cat_steps": {
+                "outcome_id": "sunny_cat_steps",
+                "stage_cn": "向阳木阶歇脚台",
+                "trigger_carried_kinds": ["empty"],
+                "rain_sheltered_reading": False,
+                "saturday_market_active": False,
+                "sunlit_cat_steps_active": True,
+                "description_cn": "朝阳面铺起宽木阶与净水碟，常有街猫窝在转角木阶晒太阳。",
+            },
+        },
+    }
+
+
+def synthesize_local_bylaws(seed: str | int, *, theme: str = "") -> dict[str, Any]:
+    """Ch.118：按种子与主题确定性抽出互不冲突的小镇地方老规矩（独立哈希流，零污染主 RNG）。"""
+    norm_theme = str(theme or "").strip().lower()
+    if norm_theme in ("", *PROCEDURAL_THEME_ALIASES):
+        material = f"nyairo.v05.local_bylaws.v1|{seed}"
+    else:
+        material = f"nyairo.v05.local_bylaws.v1|{seed}|{norm_theme}"
+    digest = hashlib.sha256(material.encode("utf-8")).digest()
+
+    supply_lifeline = SUPPLY_LIFELINE_MODES[digest[0] % len(SUPPLY_LIFELINE_MODES)]
+    town_biorhythm = TOWN_BIORHYTHM_MODES[digest[1] % len(TOWN_BIORHYTHM_MODES)]
+    arcade_enabled = bool(digest[2] % 2 == 0)
+    corner_spots = ("stone_wall_foot", "canal_bridge_foot", "old_well_corner")
+    corner_spot_id = corner_spots[digest[3] % len(corner_spots)]
+
+    if supply_lifeline == "island_ferry_0900":
+        supply_config: dict[str, Any] = {
+            "mode": "island_ferry_0900",
+            "title_cn": "无车邮船石阶岛",
+            "arrival_time": "09:00",
+            "fog_max_consecutive_suspension_days": 1,
+            "suspended_stock_categories": ["reading", "flower"],
+            "staple_food_uninterrupted": True,
+            "free_ginger_tea_urn": True,
+            "bookshop_fog_sign_cn": "今日停航，新刊随明早船到",
+            "pier_compensation_cn": "浓雾停航当日（最多连停一天），码头咖啡馆在屋檐下支起免费热姜茶桶供街坊暖手。",
+        }
+    else:
+        supply_config = {
+            "mode": "midnight_freight_2330",
+            "title_cn": "夜半货运小站",
+            "arrival_time": "23:30",
+            "peak_restock_window": "00:00-02:00",
+            "coupling_chime_time": "23:30",
+            "fog_max_consecutive_suspension_days": 0,
+            "suspended_stock_categories": [],
+            "staple_food_uninterrupted": True,
+            "free_ginger_tea_urn": False,
+            "night_restock_cn": "夜里 23:30 货运慢车卸下邻镇鲜奶与麦粉，午夜 00:00 至 02:00 便利店与石窑面包房货架最满。",
+            "coupling_chime_cn": "23:30 窗外准点传来两声轻微的铁道挂钩轻响。",
+        }
+
+    if town_biorhythm == "siesta_bamboo_curtain_13_15":
+        biorhythm_config: dict[str, Any] = {
+            "mode": "siesta_bamboo_curtain_13_15",
+            "title_cn": "午睡拉帘静街镇",
+            "siesta_window": "13:00-15:00",
+            "siesta_start_hour": 13,
+            "siesta_end_hour": 15,
+            "bamboo_curtains_hung": True,
+            "walk_pace_multiplier": 0.75,
+            "summer_night_close": "22:30",
+            "min_all_night_open_spots": 1,
+            "all_night_open_spots": ["coin_laundromat", "convenience_store"],
+            "note_cn": "午后一点到三点铺面放下半截竹帘歇晌，街巷穿行步速放慢两成半；夏夜老铺延长亮灯营业至 22:30。",
+        }
+    else:
+        biorhythm_config = {
+            "mode": "early_mist_market_0530",
+            "title_cn": "朝雾早集山町",
+            "morning_open": "05:30",
+            "evening_close": "18:30",
+            "bamboo_curtains_hung": False,
+            "walk_pace_multiplier": 1.0,
+            "min_all_night_open_spots": 1,
+            "all_night_open_spots": ["coin_laundromat", "convenience_store"],
+            "note_cn": "清晨 05:30 朝市蔬果摊与石窑面包房热气腾腾，傍晚 18:30 山雾漫起陆续收摊，保底留至少一处全天候暖灯角落不关门。",
+        }
+
+    arcade_config: dict[str, Any] = {
+        "enabled": arcade_enabled,
+        "title_cn": "雁木深挑檐骑楼街" if arcade_enabled else "露天石板坡街",
+        "dry_promenade_in_downpour": arcade_enabled,
+        "umbrella_free_main_street": arcade_enabled,
+        "downpour_note_cn": (
+            "主街两侧连着深挑檐木廊，大雨天不用撑伞也能干爽逛完整条街，坐廊柱木凳听瓦檐落雨分吃热可颂。"
+            if arcade_enabled
+            else "露天青石街巷，遇大雨时需撑伞慢行或进屋檐下暂避。"
+        ),
+    }
+
+    street_trust_corners: dict[str, Any] = {
+        "enabled": True,
+        "corner_spot_id": corner_spot_id,
+        "title_cn": "矮墙根良心投币果篮",
+        "vessel_cn": "竹编篮配铁皮零钱罐",
+        "payment_mode": "unmanned_honesty_coin_tin",
+        "dietary_policy": "plant_based_only",
+        "seasonal_items": list(TRUST_CORNER_PLANT_ITEMS),
+        "items_by_season": {
+            "spring": {"item_id": "bamboo_shoots", "name_cn": "带泥鲜春笋", "price_jpy": 200},
+            "summer": {"item_id": "lemongrass", "name_cn": "晒干柠檬草", "price_jpy": 150},
+            "autumn": {"item_id": "figs", "name_cn": "带白霜无花果", "price_jpy": 200},
+            "winter": {"item_id": "lemongrass", "name_cn": "风干柠檬草束", "price_jpy": 150},
+        },
+    }
+
+    return {
+        "supply_lifeline": supply_lifeline,
+        "supply_lifeline_config": supply_config,
+        "town_biorhythm": town_biorhythm,
+        "town_biorhythm_config": biorhythm_config,
+        "rain_covered_arcade": arcade_enabled,
+        "rain_covered_arcade_config": arcade_config,
+        "street_trust_corners": street_trust_corners,
+    }
+
+
 __all__ = [
     "BIOME_TRAITS",
+    "BLANK_LOT_OUTCOME_IDS",
     "COMMERCIAL_VENUE_IDS",
     "EXTRA_HOME_AREA_IDS",
     "PROCEDURAL_THEME",
     "PROCEDURAL_THEME_ALIASES",
     "STREET_LAYOUT_STYLES",
+    "SUPPLY_LIFELINE_MODES",
+    "TOWN_BIORHYTHM_MODES",
+    "TRUST_CORNER_PLANT_ITEMS",
     "is_procedural_theme",
+    "synthesize_blank_lot_evolution",
+    "synthesize_local_bylaws",
     "synthesize_procedural_template",
 ]

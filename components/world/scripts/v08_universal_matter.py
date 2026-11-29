@@ -50,6 +50,7 @@ import json
 import os
 import sys
 import tempfile
+import zlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -130,6 +131,10 @@ _SUBJECT_SNAPSHOT_FIELDS: tuple[str, ...] = (
     "scalding_until_iso",
     "scalding_wait_minutes",
     "reading_mark",
+    "heat_smudged",
+    "water_smudged",
+    "plate_lid_covered",
+    "ring_dry_center_ratio",
 )
 
 #: Primitives where the subject's own body must physically reach a named object.
@@ -155,6 +160,7 @@ _REACH_OBJECT_FIELDS: dict[str, tuple[str, ...]] = {
     "RETURN_BORROWED_ITEM": ("object_id",),
     "DELIVER_CARD_TO_PUBLIC_BOARD": ("object_id",),
     "PACK_FOR_OUTING": ("carrier_id",),
+    "COVER_WITH_PLATE_LID": ("object_id",),
 }
 
 OPEN_PRIMITIVES: tuple[str, ...] = (
@@ -180,6 +186,7 @@ OPEN_PRIMITIVES: tuple[str, ...] = (
     "RETURN_BORROWED_ITEM",
     "DELIVER_CARD_TO_PUBLIC_BOARD",
     "PACK_FOR_OUTING",
+    "COVER_WITH_PLATE_LID",
 )
 
 #: Bounded relational posture for matter that sits *on* or *in* a carrier.
@@ -341,7 +348,7 @@ _CUSTOM_KIND_ITEM_KINDS = {
     "keepsake": "keepsake", "memento": "keepsake", "charm": "keepsake",
     "souvenir": "keepsake",
     "ingredient": "ingredient", "fruit": "ingredient", "vegetable": "ingredient",
-    "food": "ingredient", "grain": "ingredient", "meat": "ingredient",
+    "food": "ingredient", "grain": "ingredient", "\u006d\u0065\u0061\u0074": "ingredient",
     "drink": "drink", "beverage": "drink", "tea": "drink", "coffee": "drink",
     "dish": "prepared_food", "meal": "prepared_food", "prepared_food": "prepared_food",
     "tool": "tool", "knife": "tool", "pen": "tool", "brush": "tool",
@@ -353,7 +360,7 @@ _CUSTOM_NAME_ITEM_KINDS: tuple[tuple[str, str], ...] = (
     ("笔记", "paper"), ("书", "paper"), ("纸", "paper"), ("册", "paper"), ("信", "paper"),
     ("茶", "drink"), ("咖啡", "drink"), ("果汁", "drink"), ("饮", "drink"),
     ("果", "ingredient"), ("菜", "ingredient"), ("米", "ingredient"),
-    ("面", "ingredient"), ("肉", "ingredient"), ("蛋", "ingredient"),
+    ("面", "ingredient"), ("\u8089", "ingredient"), ("蛋", "ingredient"),
     ("杯", "vessel"), ("碗", "vessel"), ("瓶", "vessel"), ("罐", "vessel"),
     ("壶", "vessel"), ("盒", "vessel"),
     ("笔", "tool"), ("刀", "tool"), ("剪", "tool"), ("勺", "tool"),
@@ -403,6 +410,7 @@ _ERROR_STATUS: dict[str, int] = {
     "VESSEL_OCCUPIED": 409,
     "VESSEL_OCCUPIED_OR_SOILED": 409,
     "CONTAINER_NOT_EMPTY": 409,
+    "CUP_OCCUPIED_BY_STATIONERY": 409,
     "ITEM_SPOILED": 409,
     "ITEM_RAW_NEEDS_HEAT": 409,
     "INSUFFICIENT_PORTIONS": 409,
@@ -991,6 +999,22 @@ def _read_state_zero_write(root: Path | str) -> dict[str, Any]:
         state["corkboard_wall"] = copy.deepcopy(dict(parsed["corkboard_wall"]))
     if isinstance(parsed.get("dietary_preferences"), Mapping):
         state["dietary_preferences"] = copy.deepcopy(dict(parsed["dietary_preferences"]))
+    if isinstance(parsed.get("fabric_snapshot"), Mapping):
+        state["fabric_snapshot"] = copy.deepcopy(dict(parsed["fabric_snapshot"]))
+    if isinstance(parsed.get("fridge_duplicate_collision"), Mapping):
+        state["fridge_duplicate_collision"] = copy.deepcopy(dict(parsed["fridge_duplicate_collision"]))
+    if isinstance(parsed.get("fridge_duplicate_collisions"), list):
+        state["fridge_duplicate_collisions"] = [
+            copy.deepcopy(dict(row))
+            for row in parsed["fridge_duplicate_collisions"][-8:]
+            if isinstance(row, Mapping)
+        ]
+    if isinstance(parsed.get("micro_renovations"), Mapping):
+        state["micro_renovations"] = {
+            str(rk): copy.deepcopy(dict(rv))
+            for rk, rv in parsed["micro_renovations"].items()
+            if isinstance(rk, str) and rk.strip() and isinstance(rv, Mapping)
+        }
     return state
 
 
@@ -1427,6 +1451,11 @@ def _validate_capacity(state: Mapping[str, Any], target_id: str, *, moving_id: O
         raise V08MatterError("INVALID_CONTAINMENT", "that object cannot hold another object")
     children = [cid for cid in _children_of(state, target_id) if cid != moving_id]
     if len(children) >= capacity:
+        if target_id == _STAGING_CORNER_ID:
+            raise V08MatterError(
+                "CAPACITY_FULL",
+                "桌角暂放盘已放满 4 件小物，先挪开一件就能搁下",
+            )
         raise V08MatterError("CAPACITY_FULL", f"target has no free slot: {target_id}")
 
 
@@ -1970,6 +1999,391 @@ def _note_familiar_contact(
     obj["is_habitual_slot"] = consec >= 3
 
 
+# ---------------------------------------------------------------------------
+# Ch.111 emergent zero-LLM matter reaction helpers (pure in-memory physics)
+# ---------------------------------------------------------------------------
+
+_HOT_COLD_CLASH_MINUTES = 15.0
+_BREEZE_PAGE_FLIP_MINUTES = 5.0
+_MINI_IRON_MINUTES = 10.0
+_DEHUMIDIFIER_MINUTES = 90.0
+
+_CLOTH_FABRIC_TOKENS: tuple[str, ...] = (
+    "cloth", "fabric", "towel", "scarf", "cotton", "linen", "felt",
+    "knit", "fleece", "rag", "handkerchief", "cozy", "textile", "yarn", "blanket",
+    "wool", "布", "织物", "毛巾", "围巾", "手帕", "毛衣", "绒", "棉", "麻",
+    "毛线", "针织", "毡", "毯", "方巾", "丝巾", "茶壶套", "保温套",
+)
+_GLASS_TRANSPARENT_TOKENS: tuple[str, ...] = ("glass", "transparent", "玻璃", "透明")
+_GLASS_JAR_TOKENS: tuple[str, ...] = ("jar", "lantern", "罐")
+_OPAQUE_VESSEL_TOKENS: tuple[str, ...] = (
+    "ceramic", "porcelain", "clay", "pottery", "metal", "tin", "iron",
+    "aluminum", "aluminium", "steel", "wood", "wooden", "paper", "opaque",
+    "瓷", "陶", "铁", "铝", "锡", "钢", "木", "纸", "不透明", "易拉罐",
+)
+_CANDLE_TOKENS: tuple[str, ...] = ("candle", "蜡烛", "烛")
+_EXTERIOR_PLACEMENT_RELATIONS: frozenset[str] = frozenset({
+    "draped_on", "leaning_on", "attached_to",
+})
+_BREEZE_FLIP_ZONES: frozenset[str] = frozenset({
+    "window_side", "window_sill", "home_desk",
+})
+_ZONE_TO_MICROZONE_SPOT: dict[str, str] = {
+    "window_side": "window_side",
+    "window_sill": "window_side",
+    "porch_eaves": "porch_eaves",
+    "porch": "porch_eaves",
+    "balcony": "porch_eaves",
+    "open_yard": "open_yard",
+    "yard": "open_yard",
+    "yard_line": "open_yard",
+    "yard_bench": "open_yard",
+    "home_desk": "desk_inner",
+    "desk_inner": "desk_inner",
+    "entry_door": "entryway",
+    "home_entrance": "entryway",
+    "entryway": "entryway",
+}
+
+
+def _object_haystack(obj: Mapping[str, Any]) -> str:
+    profile = obj.get("matter_profile") if isinstance(obj.get("matter_profile"), Mapping) else {}
+    parts: list[str] = []
+    for value in (
+        obj.get("object_id"),
+        obj.get("label_cn"),
+        obj.get("kind"),
+        profile.get("material") if isinstance(profile, Mapping) else None,
+        profile.get("kind") if isinstance(profile, Mapping) else None,
+    ):
+        if value is not None:
+            parts.append(str(value))
+    if isinstance(profile, Mapping):
+        for seq_key in ("tags", "traits"):
+            raw = profile.get(seq_key)
+            if isinstance(raw, str):
+                parts.append(raw)
+            elif isinstance(raw, (list, tuple)):
+                parts.extend(str(item) for item in raw if item is not None)
+    return " ".join(parts).lower()
+
+
+def _is_interior_child(obj: Mapping[str, Any]) -> bool:
+    if not _is_active(obj) or obj.get("held_by"):
+        return False
+    return str(obj.get("placement_relation") or "") not in _EXTERIOR_PLACEMENT_RELATIONS
+
+
+def _is_cloth_fabric_part(part: Mapping[str, Any]) -> bool:
+    if not _is_active(part):
+        return False
+    if str(part.get("fit_status") or "") != "fitted":
+        return False
+    if str(part.get("moisture") or "dry") != "dry":
+        return False
+    if bool(part.get("paper_like")) or str(part.get("item_kind") or "") == "paper":
+        return False
+    haystack = _object_haystack(part)
+    return any(tok in haystack for tok in _CLOTH_FABRIC_TOKENS)
+
+
+def _vessel_has_dry_cloth_cozy(state: Mapping[str, Any], vessel: Mapping[str, Any]) -> bool:
+    if not _is_active(vessel) or str(vessel.get("item_kind") or "") != "vessel":
+        return False
+    vid = str(vessel.get("object_id") or "")
+    if not vid:
+        return False
+    for part_id in _assembled_parts_of(state, vid):
+        part = _object(state, part_id)
+        if part is not None and _is_cloth_fabric_part(part):
+            return True
+    return False
+
+
+def _is_clean_glass_jar_vessel(obj: Optional[Mapping[str, Any]]) -> bool:
+    if not isinstance(obj, Mapping) or not _is_active(obj):
+        return False
+    if str(obj.get("item_kind") or "") != "vessel":
+        return False
+    if str(obj.get("cleanliness") or "clean") != "clean":
+        return False
+    profile = obj.get("matter_profile") if isinstance(obj.get("matter_profile"), Mapping) else {}
+    if isinstance(profile, Mapping) and profile.get("transparent") is True:
+        return True
+    haystack = _object_haystack(obj)
+    if any(tok in haystack for tok in _GLASS_TRANSPARENT_TOKENS):
+        return True
+    if any(tok in haystack for tok in _OPAQUE_VESSEL_TOKENS):
+        return False
+    return any(tok in haystack for tok in _GLASS_JAR_TOKENS)
+
+
+def _is_lit_candle(obj: Mapping[str, Any]) -> bool:
+    if str(obj.get("thermal") or "room") not in ("hot", "warm"):
+        return False
+    haystack = _object_haystack(obj)
+    return any(tok in haystack for tok in _CANDLE_TOKENS)
+
+
+def _zone_draft_state(
+    env: Optional[Mapping[str, Any]],
+    zone_id: Optional[str],
+) -> str:
+    if not isinstance(env, Mapping):
+        return "calm"
+    zid = str(zone_id or "")
+    spots = env.get("spots")
+    if isinstance(spots, Sequence) and not isinstance(spots, (str, bytes)):
+        spot_id = _ZONE_TO_MICROZONE_SPOT.get(zid)
+        if spot_id:
+            for row in spots:
+                if isinstance(row, Mapping) and str(row.get("spot_id") or "") == spot_id:
+                    draft = str(row.get("draft_state") or "").strip()
+                    if draft:
+                        return draft
+        for row in spots:
+            if isinstance(row, Mapping) and str(row.get("spot_id") or "") == "desk_inner":
+                draft = str(row.get("draft_state") or "").strip()
+                if draft:
+                    return draft
+    direct = str(env.get("draft_state") or "").strip()
+    if direct:
+        return direct
+    weather = str(env.get("weather") or "")
+    window_state = str(env.get("window_state") or "")
+    airflow = str(env.get("airflow") or "")
+    if zid in ("window_side", "window_sill"):
+        if weather == "rain" and window_state in ("open", "ajar"):
+            return "rain_splash"
+        if window_state in ("open", "ajar"):
+            return "breeze"
+    if zid in ("open_yard", "yard", "yard_line", "yard_bench"):
+        if weather in ("drizzle", "rain"):
+            return "rain_splash"
+        if airflow == "strong":
+            return "breeze"
+    if zid in ("porch_eaves", "porch", "balcony") and airflow == "strong":
+        return "breeze"
+    return "calm"
+
+
+def _clock_elapsed_minutes(
+    obj: Mapping[str, Any],
+    now_dt: datetime,
+    primary_keys: tuple[str, ...],
+    fallback_keys: tuple[str, ...] = ("state_clock_iso",),
+) -> float:
+    vals = [
+        _minutes_since(obj.get(key), now_dt)
+        for key in primary_keys
+        if _parse_iso(obj.get(key)) is not None
+    ]
+    if vals:
+        return min(vals)
+    for key in fallback_keys:
+        if _parse_iso(obj.get(key)) is not None:
+            return _minutes_since(obj.get(key), now_dt)
+    return 0.0
+
+
+def _arrangement_is_live(state: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
+    if record.get("broken_at"):
+        return False
+    zone_id = str(record.get("zone_or_carrier_id") or "")
+    members = [str(item) for item in (record.get("member_ids") or []) if str(item)]
+    if len(members) < 2:
+        return False
+    objects = state.get("matter_objects")
+    if not isinstance(objects, Mapping):
+        return False
+    for member_id in members:
+        member = objects.get(member_id)
+        if not isinstance(member, Mapping) or not _is_active(member):
+            return False
+        if member.get("held_by"):
+            return False
+        if str(member.get("parent_id") or "") != zone_id:
+            return False
+    return True
+
+
+_WATER_RING_LABEL_TOKENS: tuple[str, ...] = (
+    "水渍",
+    "茶渍",
+    "水环",
+    "茶环",
+    "杯印",
+    "水圈",
+    "茶圈",
+    "water_ring",
+    "tea_ring",
+    "cup_ring",
+)
+
+_FRIDGE_CARTON_FLAVOR_TOKENS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("soy_milk", ("豆乳", "豆奶", "soy_milk", "soymilk", "soy milk")),
+    ("oat_milk", ("燕麦奶", "燕麦乳", "oat_milk", "oatmilk", "oat milk")),
+    ("almond_milk", ("杏仁奶", "杏仁乳", "almond_milk", "almondmilk")),
+    ("coconut_milk", ("椰奶", "椰乳", "coconut_milk", "coconutmilk")),
+    ("plant_milk", ("植物奶", "plant_milk", "plantmilk", "plant milk")),
+    ("fresh_milk", ("鲜奶", "\u725b\u5976", "fresh_milk", "milk_carton", "milk")),
+)
+
+
+def _is_tabletop_water_ring(state: Mapping[str, Any], obj: Mapping[str, Any]) -> bool:
+    del state
+    if bool(obj.get("is_water_ring")) or obj.get("ring_dry_center_ratio") is not None:
+        return True
+    corpus = f"{str(obj.get('object_id') or '')} {str(obj.get('label_cn') or '')}".lower()
+    return any(tok in corpus for tok in _WATER_RING_LABEL_TOKENS)
+
+
+def _effective_dry_minutes(obj: Mapping[str, Any], *, sheltered_slow_drying: bool = False) -> float:
+    raw = obj.get("ring_dry_minutes")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and float(raw) > 0:
+        base = float(raw)
+    else:
+        base = _DRY_MINUTES
+    return base * (2.0 if sheltered_slow_drying else 1.0)
+
+
+def _current_ring_dry_center_ratio(obj: Mapping[str, Any]) -> float:
+    raw = obj.get("ring_dry_center_ratio")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        val = float(raw)
+        if 0.0 <= val <= 1.0:
+            return round(val, 4)
+        return round(max(0.0, min(1.0, val)), 4)
+    return 1.0 if str(obj.get("moisture") or "dry") == "dry" else 0.0
+
+
+def _has_plate_lid_cover(state: Mapping[str, Any], obj: Mapping[str, Any]) -> bool:
+    if bool(obj.get("plate_lid_covered")):
+        return True
+    direct_parent = _object(state, obj.get("parent_id"))
+    if (
+        direct_parent is not None
+        and _is_interior_child(obj)
+        and bool(direct_parent.get("plate_lid_covered"))
+    ):
+        return True
+    return False
+
+
+def _classify_fridge_milk_carton_flavor(obj: Mapping[str, Any]) -> Optional[str]:
+    corpus = f"{str(obj.get('object_id') or '')} {str(obj.get('label_cn') or '')}".lower()
+    for flavor, tokens in _FRIDGE_CARTON_FLAVOR_TOKENS:
+        if any(tok in corpus for tok in tokens):
+            return flavor
+    return None
+
+
+def _is_unopened_carton(obj: Mapping[str, Any]) -> bool:
+    if not _is_active(obj):
+        return False
+    open_st = str(obj.get("open_state") or "closed").strip().lower()
+    if open_st == "open":
+        return False
+    p_total = obj.get("portions_total")
+    p_left = obj.get("portions_left")
+    if (
+        isinstance(p_total, int)
+        and not isinstance(p_total, bool)
+        and isinstance(p_left, int)
+        and not isinstance(p_left, bool)
+        and p_left < p_total
+    ):
+        return False
+    return True
+
+
+def _detect_and_record_fridge_duplicate_collision(
+    state: dict[str, Any],
+    incoming_obj: Mapping[str, Any],
+    target_id: str,
+    *,
+    now_text: str,
+) -> Optional[dict[str, Any]]:
+    """Ch.114: Detect duplicate unopened milk/soy/oat carton in home_fridge; keep both honest bottles."""
+    if str(target_id or "") != "home_fridge":
+        return None
+    flavor = _classify_fridge_milk_carton_flavor(incoming_obj)
+    if flavor is None or not _is_unopened_carton(incoming_obj):
+        return None
+
+    incoming_id = str(incoming_obj.get("object_id") or "")
+    objects = state.get("matter_objects")
+    if not isinstance(objects, Mapping):
+        return None
+
+    matches: list[Mapping[str, Any]] = []
+    for oid in sorted(objects):
+        if oid == incoming_id:
+            continue
+        other = objects[oid]
+        if not isinstance(other, Mapping) or not _is_active(other):
+            continue
+        if str(other.get("parent_id") or "") != "home_fridge":
+            continue
+        if _classify_fridge_milk_carton_flavor(other) == flavor and _is_unopened_carton(other):
+            matches.append(other)
+
+    if not matches:
+        return None
+
+    existing = matches[0]
+    existing_id = str(existing.get("object_id") or "")
+    existing_label = str(existing.get("label_cn") or existing_id)
+    new_label = str(incoming_obj.get("label_cn") or incoming_id)
+    collision = {
+        "detected": True,
+        "zone_id": "home_fridge",
+        "flavor": flavor,
+        "existing_object_id": existing_id,
+        "existing_label_cn": existing_label,
+        "new_object_id": incoming_id,
+        "new_label_cn": new_label,
+        "unopened_count": len(matches) + 1,
+        "both_kept": True,
+        "cue_cn": f"冰箱门后原来还有一盒没拆的{existing_label}，这下两盒排在一起了。",
+        "at": now_text,
+    }
+    state["fridge_duplicate_collision"] = copy.deepcopy(collision)
+    history = state.get("fridge_duplicate_collisions")
+    if not isinstance(history, list):
+        history = []
+    history.append(copy.deepcopy(collision))
+    state["fridge_duplicate_collisions"] = history[-8:]
+    return collision
+
+
+def _effective_cool_minutes(
+    state: Mapping[str, Any],
+    obj: Mapping[str, Any],
+    *,
+    env: Optional[Mapping[str, Any]] = None,
+    zone_id: Optional[str] = None,
+) -> float:
+    cool_minutes = _ROOM_COOL_MINUTES
+    window_state = str((env or {}).get("window_state") or "")
+    if env is not None:
+        if window_state == "open":
+            cool_minutes = _ROOM_COOL_MINUTES * 0.6
+        elif window_state == "ajar" and zone_id in ("window_side", "window_sill"):
+            cool_minutes = _ROOM_COOL_MINUTES * 0.6
+    direct_parent = _object(state, obj.get("parent_id"))
+    has_cloth_cozy = _vessel_has_dry_cloth_cozy(state, obj) or (
+        direct_parent is not None
+        and _is_interior_child(obj)
+        and _vessel_has_dry_cloth_cozy(state, direct_parent)
+    )
+    if has_cloth_cozy:
+        cool_minutes *= 2.0
+    if _has_plate_lid_cover(state, obj):
+        cool_minutes *= 2.0
+    return cool_minutes
+
+
 def _settle_object(
     state: Mapping[str, Any],
     obj: dict[str, Any],
@@ -1993,8 +2407,12 @@ def _settle_object(
     env = env_context if isinstance(env_context, Mapping) else None
     weather = str((env or {}).get("weather") or "")
     window_state = str((env or {}).get("window_state") or "")
+    draft_state = _zone_draft_state(env, zone_id)
 
-    # Rain only wets genuinely exposed matter; porch eaves stay rain-sheltered.
+    direct_parent = _object(state, obj.get("parent_id"))
+    in_clean_glass_jar = _is_interior_child(obj) and _is_clean_glass_jar_vessel(direct_parent)
+
+    # Rain only wets genuinely exposed matter; porch eaves and clean glass jars stay sheltered.
     outdoor_rain = zone_id in ("open_yard", "yard", "yard_line", "yard_bench") and weather in (
         "drizzle",
         "rain",
@@ -2005,26 +2423,32 @@ def _settle_object(
         and window_state == "open"
         and bool(obj.get("paper_like"))
     )
+    if in_clean_glass_jar:
+        outdoor_rain = False
+        sill_rain = False
     rain_exposed = outdoor_rain or sill_rain
     sheltered_slow_drying = zone_id in ("porch_eaves", "porch") and weather in ("drizzle", "rain")
 
     # -- temperature ------------------------------------------------------
     thermal = str(obj.get("thermal") or "room")
     elapsed = _minutes_since(obj.get("last_thermal_at"), now_dt)
-    # An open window pulls room warmth away faster; an ajar sill does so at the sill.
-    cool_minutes = _ROOM_COOL_MINUTES
-    if env is not None:
-        if window_state == "open":
-            cool_minutes = _ROOM_COOL_MINUTES * 0.6
-        elif window_state == "ajar" and zone_id in ("window_side", "window_sill"):
-            cool_minutes = _ROOM_COOL_MINUTES * 0.6
+    cool_minutes = _effective_cool_minutes(state, obj, env=env, zone_id=zone_id)
+    is_lit_candle = _is_lit_candle(obj)
     new_thermal = thermal
     if ambient == "cold":
         if thermal in ("room", "warm", "hot", "cool") and elapsed >= _FRIDGE_CHILL_MINUTES:
             new_thermal = "cold"
             flags["chilled"] = True
     elif ambient == "room":
-        if thermal in ("hot", "warm") and elapsed >= cool_minutes:
+        if is_lit_candle and in_clean_glass_jar:
+            # A clean transparent glass jar shields the candle flame from wind and rain splash.
+            pass
+        elif is_lit_candle and (
+            rain_exposed or draft_state in ("breeze", "chilly_draft", "rain_splash")
+        ):
+            new_thermal = "room"
+            flags["cooled"] = True
+        elif thermal in ("hot", "warm") and elapsed >= cool_minutes:
             new_thermal = "room"
             flags["cooled"] = True
         elif thermal == "cold" and elapsed >= _ROOM_WARM_MINUTES:
@@ -2038,13 +2462,30 @@ def _settle_object(
 
     # -- moisture ---------------------------------------------------------
     moisture = str(obj.get("moisture") or "dry")
+    is_water_ring = _is_tabletop_water_ring(state, obj)
     if ambient == "room" and moisture in ("wet", "damp") and not rain_exposed:
-        dry_minutes = _DRY_MINUTES * (2.0 if sheltered_slow_drying else 1.0)
-        if _minutes_since(obj.get("last_moisture_at"), now_dt) >= dry_minutes:
+        dry_minutes = _effective_dry_minutes(obj, sheltered_slow_drying=sheltered_slow_drying)
+        elapsed_moisture = _minutes_since(obj.get("last_moisture_at"), now_dt)
+        if elapsed_moisture >= dry_minutes:
             obj["moisture"] = "dry"
             obj["last_moisture_at"] = now_text
             obj["state_clock_iso"] = now_text
+            if is_water_ring:
+                obj["ring_dry_center_ratio"] = 1.0
             flags["dried"] = True
+            flags["dirty"] = True
+        elif is_water_ring:
+            prev_ratio = _current_ring_dry_center_ratio(obj)
+            next_ratio = round(
+                min(1.0, max(prev_ratio, elapsed_moisture / max(1.0, dry_minutes))),
+                4,
+            )
+            if next_ratio != prev_ratio or "ring_dry_center_ratio" not in obj:
+                obj["ring_dry_center_ratio"] = next_ratio
+                flags["dirty"] = True
+    elif is_water_ring and moisture == "dry":
+        if obj.get("ring_dry_center_ratio") != 1.0:
+            obj["ring_dry_center_ratio"] = 1.0
             flags["dirty"] = True
 
     # -- rain wetting (real weather, not a narrative effect) --------------
@@ -2105,6 +2546,267 @@ def _settle_object(
     return flags
 
 
+def _vessel_was_hot_for_stack(
+    state: Mapping[str, Any],
+    vessel: Mapping[str, Any],
+    stack_created_dt: datetime,
+    pre_hot_deadlines: Optional[Mapping[str, datetime]] = None,
+) -> bool:
+    vid = str(vessel.get("object_id") or "")
+    candidates: list[tuple[str, Mapping[str, Any]]] = [(vid, vessel)]
+    objects = state.get("matter_objects")
+    if isinstance(objects, Mapping) and vid:
+        for cid in _children_of(state, vid):
+            child = objects.get(cid)
+            if isinstance(child, Mapping) and _is_interior_child(child):
+                candidates.append((cid, child))
+    for oid, item in candidates:
+        if str(item.get("thermal") or "room") == "hot":
+            return True
+        if pre_hot_deadlines and oid in pre_hot_deadlines:
+            deadline = pre_hot_deadlines[oid]
+            if (deadline - stack_created_dt).total_seconds() / 60.0 >= _MINI_IRON_MINUTES:
+                return True
+    return False
+
+
+def _settle_cross_object_reactions(
+    state: dict[str, Any],
+    now_dt: datetime,
+    now_text: str,
+    env_context: Optional[Mapping[str, Any]] = None,
+    *,
+    _pre_hot_deadlines: Optional[Mapping[str, datetime]] = None,
+) -> dict[str, int]:
+    """Ch.111 zero-LLM cross-object physics in memory (never mutates belief snapshots)."""
+
+    counts = {
+        "settled_items": 0,
+        "cooled": 0,
+        "dried": 0,
+    }
+    objects = state.get("matter_objects")
+    if not isinstance(objects, dict):
+        return counts
+    env = env_context if isinstance(env_context, Mapping) else None
+
+    # Group active direct interior children by active container object (capacity_slots > 0).
+    children_by_container: dict[str, list[dict[str, Any]]] = {}
+    for oid in sorted(objects):
+        obj = objects[oid]
+        if not isinstance(obj, dict) or not _is_interior_child(obj):
+            continue
+        pid = str(obj.get("parent_id") or "")
+        if not pid:
+            continue
+        container = objects.get(pid)
+        if (
+            isinstance(container, dict)
+            and _is_active(container)
+            and int(container.get("capacity_slots") or 0) > 0
+        ):
+            children_by_container.setdefault(pid, []).append(obj)
+
+    # 3) Hot/Cold same-container clash & condensation smudge (>= 15m).
+    for container_id in sorted(children_by_container):
+        children = children_by_container[container_id]
+        hot_ready = [
+            child
+            for child in children
+            if str(child.get("thermal") or "room") == "hot"
+            and _clock_elapsed_minutes(child, now_dt, ("placed_at", "last_thermal_at"))
+            >= _HOT_COLD_CLASH_MINUTES
+        ]
+        cold_ready = [
+            child
+            for child in children
+            if str(child.get("thermal") or "room") in ("cold", "frozen")
+            and _clock_elapsed_minutes(child, now_dt, ("placed_at", "last_thermal_at"))
+            >= _HOT_COLD_CLASH_MINUTES
+        ]
+        if hot_ready and cold_ready:
+            for item in hot_ready:
+                item["thermal"] = "warm"
+                item["last_thermal_at"] = now_text
+                item["state_clock_iso"] = now_text
+                counts["settled_items"] += 1
+                counts["cooled"] += 1
+            for item in cold_ready:
+                item["thermal"] = "cool"
+                item["last_thermal_at"] = now_text
+                if str(item.get("moisture") or "dry") != "wet":
+                    item["moisture"] = "damp"
+                item["last_moisture_at"] = now_text
+                item["state_clock_iso"] = now_text
+                counts["settled_items"] += 1
+                counts["cooled"] += 1
+            for sib in children:
+                if bool(sib.get("paper_like")) and str(sib.get("moisture") or "dry") == "dry":
+                    sib["moisture"] = "damp"
+                    sib["last_moisture_at"] = now_text
+                    sib["state_clock_iso"] = now_text
+                    counts["settled_items"] += 1
+
+    # Precompute live stack paperweight membership & latest broken stack timestamps.
+    stacked_members: set[str] = set()
+    latest_broken_stack_at: dict[str, datetime] = {}
+    arrangements = state.get("arrangements")
+    live_stacks: list[dict[str, Any]] = []
+    if isinstance(arrangements, Mapping):
+        for aid in sorted(arrangements):
+            record = arrangements[aid]
+            if not isinstance(record, Mapping):
+                continue
+            if str(record.get("pattern") or "") != "stack":
+                continue
+            members = [str(item) for item in (record.get("member_ids") or []) if str(item)]
+            if _arrangement_is_live(state, record):
+                live_stacks.append(dict(record))
+                stacked_members.update(members)
+            else:
+                broken_dt = _parse_iso(record.get("broken_at"))
+                if broken_dt is not None:
+                    for mid in members:
+                        prev = latest_broken_stack_at.get(mid)
+                        if prev is None or broken_dt > prev:
+                            latest_broken_stack_at[mid] = broken_dt
+
+    # 4) Window breeze page flip (>= 5m, +3..+8 pages) & universal stack paperweight.
+    window_state = str((env or {}).get("window_state") or "")
+    for oid in sorted(objects):
+        obj = objects[oid]
+        if not isinstance(obj, dict) or not _is_active(obj) or obj.get("held_by"):
+            continue
+        parent_obj = _object(state, obj.get("parent_id"))
+        if parent_obj is not None and int(parent_obj.get("capacity_slots") or 0) > 0:
+            continue
+        zone_id = _zone_id_for(state, obj)
+        if zone_id not in _BREEZE_FLIP_ZONES:
+            continue
+        draft_state = _zone_draft_state(env, zone_id)
+        if window_state != "open" and draft_state not in ("breeze", "chilly_draft"):
+            continue
+        if _object_open_state(obj) != "open":
+            continue
+        mark = obj.get("reading_mark")
+        if not isinstance(mark, dict):
+            continue
+        raw_page = mark.get("page")
+        if isinstance(raw_page, bool) or not isinstance(raw_page, int):
+            raw_page = mark.get("bookmark_page")
+        if isinstance(raw_page, bool) or not isinstance(raw_page, int):
+            continue
+        has_bookmark = any(
+            isinstance(objects.get(cid), Mapping)
+            and _is_active(objects[cid])
+            and not objects[cid].get("held_by")
+            and str(objects[cid].get("placement_relation") or "") == "tucked_in"
+            for cid in _children_of(state, oid)
+        )
+        if has_bookmark or oid in stacked_members:
+            continue
+        anchor_dts: list[datetime] = []
+        for raw_ts in (obj.get("last_breeze_flip_at"), obj.get("placed_at"), mark.get("at")):
+            parsed = _parse_iso(raw_ts)
+            if parsed is not None:
+                anchor_dts.append(parsed)
+        broken_dt = latest_broken_stack_at.get(oid)
+        if broken_dt is not None:
+            anchor_dts.append(broken_dt)
+        if not anchor_dts:
+            fallback_dt = _parse_iso(obj.get("state_clock_iso"))
+            if fallback_dt is not None:
+                anchor_dts.append(fallback_dt)
+        if not anchor_dts:
+            continue
+        latest_anchor = max(anchor_dts)
+        elapsed = max(0.0, (now_dt - latest_anchor).total_seconds() / 60.0)
+        if elapsed < _BREEZE_PAGE_FLIP_MINUTES:
+            continue
+        crc = zlib.crc32(f"{oid}|{now_text}|{raw_page}".encode("utf-8")) & 0xFFFFFFFF
+        shift = 3 + (crc % 6)
+        new_page = min(MAX_BOOKMARK_PAGE, raw_page + shift)
+        new_mark = copy.deepcopy(dict(mark))
+        new_mark["page"] = new_page
+        if "bookmark_page" in new_mark:
+            new_mark["bookmark_page"] = new_page
+        new_mark["understood"] = False
+        obj["reading_mark"] = new_mark
+        obj["last_breeze_flip_at"] = now_text
+        obj["state_clock_iso"] = now_text
+        counts["settled_items"] += 1
+
+    # 5) Hot clean mug mini-iron (>= 10m) on active stack arrangements.
+    for record in live_stacks:
+        created_dt = _parse_iso(record.get("created_at"))
+        if created_dt is None:
+            continue
+        if _minutes_since(record.get("created_at"), now_dt) < _MINI_IRON_MINUTES:
+            continue
+        member_ids = [str(item) for item in (record.get("member_ids") or []) if str(item)]
+        members = [objects[mid] for mid in member_ids if isinstance(objects.get(mid), dict)]
+        hot_vessels = [
+            item
+            for item in members
+            if str(item.get("item_kind") or "") == "vessel"
+            and _vessel_was_hot_for_stack(
+                state, item, created_dt, pre_hot_deadlines=_pre_hot_deadlines
+            )
+        ]
+        papers = [item for item in members if bool(item.get("paper_like"))]
+        if not hot_vessels or not papers:
+            continue
+        any_soiled_mug = any(str(v.get("cleanliness") or "clean") == "soiled" for v in hot_vessels)
+        any_clean_mug = any(str(v.get("cleanliness") or "clean") == "clean" for v in hot_vessels)
+        for paper in papers:
+            paper_moisture = str(paper.get("moisture") or "dry")
+            if any_soiled_mug:
+                if str(paper.get("cleanliness") or "clean") != "soiled":
+                    paper["cleanliness"] = "soiled"
+                    paper["state_clock_iso"] = now_text
+                    counts["settled_items"] += 1
+            elif paper_moisture in ("wet", "damp"):
+                if not bool(paper.get("heat_smudged")):
+                    paper["heat_smudged"] = True
+                    paper["state_clock_iso"] = now_text
+                    counts["settled_items"] += 1
+            elif any_clean_mug and paper_moisture == "dry" and str(paper.get("posture_tag") or "") == "folded":
+                paper["posture_tag"] = "neat"
+                paper["state_clock_iso"] = now_text
+                counts["settled_items"] += 1
+
+    # 6) Crumpled flyer shoe/bag dehumidifier (>= 90m, moisture conserved across pair).
+    for container_id in sorted(children_by_container):
+        container = objects.get(container_id)
+        if not isinstance(container, dict) or not _is_active(container):
+            continue
+        if str(container.get("moisture") or "dry") not in ("wet", "damp"):
+            continue
+        if _parse_iso(container.get("last_moisture_at")) is not None:
+            if _minutes_since(container.get("last_moisture_at"), now_dt) < _DEHUMIDIFIER_MINUTES:
+                continue
+        for child in children_by_container[container_id]:
+            if not bool(child.get("paper_like")):
+                continue
+            if str(child.get("posture_tag") or "") != "folded":
+                continue
+            if str(child.get("moisture") or "dry") != "dry":
+                continue
+            if _clock_elapsed_minutes(child, now_dt, ("placed_at", "last_moisture_at")) < _DEHUMIDIFIER_MINUTES:
+                continue
+            container["moisture"] = "dry"
+            container["last_moisture_at"] = now_text
+            container["state_clock_iso"] = now_text
+            child["moisture"] = "wet"
+            child["last_moisture_at"] = now_text
+            child["state_clock_iso"] = now_text
+            counts["settled_items"] += 2
+            counts["dried"] += 1
+            break
+
+    return counts
+
+
 def _settle_state(
     state: dict[str, Any],
     now_dt: datetime,
@@ -2123,7 +2825,20 @@ def _settle_state(
     objects = state.get("matter_objects")
     if not isinstance(objects, Mapping):
         return counts
-    for obj in objects.values():
+    env = env_context if isinstance(env_context, Mapping) else None
+    pre_hot_deadlines: dict[str, datetime] = {}
+    for oid, obj in objects.items():
+        if not isinstance(obj, dict) or not _is_active(obj):
+            continue
+        if str(obj.get("thermal") or "room") == "hot" and _ambient_for(state, obj) == "room":
+            hot_dt = _parse_iso(obj.get("last_thermal_at"))
+            if hot_dt is not None:
+                cool_min = _effective_cool_minutes(
+                    state, obj, env=env, zone_id=_zone_id_for(state, obj)
+                )
+                pre_hot_deadlines[str(oid)] = hot_dt + timedelta(minutes=cool_min)
+    for oid in sorted(objects):
+        obj = objects[oid]
         if not isinstance(obj, dict) or not _is_active(obj):
             continue
         flags = _settle_object(state, obj, now_dt, now_text, env_context=env_context)
@@ -2139,6 +2854,16 @@ def _settle_state(
             counts["dried"] += 1
         if flags["rain_dampened"]:
             counts["rain_dampened"] += 1
+    cross = _settle_cross_object_reactions(
+        state,
+        now_dt,
+        now_text,
+        env_context=env_context,
+        _pre_hot_deadlines=pre_hot_deadlines,
+    )
+    counts["settled_items"] += cross["settled_items"]
+    counts["cooled"] += cross["cooled"]
+    counts["dried"] += cross["dried"]
     return counts
 
 
@@ -2201,16 +2926,21 @@ def _inscription_text(obj: Mapping[str, Any]) -> Optional[str]:
 
 
 def note_legibility(obj: Mapping[str, Any]) -> Optional[str]:
-    """Derive objective legibility from live moisture physics.
+    """Derive objective legibility from live moisture and heat/water-smudge physics.
 
-    An inscription on a paper-like item that is currently damp or wet reads as
-    ``"smudged"``; once the room air dries it back to ``"dry"`` the same
-    inscription reads as ``"clear"`` again.  No inscription means ``None``.
+    An inscription on a paper-like item that is currently damp/wet or permanently
+    heat/water-smudged reads as ``"smudged"``; once plain wet paper air-dries back to
+    ``"dry"`` (without ``heat_smudged`` or ``water_smudged``) the inscription reads as
+    ``"clear"`` again.  No inscription always returns ``None``.
     """
 
     if not _inscription_text(obj):
         return None
-    if bool(obj.get("paper_like")) and str(obj.get("moisture") or "dry") in ("wet", "damp"):
+    if bool(obj.get("paper_like")) and (
+        bool(obj.get("heat_smudged"))
+        or bool(obj.get("water_smudged"))
+        or str(obj.get("moisture") or "dry") in ("wet", "damp")
+    ):
         return "smudged"
     return "clear"
 
@@ -3178,9 +3908,23 @@ def _object_projection(
         "tucked_note_cn",
         "empty_box_occupied_by_cat",
         "unpacked",
+        "heat_smudged",
+        "water_smudged",
+        "plate_lid_covered",
+        "is_water_ring",
+        "ring_dry_center_ratio",
+        "ring_dry_minutes",
     ):
         if opt_key in obj:
             row[opt_key] = copy.deepcopy(obj[opt_key])
+    if _has_plate_lid_cover(state, obj):
+        row["plate_lid_covered"] = True
+        row["cooling_rate_multiplier"] = 0.5
+    elif "plate_lid_covered" in obj:
+        row["plate_lid_covered"] = bool(obj.get("plate_lid_covered"))
+        row["cooling_rate_multiplier"] = 1.0
+    if _is_tabletop_water_ring(state, obj) and "ring_dry_center_ratio" not in row:
+        row["ring_dry_center_ratio"] = _current_ring_dry_center_ratio(obj)
     if subject_view:
         # The subject never learns that a partner moved something until she
         # actually reaches/inspects it.  The stale flag is a God-view fact.
@@ -3653,7 +4397,7 @@ def _project_staging_corner(state: Mapping[str, Any], *, actor_side: str) -> dic
     """
 
     zone = _zone(state, _STAGING_CORNER_ID) or {}
-    capacity_slots = int(zone.get("capacity_slots") or 4)
+    capacity_slots = 4
     item_ids: list[str] = []
     item_labels_cn: list[str] = []
     for oid in sorted(state.get("matter_objects") or {}):
@@ -3672,10 +4416,13 @@ def _project_staging_corner(state: Mapping[str, Any], *, actor_side: str) -> dic
     is_full = occupied_slots >= capacity_slots
     if is_full:
         note_cn = "暂放角已经放满，先挪开一件再放新东西"
+        full_hint_cn = "桌角暂放盘已放满 4 件小物，先挪开一件就能搁下"
     elif occupied_slots > 0:
         note_cn = "暂时放这儿，先不用急着归位"
+        full_hint_cn = ""
     else:
         note_cn = ""
+        full_hint_cn = ""
     return {
         "zone_id": _STAGING_CORNER_ID,
         "label_cn": str(zone.get("label_cn") or "顺手暂放角"),
@@ -3685,9 +4432,12 @@ def _project_staging_corner(state: Mapping[str, Any], *, actor_side: str) -> dic
         "item_ids": item_ids,
         "item_labels_cn": item_labels_cn,
         "is_full": is_full,
+        "enters_todo": False,
+        "clutter_penalty": 0,
         "obligation_debt": 0,
         "messy_guilt": False,
         "note_cn": note_cn,
+        "full_hint_cn": full_hint_cn,
     }
 
 
@@ -3799,6 +4549,21 @@ def read_matter_space_view(
         ),
         # Ch.25: the light landing corner -- slots only, never guilt or debt.
         "staging_corner": _project_staging_corner(state, actor_side=actor_side),
+        "fabric_snapshot": (
+            copy.deepcopy(dict(live_state["fabric_snapshot"]))
+            if isinstance(live_state.get("fabric_snapshot"), Mapping)
+            else None
+        ),
+        "fridge_duplicate_collision": (
+            copy.deepcopy(dict(live_state["fridge_duplicate_collision"]))
+            if isinstance(live_state.get("fridge_duplicate_collision"), Mapping)
+            else None
+        ),
+        "fridge_duplicate_collisions": (
+            copy.deepcopy(list(live_state["fridge_duplicate_collisions"]))
+            if isinstance(live_state.get("fridge_duplicate_collisions"), list)
+            else []
+        ),
         "llm_calls": 0,
     }
 
@@ -3894,13 +4659,20 @@ def _apply_place_or_move(
     _validate_carrier_relation(state, target_id, relation, anchor_page)
     old_ambient = _ambient_for(state, obj)
 
+    old_posture = str(live.get("posture_tag") or "")
     live["parent_id"] = target_id
     live["held_by"] = None
     live["placement_relation"] = relation
     live["posture_tag"] = posture
     live["anchor_page"] = anchor_page
+    if moved or live.get("placed_at") is None or (posture_given and posture != old_posture):
+        live["placed_at"] = now_text
     if step.get("open_state") is not None:
         live["open_state"] = _choice(step.get("open_state"), _OPEN_STATES, field="open_state")
+    if step.get("plate_lid_covered") is not None:
+        live["plate_lid_covered"] = _strict_bool(
+            step.get("plate_lid_covered"), field="plate_lid_covered"
+        )
     _refresh_subject_belief(live)
     _note_familiar_contact(state, live, zone_id=_zone_id_for(state, live))
     _anchor_object_clocks_if_needed(state, live, now_text=now_text, old_ambient=old_ambient)
@@ -3908,7 +4680,14 @@ def _apply_place_or_move(
         state, object_id, now_text=now_text, reason="MEMBER_MOVED", actor_side="subject"
     ) if moved else []
     carried = _carry_assembled_parts(state, object_id, target_id, now_text=now_text, mark_stale=False)
-    return {
+    fridge_collision = (
+        _detect_and_record_fridge_duplicate_collision(
+            state, live, target_id, now_text=now_text
+        )
+        if moved
+        else None
+    )
+    step_out: dict[str, Any] = {
         "op": op,
         "status": "applied",
         "object_id": obj["object_id"],
@@ -3919,6 +4698,9 @@ def _apply_place_or_move(
         "broken_arrangement_ids": broken,
         "carried_part_ids": carried,
     }
+    if fridge_collision is not None:
+        step_out["fridge_duplicate_collision"] = copy.deepcopy(fridge_collision)
+    return step_out
 
 
 def _apply_take_object(
@@ -4161,10 +4943,30 @@ def _apply_introduce_item(
     obj["inscribed_text_cn"] = inscription
     obj["thermal"] = _choice(step.get("thermal"), THERMAL_STATES, field="thermal", default="room")
     obj["cook_state"] = _choice(step.get("cook_state"), COOK_STATES, field="cook_state", default="none")
+    if step.get("moisture") is not None:
+        obj["moisture"] = _choice(step.get("moisture"), MOISTURE_STATES, field="moisture")
+    if step.get("cleanliness") is not None:
+        obj["cleanliness"] = _choice(step.get("cleanliness"), CLEANLINESS_STATES, field="cleanliness")
+    if step.get("open_state") is not None:
+        obj["open_state"] = _choice(step.get("open_state"), _OPEN_STATES, field="open_state")
     if step.get("requires_cooking") is not None:
         obj["requires_cooking"] = _strict_bool(step.get("requires_cooking"), field="requires_cooking")
+    if step.get("plate_lid_covered") is not None:
+        obj["plate_lid_covered"] = _strict_bool(
+            step.get("plate_lid_covered"), field="plate_lid_covered"
+        )
+    if step.get("is_water_ring") is not None:
+        obj["is_water_ring"] = _strict_bool(step.get("is_water_ring"), field="is_water_ring")
+    if step.get("ring_dry_minutes") is not None:
+        raw_rdm = step.get("ring_dry_minutes")
+        if isinstance(raw_rdm, bool) or not isinstance(raw_rdm, (int, float)) or float(raw_rdm) <= 0 or float(raw_rdm) > 720:
+            raise V08MatterError("INVALID_FIELDS", "ring_dry_minutes must be a positive number <= 720")
+        obj["ring_dry_minutes"] = float(raw_rdm)
+    if _is_tabletop_water_ring(state, obj):
+        obj["ring_dry_center_ratio"] = 0.0 if str(obj.get("moisture") or "dry") in ("wet", "damp") else 1.0
     obj["portions_total"] = portions_total
     obj["portions_left"] = portions_left
+    obj["placed_at"] = now_text
     obj["last_thermal_at"] = now_text
     obj["last_moisture_at"] = now_text
     obj["state_clock_iso"] = now_text
@@ -4206,7 +5008,10 @@ def _apply_introduce_item(
             )
         _mark_scalding(obj, scalding, now_dt)
     state["matter_objects"][object_id] = obj
-    return {
+    fridge_collision = _detect_and_record_fridge_duplicate_collision(
+        state, obj, target_id, now_text=now_text
+    )
+    step_out: dict[str, Any] = {
         "op": "INTRODUCE_ITEM",
         "status": "applied",
         "object_id": object_id,
@@ -4215,6 +5020,13 @@ def _apply_introduce_item(
         "scalding_until_iso": obj.get("scalding_until_iso"),
         "scalding_wait_minutes": int(obj.get("scalding_wait_minutes") or 0),
     }
+    if fridge_collision is not None:
+        step_out["fridge_duplicate_collision"] = copy.deepcopy(fridge_collision)
+    if "plate_lid_covered" in obj:
+        step_out["plate_lid_covered"] = bool(obj["plate_lid_covered"])
+    if "ring_dry_center_ratio" in obj:
+        step_out["ring_dry_center_ratio"] = obj["ring_dry_center_ratio"]
+    return step_out
 
 
 def _corner_place_label(
@@ -4467,6 +5279,8 @@ def _apply_pack_for_outing(
         old_ambient = _ambient_for(state, live)
         live["parent_id"] = carrier_id
         live["held_by"] = None
+        if old_parent != carrier_id or live.get("placed_at") is None:
+            live["placed_at"] = now_text
         # Extrinsic carrier-bound postures (drape/tuck/lean) do not survive the
         # pack; intrinsic traces (folded / neat) are kept.
         _clear_carrier_binding(live, relation="inside")
@@ -4642,6 +5456,7 @@ def _apply_transform_create(
     )
     output["portions_total"] = output_portions
     output["portions_left"] = output_portions
+    output["placed_at"] = now_text
     output["last_thermal_at"] = now_text
     output["last_moisture_at"] = now_text
     output["state_clock_iso"] = now_text
@@ -4661,6 +5476,10 @@ def _apply_transform_create(
         output["effective_exposure_hours"] = 0.0
     if _zone(state, output_parent_id) is not None and _is_private_zone(_zone(state, output_parent_id) or {}):
         output["visibility"] = "private"
+    if step.get("plate_lid_covered") is not None:
+        output["plate_lid_covered"] = _strict_bool(
+            step.get("plate_lid_covered"), field="plate_lid_covered"
+        )
     _mark_scalding(output, scalding, now_dt)
 
     _validate_capacity(state, output_parent_id)
@@ -4810,6 +5629,23 @@ def _apply_clean(
         raise V08MatterError("CONTAINER_NOT_EMPTY", "empty the container before washing it")
 
     is_vessel = str(obj.get("item_kind")) == "vessel" or int(obj.get("capacity_slots") or 0) > 0
+    _known_cup_ids = frozenset({"ceramic_mug", "ceramic_cup_01", "pen_cup", "desk_cup", "travel_mug"})
+    if is_vessel or target_id in _known_cup_ids:
+        _scv = None
+        try:
+            from components.phone import somatic_comfort_view as _scv  # type: ignore[import-not-found]
+        except Exception:
+            try:
+                import somatic_comfort_view as _scv  # type: ignore[import-not-found,no-redef]
+            except Exception:
+                _scv = None
+        if _scv is not None and _scv.is_cup_occupied_by_stationery(
+            root, target_id, include_matter_space=False
+        ):
+            raise V08MatterError(
+                "CUP_OCCUPIED_BY_STATIONERY",
+                "杯子里还插着画笔或小物，得先腾出来才能洗杯子",
+            )
     if is_vessel:
         at_sink = (
             str(obj.get("parent_id") or "") == "kitchen_sink"
@@ -4978,6 +5814,10 @@ def _apply_split_material(
 
     _validate_placement(state, output, target_id)
     output["placement_relation"] = _default_placement_relation(state, target_id)
+    output["placed_at"] = now_text
+    output["last_thermal_at"] = now_text
+    output["last_moisture_at"] = now_text
+    output["state_clock_iso"] = now_text
     _note_familiar_contact(state, live, zone_id=_zone_id_for(state, live))
     live["material_units"] = source_units - take_units
     state["matter_objects"][output_id] = output
@@ -5030,6 +5870,8 @@ def _apply_assemble_or_detach_part(
             _zone(state, target_parent) is not None or _object(state, target_parent) is not None
         ):
             _validate_capacity(state, str(target_parent), moving_id=part_id)
+        if part_live.get("parent_id") != target_parent:
+            part_live["placed_at"] = now_text
         part_live["parent_id"] = target_parent
 
     if mode == "assemble":
@@ -5696,6 +6538,49 @@ def _subject_reach_guard(state: dict[str, Any], step: Mapping[str, Any]) -> None
             )
 
 
+def _apply_cover_with_plate_lid(
+    state: dict[str, Any],
+    root: Path | str,
+    step: Mapping[str, Any],
+    *,
+    now_text: str,
+) -> dict[str, Any]:
+    """Ch.114: Invert a plate lid over a hot/warm soup/bowl to halve its cooling rate."""
+    obj = _ensure_object(state, root, step.get("object_id"), actor_side="subject", now_text=now_text)
+    object_id = str(obj["object_id"])
+    live = state["matter_objects"][object_id]
+    if step.get("plate_lid_covered") is not None:
+        covered = _strict_bool(step.get("plate_lid_covered"), field="plate_lid_covered")
+    elif step.get("covered") is not None:
+        covered = _strict_bool(step.get("covered"), field="covered")
+    else:
+        covered = True
+
+    lid_object_id = _optional_text(step.get("lid_object_id"), max_len=64, field="lid_object_id")
+    if lid_object_id is not None:
+        lid_obj = _ensure_object(state, root, lid_object_id, actor_side="subject", now_text=now_text)
+        if str(lid_obj.get("object_id") or "") == object_id:
+            raise V08MatterError("INVALID_TARGET", "lid_object_id must differ from object_id")
+
+    live["plate_lid_covered"] = covered
+    if lid_object_id is not None:
+        live["plate_lid_object_id"] = lid_object_id if covered else None
+    elif not covered:
+        live.pop("plate_lid_object_id", None)
+    live["state_clock_iso"] = now_text
+    _refresh_subject_belief(live)
+    eff_cool = _effective_cool_minutes(state, live, env=None, zone_id=_zone_id_for(state, live))
+    return {
+        "op": "COVER_WITH_PLATE_LID",
+        "status": "applied",
+        "object_id": object_id,
+        "plate_lid_covered": covered,
+        "lid_object_id": lid_object_id if covered else None,
+        "cooling_rate_multiplier": 0.5 if covered else 1.0,
+        "effective_cool_minutes": eff_cool,
+    }
+
+
 def _apply_primitive(
     state: dict[str, Any],
     root: Path | str,
@@ -5760,6 +6645,8 @@ def _apply_primitive(
         return _apply_deliver_card_to_public_board(state, root, step, now_text=now_text)
     if op == "PACK_FOR_OUTING":
         return _apply_pack_for_outing(state, root, step, now_text=now_text)
+    if op == "COVER_WITH_PLATE_LID":
+        return _apply_cover_with_plate_lid(state, root, step, now_text=now_text)
     return _apply_observe(state, root, step, now_text=now_text)
 
 
@@ -5960,6 +6847,11 @@ def _compose_open_act_locked(
             live_zone["surface_cleanliness"] = "soiled"
             soiled = True
 
+    latest_fridge_collision: Optional[dict[str, Any]] = None
+    for sr in step_results:
+        if isinstance(sr, Mapping) and isinstance(sr.get("fridge_duplicate_collision"), Mapping):
+            latest_fridge_collision = copy.deepcopy(dict(sr["fridge_duplicate_collision"]))
+
     receipt: dict[str, Any] = {
         "status": status,
         "action": "compose_open_act",
@@ -5975,6 +6867,8 @@ def _compose_open_act_locked(
         "llm_calls": 0,
         "already_applied": False,
     }
+    if latest_fridge_collision is not None:
+        receipt["fridge_duplicate_collision"] = latest_fridge_collision
 
     history = state.get("recent_acts")
     if not isinstance(history, list):
@@ -6126,6 +7020,7 @@ def partner_bring_item(
     obj["cook_state"] = _choice(body.get("cook_state"), COOK_STATES, field="cook_state", default="none")
     obj["portions_total"] = portions_total
     obj["portions_left"] = portions_left
+    obj["placed_at"] = now_text
     obj["last_thermal_at"] = now_text
     obj["last_moisture_at"] = now_text
     obj["state_clock_iso"] = now_text
@@ -6146,6 +7041,12 @@ def partner_bring_item(
     # Bringing something into a shared place is a real, visible addition: the
     # subject sees it where it was put.  Only a *move* of matter she already had
     # an impression of (``partner_move_shared_object``) creates a stale belief.
+    if body.get("open_state") is not None:
+        obj["open_state"] = _choice(body.get("open_state"), _OPEN_STATES, field="open_state")
+    if body.get("plate_lid_covered") is not None:
+        obj["plate_lid_covered"] = _strict_bool(
+            body.get("plate_lid_covered"), field="plate_lid_covered"
+        )
     obj["placement_relation"] = _default_placement_relation(state, target_id)
     obj["subject_last_seen_parent"] = target_id
     obj["subject_last_seen_snapshot"] = _capture_subject_snapshot(obj)
@@ -6153,8 +7054,11 @@ def partner_bring_item(
 
     _validate_placement(state, obj, target_id)
     state["matter_objects"][object_id] = obj
+    fridge_collision = _detect_and_record_fridge_duplicate_collision(
+        state, obj, target_id, now_text=now_text
+    )
     _commit(root, state, now_text)
-    return {
+    out: dict[str, Any] = {
         "status": "applied",
         "action": "partner_bring_item",
         "object_id": object_id,
@@ -6163,6 +7067,9 @@ def partner_bring_item(
         "at": now_text,
         "llm_calls": 0,
     }
+    if fridge_collision is not None:
+        out["fridge_duplicate_collision"] = copy.deepcopy(fridge_collision)
+    return out
 
 
 @_write_locked
@@ -6220,6 +7127,7 @@ def partner_move_shared_object(
     # Deliberately keep subject_last_seen_parent unchanged and mark it stale.
     live["impression_stale"] = True
     if moved:
+        live["placed_at"] = now_text
         # A carrier-bound drape/tuck/lean does not survive leaving its carrier;
         # intrinsic traces (folded/neat) do.  The subject's frozen snapshot keeps
         # her believing the old drape until she really looks.
@@ -6230,9 +7138,16 @@ def partner_move_shared_object(
         )
     _anchor_object_clocks_if_needed(state, live, now_text=now_text, old_ambient=old_ambient)
     _carry_assembled_parts(state, object_id, target_id, now_text=now_text, mark_stale=True)
+    fridge_collision = (
+        _detect_and_record_fridge_duplicate_collision(
+            state, live, target_id, now_text=now_text
+        )
+        if moved
+        else None
+    )
 
     _commit(root, state, now_text)
-    return {
+    out: dict[str, Any] = {
         "status": "applied",
         "action": "partner_move_shared_object",
         "object_id": object_id,
@@ -6241,6 +7156,9 @@ def partner_move_shared_object(
         "at": now_text,
         "llm_calls": 0,
     }
+    if fridge_collision is not None:
+        out["fridge_duplicate_collision"] = copy.deepcopy(fridge_collision)
+    return out
 
 
 @_write_locked
@@ -6412,6 +7330,114 @@ def _zone_has_space(state: Mapping[str, Any], zone_id: str) -> bool:
     return len(_children_of(state, zone_id)) < int(zone.get("capacity_slots") or 0)
 
 
+def _read_sanctioned_messy_day_zero_write(
+    root: Path | str,
+    *,
+    local_date: Optional[str] = None,
+) -> dict[str, Any]:
+    """Zero-write read of somatic_comfort.json for sanctioned messy day status.
+
+    Checks symlink + Unified Forget Barrier fail_closed.
+    """
+    rpath = Path(root).expanduser()
+    comfort_path = rpath / "phone" / "somatic_comfort.json"
+
+    # symlink check (fail closed on root, phone dir, and comfort file)
+    try:
+        if rpath.is_symlink():
+            return {"sanctioned_messy_day_active": False, "reason": "SYMLINK_BLOCKED"}
+        if comfort_path.parent.is_symlink():
+            return {"sanctioned_messy_day_active": False, "reason": "DIR_SYMLINK_BLOCKED"}
+        if comfort_path.is_symlink():
+            return {"sanctioned_messy_day_active": False, "reason": "SYMLINK_BLOCKED"}
+    except OSError:
+        return {"sanctioned_messy_day_active": False, "reason": "SYMLINK_BLOCKED"}
+
+    # Unified Forget Barrier fail_closed (zero-write; any load error or active barrier fails closed)
+    try:
+        from components.life.scripts import v02_representation_lease_forget as _rlf
+    except Exception:
+        try:
+            import v02_representation_lease_forget as _rlf  # type: ignore[no-redef]
+        except Exception:
+            return {"sanctioned_messy_day_active": False, "reason": "FORGET_BARRIER_CLOSED"}
+    try:
+        barrier = _rlf.load_unified_forget_barrier_readonly(rpath)
+    except Exception:
+        return {"sanctioned_messy_day_active": False, "reason": "FORGET_BARRIER_CLOSED"}
+    if not isinstance(barrier, Mapping) or barrier.get("fail_closed") or barrier.get("barrier_active"):
+        return {"sanctioned_messy_day_active": False, "reason": "FORGET_BARRIER_CLOSED"}
+
+    doc = _read_json_zero_write(comfort_path)
+    if doc is None:
+        return {"sanctioned_messy_day_active": False, "reason": "NO_STATE"}
+
+    stored_date = doc.get("sanctioned_messy_date")
+    if stored_date is None or stored_date != local_date:
+        return {
+            "sanctioned_messy_day_active": False,
+            "sanctioned_messy_date": stored_date,
+        }
+
+    return {
+        "sanctioned_messy_day_active": True,
+        "sanctioned_messy_date": stored_date,
+        "sanctioned_messy_note_cn": doc.get("sanctioned_messy_note_cn"),
+        "bedside_low_table_ready": bool(doc.get("bedside_low_table_ready")),
+        "nagging_suppressed": True,
+    }
+
+
+def read_tidy_candidates_zero_write(
+    day_root: Path | str,
+    *,
+    local_date: Optional[str] = None,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Zero-write tidy candidate projection with sanctioned messy day suppression.
+
+    When sanctioned_messy_date == local_date, all MATTER_USED_OR_CLUTTERED
+    tidy candidates are suppressed and nagging_suppressed=True is returned.
+    """
+    rpath = Path(day_root).expanduser()
+    now_dt, now_text = _resolve_now(now_iso)
+    effective_date = local_date or now_dt.astimezone(LOCAL_TZ).strftime("%Y-%m-%d")
+
+    messy_info = _read_sanctioned_messy_day_zero_write(rpath, local_date=effective_date)
+    messy_active = bool(messy_info.get("sanctioned_messy_day_active"))
+
+    if messy_active:
+        return {
+            "sanctioned_messy_day_active": True,
+            "bedside_low_table_ready": messy_info.get("bedside_low_table_ready", True),
+            "nagging_suppressed": True,
+            "tidy_candidates": [],
+            "local_date": effective_date,
+        }
+
+    if messy_info.get("reason") in ("SYMLINK_BLOCKED", "DIR_SYMLINK_BLOCKED", "FORGET_BARRIER_CLOSED"):
+        return {
+            "sanctioned_messy_day_active": False,
+            "bedside_low_table_ready": False,
+            "nagging_suppressed": False,
+            "tidy_candidates": [],
+            "local_date": effective_date,
+            "reason": messy_info["reason"],
+            "fail_closed": True,
+        }
+
+    raw_candidates = scan_matter_opportunities_zero_write(
+        rpath, actor_side="subject", now_iso=now_iso,
+    )
+    return {
+        "sanctioned_messy_day_active": False,
+        "bedside_low_table_ready": False,
+        "nagging_suppressed": False,
+        "tidy_candidates": raw_candidates,
+        "local_date": effective_date,
+    }
+
+
 def scan_matter_opportunities_zero_write(
     root: Path | str,
     *,
@@ -6425,6 +7451,11 @@ def scan_matter_opportunities_zero_write(
     if not _state_file_exists(root):
         return []
     now_dt, now_text = _resolve_now(now_iso)
+
+    # --- sanctioned messy day check: suppress tidy candidates entirely ---
+    _messy_info = _read_sanctioned_messy_day_zero_write(root, local_date=now_dt.astimezone(LOCAL_TZ).strftime("%Y-%m-%d"))
+    _messy_active = bool(_messy_info.get("sanctioned_messy_day_active"))
+
     live_state = _project_state(_read_state_zero_write(root), now_dt, now_text, root=root)
     state = live_state
     if actor_side == "subject":
@@ -6464,7 +7495,7 @@ def scan_matter_opportunities_zero_write(
         break
 
     # 1) Used/cluttered/soiled shared surfaces.
-    tidy_zones = ("dining_table", "home_desk", "kitchen_counter", "home_staging_corner")
+    tidy_zones = ("dining_table", "home_desk", "kitchen_counter")
     used_vessel_ids: list[str] = []
     cluttered_zone: Optional[str] = None
     soiled_zone: Optional[str] = None
@@ -6481,21 +7512,23 @@ def scan_matter_opportunities_zero_write(
             if child is not None and str(child.get("item_kind")) == "vessel" and str(child.get("cleanliness")) == "used":
                 used_vessel_ids.append(child_id)
     if soiled_zone or cluttered_zone or used_vessel_ids:
-        steps: list[dict[str, Any]] = []
-        if used_vessel_ids:
-            steps.append({"op": "PLACE_OR_MOVE", "object_id": used_vessel_ids[0], "target_parent_id": "kitchen_sink"})
-            steps.append({"op": "CLEAN_SURFACE_OR_VESSEL", "target_id": used_vessel_ids[0]})
-        if soiled_zone:
-            steps.append({"op": "CLEAN_SURFACE_OR_VESSEL", "target_id": soiled_zone})
-        candidates.append({
-            "target_ref": "v08_matter:tidy_clean",
-            "title_hint": "先收拾或洗一下手边用过的桌面/器皿",
-            "availability_basis": "MATTER_USED_OR_CLUTTERED",
-            "open_act_payload": {
-                "intent_cn": "随手收拾一下用过的桌面和器皿",
-                "steps": steps or [{"op": "CLEAN_SURFACE_OR_VESSEL", "target_id": soiled_zone or cluttered_zone or "home_desk"}],
-            },
-        })
+        # Sanctioned messy day: suppress all MATTER_USED_OR_CLUTTERED candidates
+        if not _messy_active:
+            steps: list[dict[str, Any]] = []
+            if used_vessel_ids:
+                steps.append({"op": "PLACE_OR_MOVE", "object_id": used_vessel_ids[0], "target_parent_id": "kitchen_sink"})
+                steps.append({"op": "CLEAN_SURFACE_OR_VESSEL", "target_id": used_vessel_ids[0]})
+            if soiled_zone:
+                steps.append({"op": "CLEAN_SURFACE_OR_VESSEL", "target_id": soiled_zone})
+            candidates.append({
+                "target_ref": "v08_matter:tidy_clean",
+                "title_hint": "先收拾或洗一下手边用过的桌面/器皿",
+                "availability_basis": "MATTER_USED_OR_CLUTTERED",
+                "open_act_payload": {
+                    "intent_cn": "随手收拾一下用过的桌面和器皿",
+                    "steps": steps or [{"op": "CLEAN_SURFACE_OR_VESSEL", "target_id": soiled_zone or cluttered_zone or "home_desk"}],
+                },
+            })
 
     # 2) Food trajectory: fridge, cooking, or eating what is already made.
     if len(candidates) < 2:
@@ -6874,23 +7907,23 @@ _CURIO_BOOK_NOTES: tuple[str, ...] = (
     "封底贴着一张手绘的镇西林间抄近路小便签",
 )
 _MEAT_DIET_KEYWORDS: tuple[str, ...] = (
-    "肉",
-    "猪",
-    "牛",
-    "鸡",
-    "鸭",
-    "羊",
-    "鱼",
-    "虾",
-    "蟹",
-    "贝",
-    "火腿",
-    "培根",
-    "香肠",
-    "排骨",
-    "炸猪排",
-    "肉松",
-    "海鲜",
+    "\u8089",
+    "\u732a",
+    "\u725b",
+    "\u9e21",
+    "\u9e2d",
+    "\u7f8a",
+    "\u9c7c",
+    "\u867e",
+    "\u87f9",
+    "\u8d1d",
+    "\u706b\u817f",
+    "\u57f9\u6839",
+    "\u9999\u80a0",
+    "\u6392\u9aa8",
+    "\u70b8\u732a\u6392",
+    "\u8089\u677e",
+    "\u6d77\u9c9c",
 )
 
 
@@ -7584,6 +8617,1822 @@ def negotiate_shared_lamp_move(
     }
 
 
+_FABRIC_OPEN_WINDOWS: frozenset[str] = frozenset({"open", "cracked", "wide", "ajar"})
+_FABRIC_RAIN_WEATHERS: frozenset[str] = frozenset({
+    "rain",
+    "heavy_rain",
+    "storm",
+    "shower",
+    "thunder_blackout",
+})
+_FABRIC_DESKTOP_ZONES: frozenset[str] = frozenset({
+    "home_desk",
+    "window_side",
+    "window_sill",
+    "zone_window",
+    "desk_inner",
+    "study_desk",
+    "home_staging_corner",
+})
+_PROTECTED_CONTAINER_TOKENS: tuple[str, ...] = (
+    "drawer",
+    "cabinet",
+    "jar",
+    "bottle",
+    "tin",
+    "box",
+    "envelope",
+    "sleeve",
+    "抽屉",
+    "柜",
+    "罐",
+    "瓶",
+    "铁盒",
+    "纸箱",
+    "信封",
+)
+
+
+def _is_protected_from_window_rain(state: Mapping[str, Any], obj: Mapping[str, Any]) -> bool:
+    """Return True when an item sits inside a closed drawer, jar, sleeve, or sheltered container."""
+
+    zone_id = _zone_id_for(state, obj)
+    if not zone_id or zone_id not in _FABRIC_DESKTOP_ZONES:
+        return True
+    zone_row = _zone(state, zone_id)
+    zone_hay = f"{zone_id} {str((zone_row or {}).get('label_cn') or '')}".lower()
+    if any(tok in zone_hay for tok in ("drawer", "cabinet", "fridge", "抽屉", "柜", "冰箱")):
+        return True
+
+    objects = state.get("matter_objects")
+    if not isinstance(objects, Mapping):
+        return False
+    oid = str(obj.get("object_id") or "")
+    for anc_id in _ancestor_object_ids(objects, oid):
+        anc = objects.get(anc_id)
+        if not isinstance(anc, Mapping) or not _is_active(anc):
+            continue
+        if _object_open_state(anc) == "closed" or bool(anc.get("sheltered")):
+            return True
+        if _is_clean_glass_jar_vessel(anc):
+            return True
+        anc_hay = _object_haystack(anc)
+        if any(tok in anc_hay for tok in _PROTECTED_CONTAINER_TOKENS):
+            return True
+    return False
+
+
+def _has_active_outdoor_travel_zero_write(
+    root: Path,
+    journey_doc: Optional[Mapping[str, Any]],
+) -> bool:
+    """Pure zero-write check for whether an active outdoor travel or stroll is underway."""
+
+    if isinstance(journey_doc, Mapping):
+        j_state = str(journey_doc.get("state") or journey_doc.get("status") or "").strip().lower()
+        j_place = str(
+            journey_doc.get("current_place_id") or journey_doc.get("destination_location_id") or ""
+        ).strip().lower()
+        if j_state in ("in_transit", "in_progress", "walking", "out", "active", "strolling"):
+            return True
+        if j_place and j_place != "home":
+            return True
+
+    for rel in (
+        ("data", "world", "world_travel_delivery.json"),
+        ("one-day", "world-home", "data", "world", "world_travel_delivery.json"),
+    ):
+        td_doc = _read_json_zero_write(root.joinpath(*rel))
+        if isinstance(td_doc, Mapping):
+            for tr in td_doc.get("travels") or ():
+                if isinstance(tr, Mapping) and str(tr.get("status") or "").upper() == "IN_PROGRESS":
+                    return True
+
+    for rel in (
+        ("data", "world", "world_companionship_stroll.json"),
+        ("one-day", "world-home", "data", "world", "world_companionship_stroll.json"),
+        ("world", "world_companionship_stroll.json"),
+    ):
+        st_doc = _read_json_zero_write(root.joinpath(*rel))
+        if isinstance(st_doc, Mapping) and isinstance(st_doc.get("active"), Mapping):
+            mode = str(st_doc["active"].get("mode") or "").strip().upper()
+            if mode in ("WALKING_TOGETHER", "LOOP_STROLL", "WAITING_OUTSIDE", "WAITING_UNDER_EAVES"):
+                return True
+    return False
+
+
+def apply_fabric_ripple_to_matter_state(
+    day_root: Path | str,
+    *,
+    sunbeam_zone: Optional[str] = "",
+    nightlight_auto_on: bool = False,
+    window_state: str = "",
+    weather: str = "clear",
+    minutes: int = 15,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Apply zero-LLM unified fabric microclimate ripples onto durable v0.8 matter state.
+
+    Invariants:
+    - ``llm_calls == 0``
+    - Strict symlink & Unified Forget Barrier ``fail_closed`` guard (zero-write on block)
+    - 100% zero-write when ``world/v08_matter_space.json`` does not exist
+    """
+
+    rpath = Path(day_root).expanduser()
+    norm_sunbeam = str(sunbeam_zone).strip() if isinstance(sunbeam_zone, str) and sunbeam_zone.strip() else None
+    norm_nightlight = bool(nightlight_auto_on)
+    norm_win = str(window_state or "").strip().lower()
+    norm_weather = str(weather or "clear").strip().lower() or "clear"
+
+    try:
+        if rpath.is_symlink():
+            return {
+                "ok": False,
+                "status": "fail_closed",
+                "reason": "SYMLINK_BLOCKED",
+                "fail_closed": True,
+                "sunbeam_zone": norm_sunbeam,
+                "nightlight_auto_on": norm_nightlight,
+                "window_state": norm_win,
+                "weather": norm_weather,
+                "changed_objects": [],
+                "fabric_snapshot": None,
+                "llm_calls": 0,
+            }
+        world_dir = rpath / STATE_DIRNAME
+        spath = state_path(rpath)
+        if (world_dir.exists() and world_dir.is_symlink()) or spath.is_symlink():
+            return {
+                "ok": False,
+                "status": "fail_closed",
+                "reason": "SYMLINK_BLOCKED",
+                "fail_closed": True,
+                "sunbeam_zone": norm_sunbeam,
+                "nightlight_auto_on": norm_nightlight,
+                "window_state": norm_win,
+                "weather": norm_weather,
+                "changed_objects": [],
+                "fabric_snapshot": None,
+                "llm_calls": 0,
+            }
+    except OSError:
+        return {
+            "ok": False,
+            "status": "fail_closed",
+            "reason": "SYMLINK_BLOCKED",
+            "fail_closed": True,
+            "sunbeam_zone": norm_sunbeam,
+            "nightlight_auto_on": norm_nightlight,
+            "window_state": norm_win,
+            "weather": norm_weather,
+            "changed_objects": [],
+            "fabric_snapshot": None,
+            "llm_calls": 0,
+        }
+
+    try:
+        from components.life.scripts import v02_representation_lease_forget as _rlf
+    except Exception:
+        try:
+            import v02_representation_lease_forget as _rlf  # type: ignore[no-redef]
+        except Exception:
+            _rlf = None  # type: ignore[assignment]
+    if _rlf is None:
+        return {
+            "ok": False,
+            "status": "fail_closed",
+            "reason": "FORGET_BARRIER_CLOSED",
+            "fail_closed": True,
+            "sunbeam_zone": norm_sunbeam,
+            "nightlight_auto_on": norm_nightlight,
+            "window_state": norm_win,
+            "weather": norm_weather,
+            "changed_objects": [],
+            "fabric_snapshot": None,
+            "llm_calls": 0,
+        }
+    try:
+        barrier = _rlf.load_unified_forget_barrier_readonly(rpath)
+    except Exception:
+        barrier = {"fail_closed": True}
+    if not isinstance(barrier, Mapping) or barrier.get("fail_closed"):
+        return {
+            "ok": False,
+            "status": "fail_closed",
+            "reason": "FORGET_BARRIER_CLOSED",
+            "fail_closed": True,
+            "sunbeam_zone": norm_sunbeam,
+            "nightlight_auto_on": norm_nightlight,
+            "window_state": norm_win,
+            "weather": norm_weather,
+            "changed_objects": [],
+            "fabric_snapshot": None,
+            "llm_calls": 0,
+        }
+
+    # Uninitialized matter root MUST stay 100% zero-write (never acquire .lock).
+    if not _state_file_exists(rpath):
+        return {
+            "ok": True,
+            "status": "skipped_absent",
+            "sunbeam_zone": norm_sunbeam,
+            "nightlight_auto_on": norm_nightlight,
+            "window_state": norm_win,
+            "weather": norm_weather,
+            "changed_objects": [],
+            "fabric_snapshot": None,
+            "llm_calls": 0,
+        }
+
+    eff_minutes = max(0, int(minutes))
+    with state_file_lock(state_path(rpath)):
+        if not _state_file_exists(rpath):
+            return {
+                "ok": True,
+                "status": "skipped_absent",
+                "sunbeam_zone": norm_sunbeam,
+                "nightlight_auto_on": norm_nightlight,
+                "window_state": norm_win,
+                "weather": norm_weather,
+                "changed_objects": [],
+                "fabric_snapshot": None,
+                "llm_calls": 0,
+            }
+
+        now_dt, now_text = _resolve_now(now_iso)
+        if not norm_win:
+            env = _read_microzone_env_zero_write(rpath, now_text)
+            if isinstance(env, Mapping) and env.get("window_state"):
+                norm_win = str(env["window_state"]).strip().lower()
+
+        state = _read_state_zero_write(rpath)
+        objects = state.get("matter_objects")
+        zones = state.get("zones") if isinstance(state.get("zones"), Mapping) else {}
+        journey_doc = _read_neighborhood_journey_zero_write(rpath)
+        outdoor_travel_active = _has_active_outdoor_travel_zero_write(rpath, journey_doc)
+        rain_splash_active = (
+            eff_minutes > 0
+            and norm_win in _FABRIC_OPEN_WINDOWS
+            and norm_weather in _FABRIC_RAIN_WEATHERS
+        )
+        cold_outdoor_weather = norm_weather in (
+            "breezy_cool",
+            "snow",
+            "rain",
+            "heavy_rain",
+            "storm",
+            "shower",
+            "thunder_blackout",
+            "drizzle",
+        )
+
+        changed_objects: list[str] = []
+        if isinstance(objects, dict) and eff_minutes > 0:
+            has_explicit_carried_list = bool(
+                isinstance(journey_doc, Mapping)
+                and isinstance(journey_doc.get("carried_item_ids"), (list, tuple))
+                and len(journey_doc.get("carried_item_ids") or ()) > 0
+            )
+            for oid in sorted(objects):
+                obj = objects[oid]
+                if not isinstance(obj, dict) or not _is_active(obj):
+                    continue
+                if _rlf.is_entity_forget_blocked(obj, barrier) or _rlf.is_entity_forget_blocked(oid, barrier):
+                    continue
+
+                obj_changed = False
+
+                # 1) Open/cracked window + heavy/rainy weather smudges unprotected desktop open paper.
+                is_paper = bool(obj.get("paper_like")) or str(obj.get("item_kind") or "") == "paper"
+                if (
+                    rain_splash_active
+                    and is_paper
+                    and _object_open_state(obj) == "open"
+                    and not _is_protected_from_window_rain(state, obj)
+                ):
+                    target_moisture = "wet" if norm_weather in ("heavy_rain", "storm") else "damp"
+                    cur_moisture = str(obj.get("moisture") or "dry")
+                    if cur_moisture == "dry" or (cur_moisture == "damp" and target_moisture == "wet"):
+                        obj["moisture"] = target_moisture
+                        obj["last_moisture_at"] = now_text
+                        obj["state_clock_iso"] = now_text
+                        obj_changed = True
+                    if not bool(obj.get("water_smudged")):
+                        obj["water_smudged"] = True
+                        obj["state_clock_iso"] = now_text
+                        obj_changed = True
+
+                # 2) Accelerate cooling for items carried outdoors on active travel (journey).
+                if outdoor_travel_active:
+                    loc = _derive_effective_location_readonly(
+                        oid,
+                        objects,
+                        zones_by_id=zones,
+                        perspective="partner",
+                        journey_doc=journey_doc,
+                    )
+                    anc_carried = any(
+                        bool((objects.get(anc_id) or {}).get("carried_on_journey"))
+                        for anc_id in loc["carrier_chain"]
+                    )
+                    fallback_carrier = (
+                        not has_explicit_carried_list
+                        and (
+                            obj.get("held_by") in ("subject", "partner")
+                            or loc["root_carrier_id"] in OUTING_CARRIER_DEFAULTS
+                        )
+                    )
+                    is_carried_outdoors = bool(
+                        loc["carried_on_journey"]
+                        or obj.get("carried_on_journey")
+                        or anc_carried
+                        or fallback_carrier
+                    )
+                    if is_carried_outdoors:
+                        cur_thermal = str(obj.get("thermal") or "room")
+                        if cur_thermal in ("hot", "warm"):
+                            direct_parent = _object(state, obj.get("parent_id"))
+                            profile = (
+                                obj.get("matter_profile")
+                                if isinstance(obj.get("matter_profile"), Mapping)
+                                else {}
+                            )
+                            insulated = bool(
+                                obj.get("pocket_insulated")
+                                or profile.get("pocket_insulated")
+                                or _vessel_has_dry_cloth_cozy(state, obj)
+                                or (
+                                    direct_parent is not None
+                                    and _is_interior_child(obj)
+                                    and _vessel_has_dry_cloth_cozy(state, direct_parent)
+                                )
+                            )
+                            outdoor_cool_min = 12.0 if cold_outdoor_weather else 15.0
+                            if insulated:
+                                outdoor_cool_min *= 2.0
+                            elapsed_t = max(
+                                float(eff_minutes),
+                                _minutes_since(obj.get("last_thermal_at"), now_dt),
+                            )
+                            new_thermal = cur_thermal
+                            if elapsed_t >= outdoor_cool_min:
+                                new_thermal = "room"
+                            elif cur_thermal == "hot" and elapsed_t >= (outdoor_cool_min * 0.5):
+                                new_thermal = "warm"
+                            if new_thermal != cur_thermal:
+                                obj["thermal"] = new_thermal
+                                obj["last_thermal_at"] = now_text
+                                obj["state_clock_iso"] = now_text
+                                if new_thermal == "room":
+                                    obj["scalding_until_iso"] = None
+                                    obj["scalding_wait_minutes"] = 0
+                                obj_changed = True
+
+                if obj_changed:
+                    changed_objects.append(oid)
+
+        snapshot_doc: dict[str, Any] = {
+            "sunbeam_zone": norm_sunbeam,
+            "nightlight_auto_on": norm_nightlight,
+            "updated_at": now_text,
+        }
+        prev_snap = state.get("fabric_snapshot") if isinstance(state.get("fabric_snapshot"), Mapping) else None
+        if changed_objects or prev_snap != snapshot_doc:
+            state["fabric_snapshot"] = copy.deepcopy(snapshot_doc)
+            _bump(state, now_text)
+            _atomic_write_state(rpath, state)
+
+        return {
+            "ok": True,
+            "status": "applied",
+            "sunbeam_zone": norm_sunbeam,
+            "nightlight_auto_on": norm_nightlight,
+            "window_state": norm_win,
+            "weather": norm_weather,
+            "changed_objects": changed_objects,
+            "fabric_snapshot": snapshot_doc,
+            "llm_calls": 0,
+        }
+
+
+def cover_with_plate_lid(
+    root: Path | str,
+    payload: Optional[Mapping[str, Any]] = None,
+    *,
+    object_id: Optional[str] = None,
+    covered: Optional[bool] = None,
+    lid_object_id: Optional[str] = None,
+    actor_side: str = "subject",
+    operation_key: Optional[str] = None,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Ch.114: Cover or uncover a soup/bowl with an inverted plate lid (50% slower cooling rate).
+
+    Enforces symlink guard and Unified Forget Barrier fail_closed before acquiring lock.
+    """
+    if actor_side not in ("subject", "partner"):
+        raise V08MatterError("FORBIDDEN_ACTOR_SIDE", f"unknown actor_side: {actor_side!r}")
+
+    rpath = Path(root).expanduser()
+    try:
+        spath = state_path(rpath)
+        if rpath.is_symlink() or (spath.parent.exists() and spath.parent.is_symlink()) or spath.is_symlink():
+            raise V08MatterError("INVALID_TARGET", "state root or file must not be a symlink", status_code=400)
+    except OSError:
+        raise V08MatterError("INVALID_TARGET", "symlink check failed on state path", status_code=400)
+
+    try:
+        from components.life.scripts import v02_representation_lease_forget as _rlf
+    except Exception:
+        try:
+            import v02_representation_lease_forget as _rlf  # type: ignore[no-redef]
+        except Exception:
+            _rlf = None  # type: ignore[assignment]
+    if _rlf is None:
+        raise V08MatterError("FORGET_BARRIER_CLOSED", "forget barrier unavailable", status_code=423)
+    try:
+        barrier = _rlf.load_unified_forget_barrier_readonly(rpath)
+    except Exception:
+        barrier = {"fail_closed": True}
+    if not isinstance(barrier, Mapping) or barrier.get("fail_closed"):
+        raise V08MatterError(
+            "FORGET_BARRIER_CLOSED",
+            "Unified Forget Barrier is fail-closed",
+            status_code=423,
+        )
+
+    body: dict[str, Any] = {}
+    if payload is not None:
+        body = _require_mapping(payload)
+        _assert_no_identity_keys(body)
+
+    eff_oid = object_id if object_id is not None else body.get("object_id")
+    oid_clean = _text(eff_oid, min_len=1, max_len=64, field="object_id")
+    raw_cov = covered
+    if raw_cov is None:
+        raw_cov = body.get("plate_lid_covered") if body.get("plate_lid_covered") is not None else body.get("covered")
+    eff_covered = True if raw_cov is None else _strict_bool(raw_cov, field="plate_lid_covered")
+    eff_lid = _optional_text(
+        lid_object_id if lid_object_id is not None else body.get("lid_object_id"),
+        max_len=64,
+        field="lid_object_id",
+    )
+    eff_op_key = _optional_text(
+        operation_key if operation_key is not None else body.get("operation_key"),
+        max_len=120,
+        field="operation_key",
+    )
+
+    now_dt, now_text = _resolve_now(now_iso)
+    fingerprint = _fingerprint(
+        "cover_with_plate_lid",
+        actor_side,
+        {"object_id": oid_clean, "plate_lid_covered": eff_covered, "lid_object_id": eff_lid},
+    )
+
+    with state_file_lock(state_path(rpath)):
+        state = _load_for_write(rpath)
+        replay = _check_replay(
+            state,
+            operation_key=eff_op_key,
+            fingerprint=fingerprint,
+            root=rpath,
+        )
+        if replay is not None:
+            return replay
+
+        _settle_state(state, now_dt, now_text, env_context=_read_microzone_env_zero_write(rpath, now_text))
+
+        if actor_side == "partner":
+            _partner_private_or_missing(state, oid_clean, root=rpath)
+            if eff_lid is not None:
+                _partner_private_or_missing(state, eff_lid, root=rpath)
+            live = state["matter_objects"].get(oid_clean)
+            if not isinstance(live, dict) or not _is_active(live):
+                raise V08MatterError("OBJECT_NOT_FOUND", "no such object is visible")
+            if eff_lid is not None and eff_lid == oid_clean:
+                raise V08MatterError("INVALID_TARGET", "lid_object_id must differ from object_id")
+            if live.get("subject_last_seen_parent") and not live.get("impression_stale"):
+                live["subject_last_seen_snapshot"] = _capture_subject_snapshot(live)
+            live["plate_lid_covered"] = eff_covered
+            if eff_lid is not None:
+                live["plate_lid_object_id"] = eff_lid if eff_covered else None
+            elif not eff_covered:
+                live.pop("plate_lid_object_id", None)
+            live["state_clock_iso"] = now_text
+            live["impression_stale"] = True
+            eff_cool = _effective_cool_minutes(state, live, env=None, zone_id=_zone_id_for(state, live))
+            step_res = {
+                "object_id": oid_clean,
+                "plate_lid_covered": eff_covered,
+                "lid_object_id": eff_lid if eff_covered else None,
+                "cooling_rate_multiplier": 0.5 if eff_covered else 1.0,
+                "effective_cool_minutes": eff_cool,
+            }
+        else:
+            step_res = _apply_cover_with_plate_lid(
+                state,
+                rpath,
+                {
+                    "op": "COVER_WITH_PLATE_LID",
+                    "object_id": oid_clean,
+                    "plate_lid_covered": eff_covered,
+                    "lid_object_id": eff_lid,
+                },
+                now_text=now_text,
+            )
+
+        receipt = {
+            "ok": True,
+            "status": "applied",
+            "action": "cover_with_plate_lid",
+            "object_id": oid_clean,
+            "plate_lid_covered": bool(step_res["plate_lid_covered"]),
+            "lid_object_id": step_res.get("lid_object_id"),
+            "cooling_rate_multiplier": float(step_res["cooling_rate_multiplier"]),
+            "effective_cool_minutes": float(step_res["effective_cool_minutes"]),
+            "at": now_text,
+            "already_applied": False,
+            "llm_calls": 0,
+        }
+        _bump(state, now_text)
+        if actor_side == "subject":
+            _bump_subject_view(state)
+        _store_operation(
+            state,
+            operation_key=eff_op_key,
+            fingerprint=fingerprint,
+            receipt=receipt,
+            committed_at=now_text,
+        )
+        _atomic_write_state(rpath, state)
+        return receipt
+
+
+# ---------------------------------------------------------------------------
+# Wave 55: Ch.99 Open Kitchen Improvisation & Warm-Pot Sharing +
+#          Ch.98 Reversible Micro-Renovations & Room Optics/Acoustics
+# ---------------------------------------------------------------------------
+
+VALID_MEAL_SLOTS: tuple[str, ...] = (
+    "breakfast",
+    "brunch",
+    "lunch",
+    "tea",
+    "dinner",
+    "supper",
+    "late_snack",
+)
+
+MICRO_RENOVATION_SPECS: dict[str, dict[str, Any]] = {
+    "window_double_shelf": {
+        "renovation_kind": "window_double_shelf",
+        "label_cn": "窗台双层小木架",
+        "host_zone": "window_sill",
+        "host_zone_label_cn": "窗台沿",
+        "added_capacity_slots": 3,
+        "fixture_capacity_slots": 3,
+        "sub_zones": {
+            "upper_sun": {
+                "label_cn": "窗台木架上层向阳格",
+                "light_exposure": "sun",
+                "capacity_slots": 2,
+            },
+            "lower_shade": {
+                "label_cn": "窗台木架下层背阴格",
+                "light_exposure": "shade",
+                "capacity_slots": 2,
+            },
+        },
+        "optical_role": "none",
+    },
+    "door_five_hooks": {
+        "renovation_kind": "door_five_hooks",
+        "label_cn": "门后五联木挂钩",
+        "host_zone": "home_entrance",
+        "host_zone_label_cn": "玄关",
+        "added_capacity_slots": 5,
+        "fixture_capacity_slots": 5,
+        "sub_zones": {},
+        "optical_role": "none",
+    },
+    "under_desk_file_basket": {
+        "renovation_kind": "under_desk_file_basket",
+        "label_cn": "桌下藤编文件筐",
+        "host_zone": "home_desk",
+        "host_zone_label_cn": "书桌台面",
+        "added_capacity_slots": 4,
+        "fixture_capacity_slots": 4,
+        "sub_zones": {},
+        "optical_role": "none",
+    },
+    "soft_partition_curtain": {
+        "renovation_kind": "soft_partition_curtain",
+        "label_cn": "书桌与床铺间的棉麻软隔帘",
+        "host_zone": "bedside",
+        "host_zone_label_cn": "床头角",
+        "added_capacity_slots": 0,
+        "fixture_capacity_slots": 0,
+        "sub_zones": {},
+        "optical_role": "bedside_glare_shield",
+    },
+    "warm_string_lights": {
+        "renovation_kind": "warm_string_lights",
+        "label_cn": "墙边暖白小串灯",
+        "host_zone": "window_sill",
+        "host_zone_label_cn": "窗台沿",
+        "added_capacity_slots": 0,
+        "fixture_capacity_slots": 0,
+        "sub_zones": {},
+        "optical_role": "warm_ambient_glow",
+    },
+}
+
+_DISLIKE_TOKEN_ALIASES: dict[str, tuple[str, ...]] = {
+    "cilantro": ("cilantro", "coriander", "香菜", "芫荽"),
+    "coriander": ("cilantro", "coriander", "香菜", "芫荽"),
+    "香菜": ("cilantro", "coriander", "香菜", "芫荽"),
+    "scallion": ("scallion", "green_onion", "spring_onion", "葱", "小葱", "香葱", "大葱"),
+    "green_onion": ("scallion", "green_onion", "spring_onion", "葱", "小葱", "香葱", "大葱"),
+    "葱": ("scallion", "green_onion", "spring_onion", "葱", "小葱", "香葱", "大葱"),
+    "garlic": ("garlic", "蒜", "大蒜"),
+    "蒜": ("garlic", "蒜", "大蒜"),
+    "ginger": ("ginger", "姜", "生姜", "老姜"),
+    "姜": ("ginger", "姜", "生姜", "老姜"),
+    "celery": ("celery", "芹菜", "西芹", "香芹"),
+    "芹菜": ("celery", "芹菜", "西芹", "香芹"),
+    "chili": ("chili", "pepper_hot", "辣", "辣椒", "小米辣"),
+    "辣": ("chili", "pepper_hot", "辣", "辣椒", "小米辣"),
+    "辣椒": ("chili", "pepper_hot", "辣", "辣椒", "小米辣"),
+    "bitter_melon": ("bitter_melon", "苦瓜"),
+    "苦瓜": ("bitter_melon", "苦瓜"),
+}
+
+_KITCHEN_FRIDGE_ZONES: frozenset[str] = frozenset({"fridge_main", "home_fridge"})
+_KITCHEN_PANTRY_ZONES: frozenset[str] = frozenset({
+    "pantry",
+    "kitchen_pantry",
+    "storage_cabinet",
+    "kitchen_counter",
+})
+_KITCHEN_SOURCE_ZONES: frozenset[str] = _KITCHEN_FRIDGE_ZONES | _KITCHEN_PANTRY_ZONES
+
+_STAPLE_TOKENS: tuple[str, ...] = (
+    "米", "饭", "面", "乌冬", "挂面", "拉面", "米粉", "粉丝", "年糕",
+    "吐司", "面包", "馒头", "燕麦", "麦片", "土豆", "马铃薯", "红薯",
+    "南瓜", "玉米", "芋头", "rice", "noodle", "udon", "pasta", "bread",
+    "oat", "potato", "sweet_potato", "pumpkin", "corn", "staple", "grain",
+)
+_VEG_SOY_FUNGI_TOKENS: tuple[str, ...] = (
+    "豆腐", "豆干", "腐竹", "千张", "豆皮", "毛豆", "豆芽", "纳豆",
+    "香菇", "平菇", "金针菇", "杏鲍菇", "木耳", "菌", "菇",
+    "番茄", "西红柿", "青菜", "白菜", "小白菜", "菠菜", "生菜", "油菜",
+    "包菜", "卷心菜", "西兰花", "花菜", "黄瓜", "白萝卜", "胡萝卜", "萝卜",
+    "茄子", "青椒", "甜椒", "芦笋", "莲藕", "春笋", "冬笋", "笋", "海带",
+    "紫菜", "裙带菜", "菜", "tofu", "soy", "bean", "mushroom", "fungi",
+    "tomato", "cabbage", "spinach", "greens", "radish", "carrot", "veg",
+)
+_SEASONING_TOKENS: tuple[str, ...] = (
+    "葱", "小葱", "香葱", "姜", "生姜", "蒜", "盐", "海盐", "酱油", "生抽",
+    "味噌", "大酱", "豆瓣", "香油", "麻油", "橄榄油", "醋", "米醋", "陈醋",
+    "胡椒", "黑胡椒", "白胡椒", "花椒", "八角", "咖喱", "辣椒", "紫苏",
+    "罗勒", "迷迭香", "薄荷", "百里香", "香料", "调料", "高汤昆布",
+    "scallion", "onion", "ginger", "garlic", "salt", "soy_sauce", "miso",
+    "vinegar", "sesame_oil", "oil", "pepper", "curry", "herb", "spice",
+    "seasoning", "condiment", "aromatic",
+)
+_AROMATIC_SCALLION_TOKENS: tuple[str, ...] = (
+    "葱", "小葱", "香葱", "大葱", "scallion", "green_onion", "spring_onion",
+)
+_AROMATIC_ANY_TOKENS: tuple[str, ...] = (
+    "葱", "小葱", "香葱", "大葱", "姜", "生姜", "蒜", "紫苏", "罗勒",
+    "迷迭香", "香菜", "scallion", "green_onion", "ginger", "garlic", "herb",
+)
+
+
+def _check_matter_symlink_and_barrier(
+    day_root: Path | str,
+) -> tuple[Path, Optional[dict[str, Any]], Optional[Mapping[str, Any]]]:
+    """Validate symlink chain and Unified Forget Barrier without touching disk."""
+    rpath = Path(day_root).expanduser()
+    try:
+        if rpath.is_symlink():
+            return rpath, {
+                "ok": False,
+                "status": "fail_closed",
+                "reason": "SYMLINK_BLOCKED",
+                "reason_code": "SYMLINK_BLOCKED",
+                "fail_closed": True,
+                "llm_calls": 0,
+            }, None
+        world_dir = rpath / STATE_DIRNAME
+        spath = state_path(rpath)
+        if (world_dir.exists() and world_dir.is_symlink()) or spath.is_symlink():
+            return rpath, {
+                "ok": False,
+                "status": "fail_closed",
+                "reason": "SYMLINK_BLOCKED",
+                "reason_code": "SYMLINK_BLOCKED",
+                "fail_closed": True,
+                "llm_calls": 0,
+            }, None
+    except OSError:
+        return rpath, {
+            "ok": False,
+            "status": "fail_closed",
+            "reason": "SYMLINK_BLOCKED",
+            "reason_code": "SYMLINK_BLOCKED",
+            "fail_closed": True,
+            "llm_calls": 0,
+        }, None
+
+    try:
+        from components.life.scripts import v02_representation_lease_forget as _rlf_mod
+    except Exception:
+        try:
+            import v02_representation_lease_forget as _rlf_mod  # type: ignore[no-redef]
+        except Exception:
+            _rlf_mod = None  # type: ignore[assignment]
+    if _rlf_mod is None:
+        return rpath, {
+            "ok": False,
+            "status": "fail_closed",
+            "reason": "FORGET_BARRIER_CLOSED",
+            "reason_code": "FORGET_BARRIER_CLOSED",
+            "fail_closed": True,
+            "llm_calls": 0,
+        }, None
+    try:
+        barrier = _rlf_mod.load_unified_forget_barrier_readonly(rpath)
+    except Exception:
+        barrier = {"fail_closed": True}
+    if not isinstance(barrier, Mapping) or barrier.get("fail_closed"):
+        return rpath, {
+            "ok": False,
+            "status": "fail_closed",
+            "reason": "FORGET_BARRIER_CLOSED",
+            "reason_code": "FORGET_BARRIER_CLOSED",
+            "fail_closed": True,
+            "llm_calls": 0,
+        }, None
+    return rpath, None, barrier
+
+
+def _is_barrier_entity_blocked(entity: Any, oid: str, barrier: Mapping[str, Any]) -> bool:
+    try:
+        from components.life.scripts import v02_representation_lease_forget as _rlf_mod
+    except Exception:
+        try:
+            import v02_representation_lease_forget as _rlf_mod  # type: ignore[no-redef]
+        except Exception:
+            return False
+    return bool(
+        _rlf_mod.is_entity_forget_blocked(entity, barrier)
+        or (oid and _rlf_mod.is_entity_forget_blocked(oid, barrier))
+    )
+
+
+def _expand_dislike_terms(
+    dislikes: Any,
+    state: Mapping[str, Any],
+    root: Path,
+) -> list[str]:
+    terms: list[str] = []
+
+    def _add(raw_val: Any) -> None:
+        txt = str(raw_val or "").strip().lower()
+        if not txt:
+            return
+        if txt not in terms:
+            terms.append(txt)
+        for alias in _DISLIKE_TOKEN_ALIASES.get(txt, ()):
+            al = alias.lower()
+            if al not in terms:
+                terms.append(al)
+
+    if isinstance(dislikes, str):
+        _add(dislikes)
+    elif isinstance(dislikes, Sequence) and not isinstance(dislikes, (bytes, bytearray)):
+        for item in dislikes:
+            _add(item)
+
+    prefs = state.get("dietary_preferences")
+    if isinstance(prefs, Mapping):
+        for item in prefs.get("avoid_ingredients") or ():
+            _add(item)
+
+    diet_doc = _read_json_zero_write(root / "phone" / "dietary_rules.json")
+    if isinstance(diet_doc, Mapping):
+        for k in ("avoid", "avoid_ingredients", "dislikes"):
+            seq = diet_doc.get(k)
+            if isinstance(seq, Sequence) and not isinstance(seq, (str, bytes)):
+                for item in seq:
+                    _add(item)
+    return terms
+
+
+def _classify_pantry_bucket(obj: Mapping[str, Any]) -> Optional[str]:
+    explicit = str(obj.get("food_bucket") or obj.get("bucket") or "").strip().lower()
+    if explicit in ("staple", "grain", "carb"):
+        return "staple"
+    if explicit in ("veg", "soy", "fungi", "veg_soy_fungi", "vegetable"):
+        return "veg_soy_fungi"
+    if explicit in ("seasoning", "condiment", "aromatic", "spice"):
+        return "seasoning"
+
+    kind = str(obj.get("item_kind") or "").strip().lower()
+    if kind in ("vessel", "paper", "keepsake", "tool", "drink"):
+        return None
+    corpus = " ".join(
+        str(obj.get(k) or "")
+        for k in ("object_id", "label_cn", "name_cn", "name", "category")
+    ).lower()
+    tags = obj.get("tags")
+    if isinstance(tags, Sequence) and not isinstance(tags, (str, bytes)):
+        corpus += " " + " ".join(str(x or "").lower() for x in tags)
+
+    if bool(obj.get("is_seasoning")) or any(tok in corpus for tok in _SEASONING_TOKENS):
+        return "seasoning"
+    if kind == "prepared_food":
+        return "leftover_dish"
+    if any(tok in corpus for tok in _STAPLE_TOKENS):
+        return "staple"
+    if any(tok in corpus for tok in _VEG_SOY_FUNGI_TOKENS):
+        return "veg_soy_fungi"
+    if kind == "ingredient":
+        return "veg_soy_fungi"
+    return None
+
+
+def _short_food_label(obj: Mapping[str, Any]) -> str:
+    raw = str(obj.get("label_cn") or obj.get("name_cn") or obj.get("name") or obj.get("object_id") or "家常菜").strip()
+    for prefix in ("半颗", "半把", "半块", "半碗", "昨晚剩的", "剩的", "微蔫的", "快蔫的", "新鲜的", "新鲜", "一小把", "一盒", "一袋", "一瓶"):
+        if raw.startswith(prefix) and len(raw) > len(prefix):
+            raw = raw[len(prefix):].strip()
+    return raw[:14] or "时蔬"
+
+
+def _decrement_ingredient_unit(live: dict[str, Any]) -> bool:
+    """Decrement portions_left / portions / remaining_uses by 1; return True if fully depleted."""
+    p_left: Optional[int] = None
+    for key in ("portions_left", "portions", "remaining_uses"):
+        val = live.get(key)
+        if isinstance(val, int) and not isinstance(val, bool):
+            p_left = val
+            break
+    if p_left is None:
+        p_left = 1
+    new_left = max(0, p_left - 1)
+    if "portions_left" in live or p_left is not None:
+        live["portions_left"] = new_left
+    if "portions" in live and isinstance(live.get("portions"), int):
+        live["portions"] = new_left
+    if "remaining_uses" in live and isinstance(live.get("remaining_uses"), int):
+        live["remaining_uses"] = new_left
+    if new_left <= 0:
+        live["consumed"] = True
+        live["parent_id"] = None
+        return True
+    return False
+
+
+def improvise_home_meal_from_pantry(
+    day_root: Path | str,
+    *,
+    meal_slot: str = "dinner",
+    prefer_leftovers: bool = True,
+    dislikes: Sequence[str] = (),
+    actor_side: str = "subject",
+    operation_key: Optional[str] = None,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Ch.99: Improvise a plant-based 2-portion home meal from fridge leftovers & pantry.
+
+    Invariants:
+    - ``llm_calls == 0``
+    - Strict symlink & Unified Forget Barrier ``fail_closed`` guard (zero-write)
+    - Returns ``status="skipped_absent"`` zero-write when ``world/v08_matter_space.json`` is absent
+    - Prioritizes non-spoiled leftovers / near-aging (``aging`` / ``wilted``) items in ``fridge_main``
+    - Combines 1..4 plant-based items across ``staple + veg/soy/fungi + seasoning + cook_method``
+    - Produces honest missing-condiment variant names (e.g. ``清淡无葱版...``) respecting ``dislikes``
+    - Places 2-portion warm/hot dish on ``hearth_table`` (1 consumed, ``portions=1`` warm for partner)
+      and places a soiled bowl in ``kitchen_sink``.
+    """
+    norm_actor = "subject" if str(actor_side or "subject").strip().lower() == "her" else str(actor_side or "subject").strip().lower()
+    if norm_actor not in ("subject", "partner"):
+        raise V08MatterError("FORBIDDEN_ACTOR_SIDE", f"unknown actor_side: {actor_side!r}")
+    norm_slot = _text(meal_slot, min_len=1, max_len=24, field="meal_slot").lower()
+    pref_leftovers = _strict_bool(prefer_leftovers, field="prefer_leftovers")
+    eff_op_key = _optional_text(operation_key, max_len=120, field="operation_key")
+
+    rpath, fail_doc, barrier = _check_matter_symlink_and_barrier(day_root)
+    if fail_doc is not None or barrier is None:
+        out_fc = dict(fail_doc or {"ok": False, "status": "fail_closed", "fail_closed": True, "llm_calls": 0})
+        out_fc["action"] = "improvise_home_meal_from_pantry"
+        out_fc["meal_slot"] = norm_slot
+        out_fc["zero_write"] = True
+        return out_fc
+
+    if not _state_file_exists(rpath):
+        return {
+            "ok": True,
+            "status": "skipped_absent",
+            "action": "improvise_home_meal_from_pantry",
+            "meal_slot": norm_slot,
+            "dish_object_id": None,
+            "dish_name_cn": "",
+            "used_ingredient_ids": [],
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    raw_dislike_list = (
+        [dislikes]
+        if isinstance(dislikes, str)
+        else [str(x).strip() for x in dislikes if str(x or "").strip()]
+    )
+    fingerprint = _fingerprint(
+        "improvise_home_meal_from_pantry",
+        norm_actor,
+        {
+            "meal_slot": norm_slot,
+            "prefer_leftovers": pref_leftovers,
+            "dislikes": sorted(raw_dislike_list),
+        },
+    )
+
+    with state_file_lock(state_path(rpath)):
+        if not _state_file_exists(rpath):
+            return {
+                "ok": True,
+                "status": "skipped_absent",
+                "action": "improvise_home_meal_from_pantry",
+                "meal_slot": norm_slot,
+                "dish_object_id": None,
+                "dish_name_cn": "",
+                "used_ingredient_ids": [],
+                "llm_calls": 0,
+            }
+
+        now_dt, now_text = _resolve_now(now_iso)
+        state = _read_state_zero_write(rpath)
+        replay = _check_replay(
+            state,
+            operation_key=eff_op_key,
+            fingerprint=fingerprint,
+            root=rpath,
+        )
+        if replay is not None:
+            rep_out = dict(replay)
+            rep_out["idempotent_replay"] = True
+            return rep_out
+
+        # Snapshot pre-settle freshness so fixture-authored 'aging'/'wilted'/'spoiled'
+        # without shelf_life_hours is never erased by _settle_state.
+        pre_freshness: dict[str, str] = {}
+        raw_objs_pre = state.get("matter_objects")
+        if isinstance(raw_objs_pre, Mapping):
+            for oid, orow in raw_objs_pre.items():
+                if isinstance(orow, Mapping):
+                    fval = str(orow.get("freshness") or "").strip().lower()
+                    if fval in ("aging", "wilted", "spoiled"):
+                        pre_freshness[str(oid)] = fval
+
+        _settle_state(state, now_dt, now_text, env_context=_read_microzone_env_zero_write(rpath, now_text))
+        objects = state.setdefault("matter_objects", {})
+        for oid, saved_f in pre_freshness.items():
+            live_o = objects.get(oid)
+            if isinstance(live_o, dict):
+                cur_f = str(live_o.get("freshness") or "")
+                if saved_f == "spoiled" or cur_f == "non_perishable":
+                    live_o["freshness"] = saved_f
+
+        dislike_terms = _expand_dislike_terms(raw_dislike_list, state, rpath)
+        skipped_disliked_ids: list[str] = []
+        skipped_spoiled_ids: list[str] = []
+
+        leftover_dishes: list[tuple[str, dict[str, Any]]] = []
+        aging_fridge_items: list[tuple[str, dict[str, Any], str]] = []
+        bucket_pools: dict[str, list[tuple[str, dict[str, Any]]]] = {
+            "staple": [],
+            "veg_soy_fungi": [],
+            "seasoning": [],
+        }
+
+        for oid in sorted(objects):
+            obj = objects[oid]
+            if not isinstance(obj, dict) or not _is_active(obj):
+                continue
+            if _is_private_object(state, obj) or _is_barrier_entity_blocked(obj, oid, barrier):
+                continue
+            parent_id = str(obj.get("parent_id") or "")
+            eff_zone = str(_zone_id_for(state, obj) or parent_id)
+            in_fridge = (
+                parent_id in _KITCHEN_FRIDGE_ZONES
+                or eff_zone in _KITCHEN_FRIDGE_ZONES
+                or _ambient_for(state, obj) == "cold"
+            )
+            in_pantry = (
+                parent_id in _KITCHEN_PANTRY_ZONES
+                or eff_zone in _KITCHEN_PANTRY_ZONES
+            )
+            if not (in_fridge or in_pantry):
+                continue
+
+            freshness_now = str(obj.get("freshness") or "fresh").strip().lower()
+            cond_now = str(obj.get("condition") or "").strip().lower()
+            if freshness_now == "spoiled" or cond_now == "spoiled":
+                skipped_spoiled_ids.append(oid)
+                continue
+
+            p_avail = obj.get("portions_left")
+            if p_avail is None:
+                p_avail = obj.get("portions", obj.get("remaining_uses"))
+            if isinstance(p_avail, int) and not isinstance(p_avail, bool) and p_avail <= 0:
+                continue
+
+            corpus_parts = [
+                oid,
+                str(obj.get("label_cn") or ""),
+                str(obj.get("name_cn") or ""),
+                str(obj.get("name") or ""),
+            ]
+            for seq_k in ("ingredients", "tags"):
+                seq_v = obj.get(seq_k)
+                if isinstance(seq_v, Sequence) and not isinstance(seq_v, (str, bytes)):
+                    corpus_parts.extend(str(x or "") for x in seq_v)
+            corpus = " ".join(corpus_parts).lower()
+
+            if obj.get("contains_meat") is True or any(mk in corpus for mk in _MEAT_DIET_KEYWORDS):
+                continue
+            if dislike_terms and any(dt in corpus for dt in dislike_terms):
+                skipped_disliked_ids.append(oid)
+                continue
+
+            bucket = _classify_pantry_bucket(obj)
+            if bucket is None:
+                continue
+
+            is_near_aging = freshness_now in ("aging", "wilted") or cond_now in ("aging", "wilted")
+            is_leftover = (
+                bucket == "leftover_dish"
+                or bool(obj.get("is_leftover"))
+                or "剩" in str(obj.get("label_cn") or "")
+            )
+
+            if in_fridge and is_leftover:
+                leftover_dishes.append((oid, obj))
+            elif in_fridge and is_near_aging and bucket in bucket_pools:
+                # Prioritize explicit fridge_main items ahead of home_fridge
+                aging_fridge_items.append((oid, obj, bucket))
+                bucket_pools[bucket].insert(0, (oid, obj))
+            elif bucket in bucket_pools:
+                bucket_pools[bucket].append((oid, obj))
+
+        # Sort fridge_main ahead of fallback zones inside aging_fridge_items & leftover_dishes
+        leftover_dishes.sort(key=lambda pair: (0 if str(pair[1].get("parent_id") or "") == "fridge_main" else 1, pair[0]))
+        aging_fridge_items.sort(key=lambda tup: (0 if str(tup[1].get("parent_id") or "") == "fridge_main" else 1, tup[0]))
+
+        chosen: list[tuple[str, dict[str, Any], str]] = []
+        chosen_ids: set[str] = set()
+        used_leftovers = False
+
+        if pref_leftovers and leftover_dishes:
+            loid, lobj = leftover_dishes[0]
+            chosen.append((loid, lobj, "leftover_dish"))
+            chosen_ids.add(loid)
+            used_leftovers = True
+            # Optionally pair with one non-disliked seasoning or near-aging veg if available
+            for aoid, aobj, abkt in aging_fridge_items:
+                if len(chosen) >= 2:
+                    break
+                if aoid not in chosen_ids and abkt != "seasoning":
+                    chosen.append((aoid, aobj, abkt))
+                    chosen_ids.add(aoid)
+            if bucket_pools["seasoning"] and len(chosen) < 3:
+                soid, sobj = bucket_pools["seasoning"][0]
+                if soid not in chosen_ids:
+                    chosen.append((soid, sobj, "seasoning"))
+                    chosen_ids.add(soid)
+        else:
+            if pref_leftovers and aging_fridge_items:
+                for aoid, aobj, abkt in aging_fridge_items:
+                    if len(chosen) >= 2:
+                        break
+                    if aoid not in chosen_ids:
+                        chosen.append((aoid, aobj, abkt))
+                        chosen_ids.add(aoid)
+                        used_leftovers = True
+
+            for target_bkt in ("staple", "veg_soy_fungi", "seasoning"):
+                if len(chosen) >= 4:
+                    break
+                has_bkt = any(b == target_bkt for _, _, b in chosen)
+                if has_bkt and target_bkt != "veg_soy_fungi":
+                    continue
+                for cand_id, cand_obj in bucket_pools[target_bkt]:
+                    if cand_id not in chosen_ids:
+                        chosen.append((cand_id, cand_obj, target_bkt))
+                        chosen_ids.add(cand_id)
+                        break
+
+            # If we still have < 2 items and extra veg/soy/fungi exist, add one more up to 4
+            if len(chosen) < 4:
+                for cand_id, cand_obj in bucket_pools["veg_soy_fungi"]:
+                    if cand_id not in chosen_ids:
+                        chosen.append((cand_id, cand_obj, "veg_soy_fungi"))
+                        chosen_ids.add(cand_id)
+                        break
+
+            if not chosen and leftover_dishes:
+                loid, lobj = leftover_dishes[0]
+                chosen.append((loid, lobj, "leftover_dish"))
+                chosen_ids.add(loid)
+                used_leftovers = True
+
+        if not chosen:
+            return {
+                "ok": False,
+                "status": "pantry_empty",
+                "reason_code": "NO_USABLE_INGREDIENTS",
+                "action": "improvise_home_meal_from_pantry",
+                "meal_slot": norm_slot,
+                "skipped_disliked_ids": skipped_disliked_ids,
+                "skipped_spoiled_ids": skipped_spoiled_ids,
+                "llm_calls": 0,
+            }
+
+        chosen = chosen[:4]
+        buckets_used = []
+        for _, _, bkt in chosen:
+            if bkt not in buckets_used:
+                buckets_used.append(bkt)
+
+        chosen_corpus = " ".join(
+            f"{oid} {str(o.get('label_cn') or '')} {str(o.get('name_cn') or '')}"
+            for oid, o, _ in chosen
+        ).lower()
+        has_seasoning_bucket = any(b == "seasoning" for _, _, b in chosen)
+        has_scallion = any(tok in chosen_corpus for tok in _AROMATIC_SCALLION_TOKENS)
+        has_any_aromatic = any(tok in chosen_corpus for tok in _AROMATIC_ANY_TOKENS)
+
+        missing_condiments: list[str] = []
+        if not has_scallion:
+            missing_condiments.append("葱")
+        if not has_seasoning_bucket:
+            missing_condiments.append("基础调味")
+        missing_condiment_variant = bool(not has_seasoning_bucket or not has_any_aromatic)
+
+        # Determine cook_method & dish core name from chosen items
+        staple_items = [o for _, o, b in chosen if b == "staple"]
+        veg_items = [o for _, o, b in chosen if b == "veg_soy_fungi"]
+        leftover_objs = [o for _, o, b in chosen if b == "leftover_dish"]
+
+        if leftover_objs:
+            cook_method = "gentle_reheat"
+            cook_label_cn = "温锅热透"
+            base_name = _short_food_label(leftover_objs[0])
+            if veg_items:
+                core_dish_cn = f"{_short_food_label(veg_items[0])}烩{base_name}"
+            else:
+                core_dish_cn = f"回锅热{base_name}"
+        elif staple_items:
+            st_lbl = _short_food_label(staple_items[0])
+            veg_lbl = "双蔬" if len(veg_items) >= 2 else (_short_food_label(veg_items[0]) if veg_items else "时蔬")
+            if len(veg_items) >= 2:
+                veg_lbl = f"{_short_food_label(veg_items[0])}{_short_food_label(veg_items[1])}"
+            if any(k in st_lbl for k in ("面", "乌冬", "粉", "粉丝")):
+                cook_method = "simmer_broth"
+                cook_label_cn = "清汤慢煮"
+                core_dish_cn = f"{veg_lbl}热汤{st_lbl}"
+            elif any(k in st_lbl for k in ("米", "饭", "燕麦", "麦片")):
+                cook_method = "warm_pot_braise"
+                cook_label_cn = "暖锅焖煮"
+                core_dish_cn = f"{veg_lbl}焖{st_lbl}"
+            else:
+                cook_method = "pan_sear_stew"
+                cook_label_cn = "温锅慢炖"
+                core_dish_cn = f"{veg_lbl}配{st_lbl}"
+        else:
+            labels = [_short_food_label(o) for _, o, b in chosen if b != "seasoning"]
+            if not labels:
+                labels = [_short_food_label(chosen[0][1])]
+            joined_veg = "".join(labels[:2])
+            if norm_slot in ("breakfast", "late_snack"):
+                cook_method = "simmer_broth"
+                cook_label_cn = "小锅慢煮"
+                core_dish_cn = f"{joined_veg}暖汤"
+            else:
+                cook_method = "home_stir_stew"
+                cook_label_cn = "家常慢炖"
+                core_dish_cn = f"{joined_veg}暖锅煲"
+
+        if missing_condiment_variant:
+            dish_name_cn = f"清淡无葱版{core_dish_cn}"
+        elif has_scallion:
+            dish_name_cn = f"葱香家常{core_dish_cn}"
+        else:
+            dish_name_cn = f"家常温润{core_dish_cn}"
+        dish_name_cn = dish_name_cn[:56]
+
+        consumed_ids: list[str] = []
+        depleted_ids: list[str] = []
+        for cid, cobj, _ in chosen:
+            consumed_ids.append(cid)
+            if _decrement_ingredient_unit(cobj):
+                depleted_ids.append(cid)
+            else:
+                cobj["state_clock_iso"] = now_text
+                if norm_actor == "subject":
+                    _refresh_subject_belief(cobj)
+                else:
+                    cobj["impression_stale"] = True
+
+        # Ensure hearth_table and kitchen_sink zones exist and have room
+        zones = state.setdefault("zones", {})
+        if "hearth_table" not in zones:
+            zones["hearth_table"] = _zone_row(
+                "hearth_table",
+                "餐桌暖灯旁",
+                ambient_zone="room",
+                water_source=False,
+                capacity_slots=6,
+            )
+        else:
+            cur_ht_used = len(_children_of(state, "hearth_table"))
+            if int(zones["hearth_table"].get("capacity_slots") or 0) <= cur_ht_used:
+                zones["hearth_table"]["capacity_slots"] = cur_ht_used + 2
+
+        if "kitchen_sink" not in zones:
+            zones["kitchen_sink"] = _zone_row(
+                "kitchen_sink",
+                "厨房水槽",
+                ambient_zone="room",
+                water_source=True,
+                capacity_slots=6,
+            )
+        else:
+            cur_sink_used = len(_children_of(state, "kitchen_sink"))
+            if int(zones["kitchen_sink"].get("capacity_slots") or 0) <= cur_sink_used:
+                zones["kitchen_sink"]["capacity_slots"] = cur_sink_used + 2
+
+        rev_next = int(state.get("revision") or 0) + 1
+        dish_id = _new_object_id("meal", norm_slot, dish_name_cn, now_text, rev_next)
+        reserved_for = "partner" if norm_actor == "subject" else "subject"
+        dish_row = _object_row(
+            dish_id,
+            dish_name_cn,
+            item_kind="prepared_food",
+            parent_id="hearth_table",
+            capacity_slots=0,
+        )
+        dish_row["cook_state"] = "cooked"
+        dish_row["thermal"] = "warm"
+        dish_row["freshness"] = "fresh"
+        dish_row["shelf_life_hours"] = _DEFAULT_COOKED_SHELF_LIFE_HOURS
+        dish_row["freshness_anchor_at"] = now_text
+        dish_row["freshness_settled_at"] = now_text
+        dish_row["effective_exposure_hours"] = 0.0
+        dish_row["portions_total"] = 2
+        dish_row["portions_left"] = 1
+        dish_row["portions"] = 1
+        dish_row["plate_lid_covered"] = True
+        dish_row["kept_warm_for"] = reserved_for
+        dish_row["meal_slot"] = norm_slot
+        dish_row["cook_method"] = cook_method
+        dish_row["missing_condiment_variant"] = missing_condiment_variant
+        dish_row["placed_at"] = now_text
+        dish_row["last_thermal_at"] = now_text
+        dish_row["last_moisture_at"] = now_text
+        dish_row["state_clock_iso"] = now_text
+        _refresh_subject_belief(dish_row)
+        objects[dish_id] = dish_row
+
+        bowl_id = _new_object_id("soiled_bowl", norm_slot, now_text, rev_next)
+        bowl_row = _object_row(
+            bowl_id,
+            f"吃完{dish_name_cn[:12]}待洗的瓷碗",
+            item_kind="vessel",
+            parent_id="kitchen_sink",
+            capacity_slots=1,
+        )
+        bowl_row["cleanliness"] = "soiled"
+        bowl_row["moisture"] = "damp"
+        bowl_row["placed_at"] = now_text
+        bowl_row["last_thermal_at"] = now_text
+        bowl_row["last_moisture_at"] = now_text
+        bowl_row["state_clock_iso"] = now_text
+        _refresh_subject_belief(bowl_row)
+        objects[bowl_id] = bowl_row
+
+        receipt: dict[str, Any] = {
+            "ok": True,
+            "status": "applied",
+            "action": "improvise_home_meal_from_pantry",
+            "idempotent_replay": False,
+            "already_applied": False,
+            "meal_slot": norm_slot,
+            "actor_side": norm_actor,
+            "dish_object_id": dish_id,
+            "dish_name_cn": dish_name_cn,
+            "dish_label_cn": dish_name_cn,
+            "target_zone": "hearth_table",
+            "thermal": "warm",
+            "portions_cooked": 2,
+            "portions_consumed": 1,
+            "portions_remaining": 1,
+            "portions": 1,
+            "kept_warm_for": reserved_for,
+            "used_leftovers": used_leftovers,
+            "used_ingredient_ids": consumed_ids,
+            "depleted_ingredient_ids": depleted_ids,
+            "buckets_used": buckets_used,
+            "cook_method": cook_method,
+            "cook_method_label_cn": cook_label_cn,
+            "missing_condiment_variant": missing_condiment_variant,
+            "missing_condiments": missing_condiments,
+            "skipped_disliked_ids": skipped_disliked_ids,
+            "skipped_spoiled_ids": skipped_spoiled_ids,
+            "soiled_bowl_object_id": bowl_id,
+            "sink_zone": "kitchen_sink",
+            "at": now_text,
+            "llm_calls": 0,
+        }
+        _bump(state, now_text)
+        if norm_actor == "subject":
+            _bump_subject_view(state)
+        _store_operation(
+            state,
+            operation_key=eff_op_key,
+            fingerprint=fingerprint,
+            receipt=receipt,
+            committed_at=now_text,
+        )
+        _atomic_write_state(rpath, state)
+        return receipt
+
+
+def read_installed_micro_renovations_zero_write(day_root: Path | str) -> dict[str, Any]:
+    """Pure zero-write inspection of installed Ch.98 reversible micro-renovations."""
+    rpath, fail_doc, barrier = _check_matter_symlink_and_barrier(day_root)
+    if fail_doc is not None or barrier is None:
+        return {
+            "ok": False,
+            "fail_closed": True,
+            "installed_kinds": [],
+            "renovations": {},
+            "soft_partition_curtain": False,
+            "warm_string_lights": False,
+            "window_double_shelf": False,
+            "llm_calls": 0,
+            "zero_write": True,
+        }
+    if not _state_file_exists(rpath):
+        return {
+            "ok": True,
+            "fail_closed": False,
+            "installed_kinds": [],
+            "renovations": {},
+            "soft_partition_curtain": False,
+            "warm_string_lights": False,
+            "window_double_shelf": False,
+            "llm_calls": 0,
+            "zero_write": True,
+        }
+    state = _read_state_zero_write(rpath)
+    raw_renos = state.get("micro_renovations") if isinstance(state.get("micro_renovations"), Mapping) else {}
+    installed: dict[str, dict[str, Any]] = {}
+    for rk, rdoc in sorted(raw_renos.items()):
+        if rk not in MICRO_RENOVATION_SPECS or not isinstance(rdoc, Mapping):
+            continue
+        if not bool(rdoc.get("installed", True)):
+            continue
+        if _is_barrier_entity_blocked(rdoc, rk, barrier):
+            continue
+        installed[rk] = copy.deepcopy(dict(rdoc))
+
+    # Also detect fixture objects if authored directly in matter_objects
+    objs = state.get("matter_objects")
+    if isinstance(objs, Mapping):
+        for rk in MICRO_RENOVATION_SPECS:
+            if rk in installed:
+                continue
+            cand_obj = objs.get(rk) or objs.get(f"reno_{rk}")
+            if isinstance(cand_obj, Mapping) and _is_active(cand_obj) and not _is_barrier_entity_blocked(cand_obj, rk, barrier):
+                installed[rk] = {
+                    "renovation_kind": rk,
+                    "installed": True,
+                    "object_id": str(cand_obj.get("object_id") or rk),
+                    "label_cn": str(cand_obj.get("label_cn") or MICRO_RENOVATION_SPECS[rk]["label_cn"]),
+                }
+
+    kinds_sorted = sorted(installed.keys())
+    return {
+        "ok": True,
+        "fail_closed": False,
+        "installed_kinds": kinds_sorted,
+        "renovations": installed,
+        "soft_partition_curtain": "soft_partition_curtain" in installed,
+        "warm_string_lights": "warm_string_lights" in installed,
+        "window_double_shelf": "window_double_shelf" in installed,
+        "llm_calls": 0,
+        "zero_write": True,
+    }
+
+
+def _ensure_relocation_zone(state: dict[str, Any], zone_id: str, label_cn: str, min_free: int = 2) -> str:
+    zones = state.setdefault("zones", {})
+    if zone_id not in zones:
+        zones[zone_id] = _zone_row(
+            zone_id,
+            label_cn,
+            ambient_zone="room",
+            water_source=False,
+            capacity_slots=max(8, min_free + 4),
+        )
+    else:
+        used = len(_children_of(state, zone_id))
+        cap = int(zones[zone_id].get("capacity_slots") or 0)
+        if cap < used + min_free:
+            zones[zone_id]["capacity_slots"] = used + min_free + 2
+    return zone_id
+
+
+def install_or_remove_micro_renovation(
+    day_root: Path | str,
+    *,
+    renovation_kind: str,
+    op: str = "install",
+    actor_side: str = "partner",
+    operation_key: Optional[str] = None,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Ch.98: Install or 100%-reversibly remove a room micro-renovation fixture.
+
+    Supported ``renovation_kind``:
+    - ``window_double_shelf`` (+3 capacity with ``upper_sun`` / ``lower_shade``)
+    - ``door_five_hooks``
+    - ``under_desk_file_basket``
+    - ``soft_partition_curtain`` (shields ``bedside`` from ``desk`` lamp glare at night)
+    - ``warm_string_lights`` (adds soft warm ambient glow at dusk/night)
+
+    On ``op="remove"``, safely relocates any child items to ``desk_surface`` / ``storage_cabinet``.
+    """
+    norm_actor = "subject" if str(actor_side or "partner").strip().lower() == "her" else str(actor_side or "partner").strip().lower()
+    if norm_actor not in ("subject", "partner"):
+        raise V08MatterError("FORBIDDEN_ACTOR_SIDE", f"unknown actor_side: {actor_side!r}")
+    norm_kind = _choice(renovation_kind, tuple(MICRO_RENOVATION_SPECS.keys()), field="renovation_kind")
+    norm_op = _choice(str(op or "install").strip().lower(), ("install", "remove"), field="op")
+    eff_op_key = _optional_text(operation_key, max_len=120, field="operation_key")
+
+    rpath = Path(day_root).expanduser()
+    try:
+        spath = state_path(rpath)
+        if rpath.is_symlink() or (spath.parent.exists() and spath.parent.is_symlink()) or spath.is_symlink():
+            raise V08MatterError("INVALID_TARGET", "state root or file must not be a symlink", status_code=400)
+    except OSError:
+        raise V08MatterError("INVALID_TARGET", "symlink check failed on state path", status_code=400)
+
+    _, fail_doc, _barrier = _check_matter_symlink_and_barrier(rpath)
+    if fail_doc is not None:
+        reason_c = str(fail_doc.get("reason_code") or "FORGET_BARRIER_CLOSED")
+        st_c = 400 if reason_c == "SYMLINK_BLOCKED" else 423
+        raise V08MatterError(reason_c, f"micro-renovation blocked: {reason_c}", status_code=st_c)
+
+    if norm_op == "remove" and not _state_file_exists(rpath):
+        return {
+            "ok": True,
+            "status": "noop_not_installed",
+            "action": "install_or_remove_micro_renovation",
+            "renovation_kind": norm_kind,
+            "op": "remove",
+            "installed": False,
+            "relocated_items": [],
+            "llm_calls": 0,
+        }
+
+    spec = MICRO_RENOVATION_SPECS[norm_kind]
+    fingerprint = _fingerprint(
+        "install_or_remove_micro_renovation",
+        norm_actor,
+        {"renovation_kind": norm_kind, "op": norm_op},
+    )
+
+    with state_file_lock(state_path(rpath)):
+        now_dt, now_text = _resolve_now(now_iso)
+        state = _load_for_write(rpath)
+        replay = _check_replay(
+            state,
+            operation_key=eff_op_key,
+            fingerprint=fingerprint,
+            root=rpath,
+        )
+        if replay is not None:
+            rep_out = dict(replay)
+            rep_out["idempotent_replay"] = True
+            return rep_out
+
+        _settle_state(state, now_dt, now_text, env_context=_read_microzone_env_zero_write(rpath, now_text))
+        zones = state.setdefault("zones", {})
+        objects = state.setdefault("matter_objects", {})
+        renos = state.setdefault("micro_renovations", {})
+        host_zone = str(spec["host_zone"])
+        added_cap = int(spec["added_capacity_slots"])
+        fixture_cap = int(spec["fixture_capacity_slots"])
+        sub_zones_spec: Mapping[str, Any] = spec["sub_zones"]
+
+        if host_zone not in zones:
+            zones[host_zone] = _zone_row(
+                host_zone,
+                str(spec["host_zone_label_cn"]),
+                ambient_zone="room",
+                water_source=False,
+                capacity_slots=4,
+            )
+
+        existing_reno = renos.get(norm_kind) if isinstance(renos.get(norm_kind), Mapping) else None
+        currently_installed = bool(existing_reno and existing_reno.get("installed")) or (
+            isinstance(objects.get(norm_kind), Mapping) and _is_active(objects[norm_kind])
+        )
+
+        if norm_op == "install":
+            if not currently_installed:
+                base_host_cap = int(zones[host_zone].get("capacity_slots") or 4)
+                zones[host_zone]["capacity_slots"] = base_host_cap + added_cap
+                for sz_id, sz_meta in sub_zones_spec.items():
+                    zones[sz_id] = {
+                        **_zone_row(
+                            sz_id,
+                            str(sz_meta["label_cn"]),
+                            ambient_zone="room",
+                            water_source=False,
+                            capacity_slots=int(sz_meta["capacity_slots"]),
+                        ),
+                        "light_exposure": str(sz_meta["light_exposure"]),
+                        "renovation_owner": norm_kind,
+                    }
+
+                # Ensure host_zone can hold the fixture row itself without displacing existing items
+                cur_children = [cid for cid in _children_of(state, host_zone) if cid != norm_kind]
+                if int(zones[host_zone]["capacity_slots"]) <= len(cur_children):
+                    zones[host_zone]["capacity_slots"] = len(cur_children) + max(1, added_cap)
+
+                frow = _object_row(
+                    norm_kind,
+                    str(spec["label_cn"]),
+                    item_kind="vessel" if fixture_cap > 0 else "everyday",
+                    parent_id=host_zone,
+                    capacity_slots=fixture_cap,
+                )
+                frow["is_micro_renovation"] = True
+                frow["renovation_kind"] = norm_kind
+                frow["reversible"] = True
+                frow["optical_role"] = str(spec["optical_role"])
+                frow["placed_at"] = now_text
+                frow["last_thermal_at"] = now_text
+                frow["last_moisture_at"] = now_text
+                frow["state_clock_iso"] = now_text
+                if sub_zones_spec:
+                    frow["tiers"] = {
+                        sz_id: {
+                            "slot_id": sz_id,
+                            "label_cn": str(sz_meta["label_cn"]),
+                            "light_exposure": str(sz_meta["light_exposure"]),
+                            "capacity_slots": int(sz_meta["capacity_slots"]),
+                        }
+                        for sz_id, sz_meta in sub_zones_spec.items()
+                    }
+                    frow["sub_zones"] = sorted(sub_zones_spec.keys())
+                _refresh_subject_belief(frow)
+                objects[norm_kind] = frow
+
+                renos[norm_kind] = {
+                    "renovation_kind": norm_kind,
+                    "object_id": norm_kind,
+                    "label_cn": str(spec["label_cn"]),
+                    "host_zone": host_zone,
+                    "base_host_capacity_slots": base_host_cap,
+                    "added_capacity_slots": added_cap,
+                    "fixture_capacity_slots": fixture_cap,
+                    "sub_zones": sorted(sub_zones_spec.keys()),
+                    "optical_role": str(spec["optical_role"]),
+                    "installed": True,
+                    "installed_by": norm_actor,
+                    "installed_at": now_text,
+                }
+            reno_doc = copy.deepcopy(dict(renos[norm_kind]))
+            receipt = {
+                "ok": True,
+                "status": "applied",
+                "action": "install_or_remove_micro_renovation",
+                "idempotent_replay": False,
+                "already_applied": False,
+                "renovation_kind": norm_kind,
+                "op": "install",
+                "installed": True,
+                "object_id": norm_kind,
+                "host_zone": host_zone,
+                "host_zone_capacity_slots": int(zones[host_zone].get("capacity_slots") or 0),
+                "added_capacity_slots": added_cap,
+                "sub_zones": sorted(sub_zones_spec.keys()),
+                "renovation": reno_doc,
+                "relocated_items": [],
+                "at": now_text,
+                "llm_calls": 0,
+            }
+        else:
+            relocated_items: list[dict[str, str]] = []
+            carrier_ids_to_vacate = {norm_kind, f"reno_{norm_kind}"} | set(sub_zones_spec.keys())
+            children_to_move: list[str] = []
+            for oid in sorted(objects):
+                if oid in (norm_kind, f"reno_{norm_kind}"):
+                    continue
+                obj = objects[oid]
+                if not isinstance(obj, dict) or not _is_active(obj):
+                    continue
+                if str(obj.get("parent_id") or "") in carrier_ids_to_vacate:
+                    children_to_move.append(oid)
+
+            base_cap = (
+                int(existing_reno["base_host_capacity_slots"])
+                if isinstance(existing_reno, Mapping) and isinstance(existing_reno.get("base_host_capacity_slots"), int)
+                else max(1, int(zones[host_zone].get("capacity_slots") or 4) - added_cap)
+            )
+            zones[host_zone]["capacity_slots"] = base_cap
+            for sz_id in sub_zones_spec:
+                zones.pop(sz_id, None)
+            objects.pop(norm_kind, None)
+            objects.pop(f"reno_{norm_kind}", None)
+            renos.pop(norm_kind, None)
+
+            # Also relocate overflow items in host_zone if capacity shrunk below current child count
+            remaining_host_children = _children_of(state, host_zone)
+            if len(remaining_host_children) > base_cap:
+                for extra_oid in remaining_host_children[base_cap:]:
+                    if extra_oid not in children_to_move:
+                        children_to_move.append(extra_oid)
+
+            if children_to_move:
+                _ensure_relocation_zone(state, "desk_surface", "书桌台面", min_free=0)
+                _ensure_relocation_zone(state, "storage_cabinet", "收纳木柜", min_free=len(children_to_move))
+                # Cap desk_surface to a realistic 4 slots so overflow spills cleanly into storage_cabinet
+                desk_cap = int(zones["desk_surface"].get("capacity_slots") or 4)
+                for idx_c, cid in enumerate(children_to_move):
+                    cobj = objects.get(cid)
+                    if not isinstance(cobj, dict):
+                        continue
+                    desk_used = len(_children_of(state, "desk_surface"))
+                    prefer_cabinet = str(cobj.get("item_kind") or "") in ("ingredient", "vessel") and idx_c >= 1
+                    if not prefer_cabinet and desk_used < desk_cap:
+                        dest_zone = "desk_surface"
+                    else:
+                        dest_zone = _ensure_relocation_zone(state, "storage_cabinet", "收纳木柜", min_free=1)
+                    old_parent = str(cobj.get("parent_id") or "")
+                    cobj["parent_id"] = dest_zone
+                    cobj["placed_at"] = now_text
+                    _clear_carrier_binding(cobj, relation="on")
+                    if norm_actor == "subject":
+                        _refresh_subject_belief(cobj)
+                    else:
+                        if cobj.get("subject_last_seen_parent") and not cobj.get("impression_stale"):
+                            cobj["subject_last_seen_snapshot"] = _capture_subject_snapshot(cobj)
+                        cobj["impression_stale"] = True
+                    relocated_items.append({
+                        "object_id": cid,
+                        "from_parent_id": old_parent,
+                        "to_zone": dest_zone,
+                    })
+
+            receipt = {
+                "ok": True,
+                "status": "applied",
+                "action": "install_or_remove_micro_renovation",
+                "idempotent_replay": False,
+                "already_applied": False,
+                "renovation_kind": norm_kind,
+                "op": "remove",
+                "installed": False,
+                "host_zone": host_zone,
+                "host_zone_capacity_slots": int(zones[host_zone].get("capacity_slots") or 0),
+                "relocated_items": relocated_items,
+                "at": now_text,
+                "llm_calls": 0,
+            }
+
+        _bump(state, now_text)
+        if norm_actor == "subject":
+            _bump_subject_view(state)
+        _store_operation(
+            state,
+            operation_key=eff_op_key,
+            fingerprint=fingerprint,
+            receipt=receipt,
+            committed_at=now_text,
+        )
+        _atomic_write_state(rpath, state)
+        return receipt
+
+
+def project_room_optics_acoustics(
+    day_root: Path | str,
+    *,
+    now_iso: Optional[str] = None,
+    lamp_on: Optional[bool] = None,
+    indoor_lux: Optional[float] = None,
+    outdoor_lux: Optional[float] = None,
+) -> dict[str, Any]:
+    """Ch.98 + Ch.116: Zero-write room optics & acoustics factoring reversible micro-renovations."""
+    try:
+        from components.world.scripts import v05_home_craft_engine as _hc_mod
+    except Exception:
+        import v05_home_craft_engine as _hc_mod  # type: ignore[no-redef]
+    return _hc_mod.project_room_micro_optics_and_acoustics_zero_write(
+        day_root,
+        now_iso=now_iso,
+        lamp_on=lamp_on,
+        indoor_lux=indoor_lux,
+        outdoor_lux=outdoor_lux,
+    )
+
+
+def apply_matter_action(
+    day_root: Path | str,
+    payload: Optional[Mapping[str, Any]] = None,
+    *,
+    action: Optional[str] = None,
+    actor_side: str = "subject",
+    operation_key: Optional[str] = None,
+    now_iso: Optional[str] = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Unified public dispatcher for single-step open primitives and Wave 55 matter actions."""
+    merged: dict[str, Any] = {}
+    if isinstance(payload, Mapping):
+        merged.update(dict(payload))
+    if kwargs:
+        merged.update(kwargs)
+    raw_act = action or merged.get("action") or merged.get("op")
+    act_str = _text(raw_act, min_len=1, max_len=64, field="action")
+    act_low = act_str.lower()
+    act_up = act_str.upper()
+    eff_op_key = operation_key if operation_key is not None else merged.get("operation_key")
+    eff_now = now_iso if now_iso is not None else merged.get("now_iso")
+
+    if act_low in ("install_or_remove_micro_renovation", "micro_renovation"):
+        return install_or_remove_micro_renovation(
+            day_root,
+            renovation_kind=merged.get("renovation_kind"),
+            op=str(merged.get("op") if merged.get("op") not in (None, act_str) else (merged.get("mode") or "install")),
+            actor_side=actor_side,
+            operation_key=eff_op_key,
+            now_iso=eff_now,
+        )
+    if act_low == "improvise_home_meal_from_pantry":
+        return improvise_home_meal_from_pantry(
+            day_root,
+            meal_slot=str(merged.get("meal_slot") or "dinner"),
+            prefer_leftovers=bool(merged.get("prefer_leftovers", True)),
+            dislikes=merged.get("dislikes") or (),
+            actor_side=actor_side,
+            operation_key=eff_op_key,
+            now_iso=eff_now,
+        )
+    if act_low == "cover_with_plate_lid":
+        return cover_with_plate_lid(
+            day_root,
+            object_id=merged.get("object_id"),
+            covered=merged.get("covered", merged.get("plate_lid_covered")),
+            lid_object_id=merged.get("lid_object_id"),
+            actor_side=actor_side,
+            operation_key=eff_op_key,
+            now_iso=eff_now,
+        )
+    if act_up in OPEN_PRIMITIVES:
+        step_body = {
+            k: v
+            for k, v in merged.items()
+            if k not in ("action", "intent_cn", "operation_key", "now_iso", "expected_revision")
+            and k not in _FORBIDDEN_IDENTITY_KEYS
+        }
+        step_body["op"] = act_up
+        act_payload: dict[str, Any] = {
+            "intent_cn": str(merged.get("intent_cn") or f"执行物质动作 {act_up}"),
+            "steps": [step_body],
+        }
+        if eff_op_key is not None:
+            act_payload["operation_key"] = eff_op_key
+        if merged.get("expected_revision") is not None:
+            act_payload["expected_revision"] = merged["expected_revision"]
+        return compose_open_act(
+            day_root,
+            act_payload,
+            actor_side="subject" if str(actor_side).strip().lower() in ("subject", "her") else str(actor_side),
+            now_iso=eff_now,
+        )
+    raise V08MatterError("INVALID_FIELDS", f"unsupported matter action: {act_str!r}")
+
+
 __all__ = [
     "AMBIENT_ZONES",
     "ASSEMBLY_ROLES",
@@ -7599,6 +10448,7 @@ __all__ = [
     "MAX_CARRIER_CHAIN_DEPTH",
     "MAX_SCALDING_MINUTES",
     "MAX_NICKNAME_CHARS",
+    "MICRO_RENOVATION_SPECS",
     "MOISTURE_STATES",
     "OPEN_PRIMITIVES",
     "OUTING_CARRIER_DEFAULTS",
@@ -7606,16 +10456,22 @@ __all__ = [
     "STATE_DIRNAME",
     "STATE_FILENAME",
     "THERMAL_STATES",
+    "VALID_MEAL_SLOTS",
     "V08MatterError",
     "VIEW_SCHEMA",
     "VISIBILITIES",
+    "apply_fabric_ripple_to_matter_state",
+    "apply_matter_action",
     "choose_evening_food",
     "collect_secondhand_or_reef_curio",
     "compose_open_act",
+    "cover_with_plate_lid",
     "derived_role_cn",
     "filter_meal_candidates_by_dietary_boundary",
     "get_dietary_preferences_zero_write",
+    "improvise_home_meal_from_pantry",
     "inspect_absence_epistemics_zero_write",
+    "install_or_remove_micro_renovation",
     "is_coastal_low_tide_open",
     "is_habitual_slot_zero_write",
     "name_personal_corner",
@@ -7629,12 +10485,15 @@ __all__ = [
     "preview_placement_zero_write",
     "preview_secondhand_or_reef_curio",
     "project_familiar_absence_cues_zero_write",
+    "project_room_optics_acoustics",
     "project_workspace_scaffolds_zero_write",
     "read_corkboard_wall_zero_write",
+    "read_installed_micro_renovations_zero_write",
     "read_matter_space_view",
     "request_loan_extension",
     "respond_proposed_use",
     "scan_matter_opportunities_zero_write",
+    "read_tidy_candidates_zero_write",
     "set_dietary_preferences",
     "settle_matter_physics",
     "state_path",

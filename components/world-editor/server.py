@@ -95,6 +95,14 @@ def nyairo_export(data, *, extra_roots=(), default_original_dir=None):
         return import_from_editor(original, data.get("package"))
     except ValueError as exc:
         # EditorBridgeError / WorldPackageError 等都按业务失败回传给界面。
+        broken = getattr(exc, "broken_road_plain_cn", None)
+        if broken:
+            err = WorldError(str(exc), "DISCONNECTED_ROADS", 422)
+            err.extra_payload = {
+                "broken_road_plain_cn": broken,
+                "disconnected_places": list(getattr(exc, "disconnected_places", ()) or ()),
+            }
+            raise err
         fail(str(exc))
 
 
@@ -461,9 +469,12 @@ class Handler(BaseHTTPRequestHandler):
                         self.server.exports[token] = (filename, payload)
                     return self.send(201, {"url": "/api/exports/" + token, "filename": filename, "local_file": "exports/" + local_name, "cover_file": "exports/" + cover_file if cover_file else None})
                 if path == "/api/nyairo/export":
-                    active_extra = (self.store.path.parent, getattr(self.server, "active_world_parent", None))
-                    active_info = getattr(self.server, "active_world", None)
+                    active_info = _resolve_active_world(self.server)
                     default_orig = active_info.get("package_dir") if isinstance(active_info, dict) else None
+                    active_parent = (
+                        Path(default_orig).parent if default_orig else getattr(self.server, "active_world_parent", None)
+                    )
+                    active_extra = (self.store.path.parent, active_parent)
                     return self.send(200, nyairo_export(data, extra_roots=active_extra, default_original_dir=default_orig))
                 if path == "/api/nyairo/interior":
                     return self.send(200, nyairo_interior(data))
@@ -483,7 +494,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200, self.store.execute(parts[2], data.get("execution_id"), data.get("revision"), data.get("command")))
             else:
                 if path == "/api/bootstrap":
-                    active_info = getattr(self.server, "active_world", None)
+                    active_info = _resolve_active_world(self.server)
                     payload_boot = {
                         "draft": self.store.draft(),
                         "trials": self.store.trials(),
@@ -498,7 +509,7 @@ class Handler(BaseHTTPRequestHandler):
                         payload_boot["active_world_id"] = active_info["world_id"]
                     return self.send(200, payload_boot)
                 if path == "/api/active-world":
-                    active_info = getattr(self.server, "active_world", None)
+                    active_info = _resolve_active_world(self.server)
                     if active_info is None:
                         fail("当前未绑定活跃世界包目录。", "NOT_FOUND", 404)
                     refreshed = _load_active_world_package(active_info["package_dir"]) or active_info
@@ -522,7 +533,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200, filename.read_bytes(), media + "; charset=utf-8", head_only=head_only)
             fail("页面或接口不存在。", "NOT_FOUND", 404)
         except WorldError as e:
-            self.send(e.status, {"error": str(e), "code": e.code}, head_only=head_only)
+            body_err = {"error": str(e), "code": e.code}
+            extra_err = getattr(e, "extra_payload", None)
+            if isinstance(extra_err, dict):
+                body_err.update(extra_err)
+            self.send(e.status, body_err, head_only=head_only)
         except (TypeError, KeyError, OverflowError, RecursionError):
             self.send(422, {"error": "内容含有无效的字段类型或结构，请检查导入文件。", "code": "INVALID"}, head_only=head_only)
         except sqlite3.Error:
@@ -570,11 +585,44 @@ def _load_active_world_package(world_package_dir):
         return None
 
 
+def _read_active_world_beacon(data_dir):
+    """Read `<data_dir>/active_world_beacon.json` safely as active-world fallback."""
+    if data_dir is None:
+        return None
+    try:
+        dpath = Path(data_dir)
+        beacon = dpath / "active_world_beacon.json"
+        if dpath.is_symlink() or beacon.is_symlink() or not beacon.is_file():
+            return None
+        doc = json.loads(beacon.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    for key in ("active_world_dir", "world_package_dir", "package_dir", "world_dir"):
+        raw = doc.get(key)
+        if isinstance(raw, str) and raw.strip():
+            loaded = _load_active_world_package(raw.strip())
+            if loaded is not None:
+                return loaded
+    return None
+
+
+def _resolve_active_world(server):
+    active_info = getattr(server, "active_world", None)
+    if active_info is not None:
+        return active_info
+    return _read_active_world_beacon(getattr(server, "data_dir", None))
+
+
 def create_server(data_dir, port=0, example_file="cafe.nyairo-world.json", world_package_dir=None):
     cafe_example = parse_json((ROOT / "examples" / example_file).read_bytes())
+    resolved_data_dir = Path(data_dir)
     active_world = _load_active_world_package(world_package_dir)
+    if active_world is None and (world_package_dir is None or not str(world_package_dir).strip()):
+        active_world = _read_active_world_beacon(resolved_data_dir)
     initial_example = active_world["package"] if active_world is not None else cafe_example
-    store = Store(Path(data_dir) / "editor.sqlite3", initial_example)
+    store = Store(resolved_data_dir / "editor.sqlite3", initial_example)
     if active_world is not None:
         cur = store.draft()
         cafe_id = (cafe_example.get("meta") or {}).get("id")
@@ -590,6 +638,7 @@ def create_server(data_dir, port=0, example_file="cafe.nyairo-world.json", world
     server.daemon_threads = True
     server.exports = {}
     server.exports_lock = threading.Lock()
+    server.data_dir = resolved_data_dir
     server.active_world = active_world
     server.active_world_parent = Path(active_world["package_dir"]).parent if active_world is not None else None
     return server

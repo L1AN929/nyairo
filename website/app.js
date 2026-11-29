@@ -1,5 +1,5 @@
 /**
- * nyairo Official Website Controller (v0.8.0 — Editorial Motion Edition)
+ * nyairo Official Website Controller (v0.9.0 — Editorial Motion Edition)
  * - Circular clip-path View Transition theme switcher (Dark <-> Light) + meta theme-color sync
  * - Dual-layer Header Nav physics (hover magnetic pill + scrollspy spring lamp + scroll progress)
  * - Smooth container height morphing & directional slide transitions
@@ -170,6 +170,33 @@ let syncHeaderLampFn = null;
 let openStageLightboxFn = null;
 let syncStageVideosFn = null;
 let jumpStageSceneWorldFn = null;
+let openSearchModalFn = null;
+let closeSearchModalFn = null;
+let closeStageLightboxFn = null;
+let pendingSearchOpen = false;
+
+function syncPageScrollLock(forceUnlock = false) {
+  const searchEl = document.getElementById('search-modal');
+  const lightboxEl = document.getElementById('stage-lightbox');
+  const shouldLock = !forceUnlock && Boolean(
+    (searchEl && searchEl.classList.contains('show') && !searchEl.classList.contains('is-closing')) ||
+    (lightboxEl && lightboxEl.classList.contains('show') && !lightboxEl.classList.contains('is-closing'))
+  );
+  if (shouldLock) {
+    if (document.documentElement.dataset.nyScrollLocked !== '1') {
+      const sbw = Math.max(0, window.innerWidth - document.documentElement.clientWidth);
+      document.documentElement.dataset.nyScrollLocked = '1';
+      document.documentElement.style.overflowY = 'hidden';
+      document.body.style.overflow = 'hidden';
+      document.body.style.paddingRight = sbw > 0 ? `${sbw}px` : '';
+    }
+  } else if (document.documentElement.dataset.nyScrollLocked === '1') {
+    delete document.documentElement.dataset.nyScrollLocked;
+    document.documentElement.style.overflowY = '';
+    document.body.style.overflow = '';
+    document.body.style.paddingRight = '';
+  }
+}
 
 function bootstrap() {
   initTheme();
@@ -514,12 +541,6 @@ function initLangDropdown() {
       btn.focus();
     }
   });
-}
-
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', bootstrap);
-} else {
-  bootstrap();
 }
 
 /* ==========================================================================
@@ -962,10 +983,11 @@ function initProductStage() {
 
     const lbOpen = !!document.getElementById('stage-lightbox')?.classList.contains('show');
     const homeHidden = document.getElementById('view-home')?.style.display === 'none';
-    const shouldPlay = currentIdx === 0 && !stageEl.classList.contains('is-out-of-view') && !lbOpen && !homeHidden && !document.hidden;
+    const collagePending = document.body.classList.contains('ny-variant-topright') && !document.getElementById('ny-collage-track');
+    const shouldPlay = !collagePending && currentIdx === 0 && !stageEl.classList.contains('is-out-of-view') && !lbOpen && !homeHidden && !document.hidden;
 
     if (activeV) {
-      if (activeV.preload !== 'auto') {
+      if (shouldPlay && activeV.preload !== 'auto') {
         activeV.preload = 'auto';
       }
       if (restartFromZero || activeV.ended) {
@@ -1084,20 +1106,26 @@ function initProductStage() {
     requestAnimationFrame(restartAutoProgress);
   }
 
-  // Pause auto-cycle & video only when completely scrolled away from viewport
-  if (typeof IntersectionObserver !== 'undefined') {
-    const stageIo = new IntersectionObserver(
-      entries => {
-        entries.forEach(entry => {
-          stageEl.classList.toggle('is-out-of-view', !entry.isIntersecting);
-        });
-        syncStageVideos();
-      },
-      { threshold: 0.01, rootMargin: '160px 0px' }
-    );
-    stageIo.observe(stageEl);
-  }
-  syncStageVideos();
+  // Pause auto-cycle & video when scrolled away from viewport (defer IntersectionObserver until after collage mounts)
+  stageEl.classList.add('is-out-of-view');
+  requestAnimationFrame(() => {
+    const r = stageEl.getBoundingClientRect();
+    const inView = r.top <= window.innerHeight + 380 && r.bottom >= -380;
+    stageEl.classList.toggle('is-out-of-view', !inView);
+    if (typeof IntersectionObserver !== 'undefined') {
+      const stageIo = new IntersectionObserver(
+        entries => {
+          entries.forEach(entry => {
+            stageEl.classList.toggle('is-out-of-view', !entry.isIntersecting);
+          });
+          syncStageVideos();
+        },
+        { threshold: 0.01, rootMargin: '380px 0px' }
+      );
+      stageIo.observe(stageEl);
+    }
+    syncStageVideos();
+  });
 
   const triggerZoom = () => {
     manualLocked = true;
@@ -1324,9 +1352,7 @@ function initStageLightbox() {
     if (vidDark && !vidDark.paused) vidDark.pause();
     if (vidLight && !vidLight.paused) vidLight.pause();
     const finishClose = () => {
-      if (!document.getElementById('search-modal')?.classList.contains('show')) {
-        document.body.style.overflow = '';
-      }
+      syncPageScrollLock();
       if (typeof syncStageVideosFn === 'function') syncStageVideosFn();
       if (lastTrigger && typeof lastTrigger.focus === 'function') lastTrigger.focus();
     };
@@ -1347,6 +1373,9 @@ function initStageLightbox() {
     if (backdrop.classList.contains('show')) syncLightboxMedia(STAGE_SCENES_META[activeIdx]);
   });
 
+  backdrop.setAttribute('tabindex', '-1');
+
+  closeStageLightboxFn = closeLightbox;
   openStageLightboxFn = (idx, syncCallback) => {
     if (closeTimer) {
       clearTimeout(closeTimer);
@@ -1354,13 +1383,15 @@ function initStageLightbox() {
     }
     lastTrigger = document.activeElement;
     onSceneSync = syncCallback || null;
-    document.body.style.overflow = 'hidden';
     backdrop.classList.remove('is-closing');
     backdrop.classList.add('show');
     backdrop.setAttribute('aria-hidden', 'false');
+    syncPageScrollLock();
     renderLightboxScene(idx || 0);
     if (typeof syncStageVideosFn === 'function') syncStageVideosFn();
-    if (closeBtn) setTimeout(() => closeBtn.focus(), 20);
+    setTimeout(() => {
+      try { backdrop.focus({ preventScroll: true }); } catch {}
+    }, 20);
   };
 
   if (closeBtn) closeBtn.addEventListener('click', closeLightbox);
@@ -1615,7 +1646,7 @@ function initScrollReveal() {
   cascadeGrids.forEach(grid => {
     Array.from(grid.children).forEach((child, idx) => {
       child.classList.add('reveal-cascade-item');
-      child.style.setProperty('--cascade-delay', `${idx * 55}ms`);
+      child.style.setProperty('--cascade-delay', `${Math.min(idx * 32, 160)}ms`);
     });
   });
 
@@ -1636,7 +1667,7 @@ function initScrollReveal() {
         }
       });
     },
-    { rootMargin: '0px 0px -6% 0px', threshold: 0.06 }
+    { rootMargin: '120px 0px 140px 0px', threshold: 0.01 }
   );
 
   targets.forEach(el => io.observe(el));
@@ -1922,20 +1953,20 @@ function initTryoutSandbox() {
   function appendUserMsg(text) {
     if (!chatLog) return;
     const row = document.createElement('div');
-    row.className = 'ny-msg-row is-user';
+    row.className = 'ny-msg-row is-user is-entering';
     const bubble = document.createElement('div');
     bubble.className = 'ny-msg-bubble';
     bubble.textContent = text;
     row.appendChild(bubble);
     chatLog.appendChild(row);
-    chatLog.scrollTop = chatLog.scrollHeight;
+    chatLog.scrollTo({ top: chatLog.scrollHeight, behavior: isReducedMotion() ? 'auto' : 'smooth' });
   }
 
   function appendAiMsg(receipt, text, isRefusal = false, immediate = false) {
     if (!chatLog) return;
     finishStreaming();
     const row = document.createElement('div');
-    row.className = 'ny-msg-row is-ai' + (isRefusal ? ' is-refusal' : '');
+    row.className = 'ny-msg-row is-ai' + (isRefusal ? ' is-refusal' : '') + (immediate ? '' : ' is-entering');
 
     const meta = document.createElement('div');
     meta.className = 'ny-msg-receipt';
@@ -1954,6 +1985,7 @@ function initTryoutSandbox() {
       return;
     }
 
+    chatLog.scrollTo({ top: chatLog.scrollHeight, behavior: 'smooth' });
     bubble.setAttribute('data-full-text', text);
     let idx = 0;
     state.streamTimer = setInterval(() => {
@@ -1974,7 +2006,7 @@ function initTryoutSandbox() {
     if (!chatLog) return;
     finishStreaming();
     const card = document.createElement('div');
-    card.className = 'ny-deferred-card';
+    card.className = 'ny-deferred-card is-entering';
 
     const top = document.createElement('div');
     top.className = 'ny-deferred-top';
@@ -2018,7 +2050,7 @@ function initTryoutSandbox() {
     card.appendChild(desc);
     card.appendChild(actions);
     chatLog.appendChild(card);
-    chatLog.scrollTop = chatLog.scrollHeight;
+    chatLog.scrollTo({ top: chatLog.scrollHeight, behavior: isReducedMotion() ? 'auto' : 'smooth' });
   }
 
   function renderChips() {
@@ -2308,13 +2340,6 @@ function initTryoutSandbox() {
     if (!text) return;
     appendUserMsg(text);
 
-    const lower = text.toLowerCase();
-    const isChore = /周报|代写|帮写|替我写|报告|作业|帮我干|再求|求你|最后催|写一份|写个/.test(text);
-    if (isChore) {
-      triggerRefusal();
-      return;
-    }
-
     if (state.walkState === 'walking') {
       state.deferredQueue.push(text);
       syncView();
@@ -2322,11 +2347,18 @@ function initTryoutSandbox() {
       return;
     }
 
+    const explicitChore = /代写|帮我?写|替我?写|给我?写|(?:帮|替|代|给)我?(?:赶|编|做|弄|写).*?(?:周报|报告|作业|日报|总结|稿)|(?:周报|报告|作业|日报|总结).*?(?:帮我?|替我?|代我?|你来?写|归你)|写一份(?:五千字|周报|报告|作业|总结)|帮我干活/.test(text);
+    const followUpPlead = state.refuseCount > 0 && /再求|求你|最后催|写一次|帮到底|通融|帮帮忙/.test(text);
+    if (explicitChore || followUpPlead) {
+      triggerRefusal();
+      return;
+    }
+
     if (/开窗|推窗|听雨|通风/.test(text) && !/关/.test(text)) {
       toggleWindow(true);
       return;
     }
-    if (/关窗|关严|挡雨|冷|进风/.test(text)) {
+    if (/关窗|关严|把窗关|关上窗|挡雨|进风|吹风/.test(text) || (/冷/.test(text) && !/茶|水|杯|饮|喝|关东煮/.test(text) && state.windowOpen)) {
       toggleWindow(false);
       return;
     }
@@ -2334,7 +2366,7 @@ function initTryoutSandbox() {
       brewOrRenewTea();
       return;
     }
-    if (/凉|温|喝茶|茶呢|饮品/.test(text)) {
+    if (/凉|温|喝茶|茶呢|饮品|(?:茶|麦茶|杯).*冷|冷.*(?:茶|麦茶)/.test(text)) {
       if (state.teaTemp === null) {
         appendAiMsg('书桌感知', '书桌上这会儿还没摆茶杯呢，点一下左边的「泡热麦茶」，我给你泡一杯 62°C 的放在左手边。');
       } else if (state.teaTemp <= 28) {
@@ -2348,7 +2380,7 @@ function initTryoutSandbox() {
       triggerWalkAction();
       return;
     }
-    if (/便签|纸条|晕字|字/.test(text)) {
+    if (/便签|纸条|晕字|墨迹|字迹|便条/.test(text)) {
       appendAiMsg(
         '书桌物态 · 纸页',
         state.noteDamp
@@ -2504,7 +2536,7 @@ function ensureDocsLoaded() {
   }
   if (docsLoadPromise) return docsLoadPromise;
   const appScript = document.querySelector('script[data-docs-src]');
-  const src = (appScript && appScript.getAttribute('data-docs-src')) || 'docs-data.js?v=20261122-v080-59';
+  const src = (appScript && appScript.getAttribute('data-docs-src')) || 'docs-data.js?v=20261129-v090-71';
   docsLoadPromise = new Promise(resolve => {
     const s = document.createElement('script');
     s.src = src;
@@ -2538,6 +2570,7 @@ function renderSidebar() {
         <a href="#home-capabilities" class="sidebar-mobile-chip" data-mobile-home="home-capabilities">功能</a>
         <a href="#home-gallery" class="sidebar-mobile-chip" data-mobile-home="home-gallery">展厅</a>
         <a href="#home-faq" class="sidebar-mobile-chip" data-mobile-home="home-faq">问答</a>
+        <a href="#home-downloads" class="sidebar-mobile-chip" data-mobile-home="home-downloads">下载安装</a>
         <a href="en/" class="sidebar-mobile-chip" lang="en">English</a>
         <a href="ja/" class="sidebar-mobile-chip" lang="ja">日本語</a>
       </div>
@@ -2661,12 +2694,22 @@ function routeHash(autoCloseSidebar = true) {
   const urlParams = new URLSearchParams(location.search);
   const queryDoc = (urlParams.get('doc') || urlParams.get('p') || '').trim();
   const rawHash = location.hash.replace('#', '').trim();
-  let target = rawHash || queryDoc;
+  const wantsSearch = rawHash === 'search' && !queryDoc;
+  let target = wantsSearch ? '' : (rawHash || queryDoc);
   if (target === 'faq') target = 'home-faq';
 
   // If user navigated via #hash while a stale ?doc=... query was in the URL, strip ?doc=... cleanly
-  if (rawHash && queryDoc) {
-    history.replaceState(null, '', `${location.pathname}${location.hash}`);
+  if (wantsSearch || (rawHash && queryDoc)) {
+    const cleanHash = wantsSearch ? '' : location.hash;
+    history.replaceState(null, '', `${location.pathname}${cleanHash}`);
+  }
+  if (!wantsSearch) {
+    if (document.getElementById('search-modal')?.classList.contains('show') && typeof closeSearchModalFn === 'function') {
+      closeSearchModalFn();
+    }
+    if (document.getElementById('stage-lightbox')?.classList.contains('show') && typeof closeStageLightboxFn === 'function') {
+      closeStageLightboxFn();
+    }
   }
 
   const homeView = document.getElementById('view-home');
@@ -2712,9 +2755,20 @@ function routeHash(autoCloseSidebar = true) {
     if (typeof syncStageVideosFn === 'function') syncStageVideosFn();
     if (target.startsWith('home-')) {
       const sec = document.getElementById(target);
-      if (sec) sec.scrollIntoView({ behavior: preferredScrollBehavior() });
-    } else {
+      if (sec) {
+        if (sec.hasAttribute('data-reveal')) sec.classList.add('is-revealed');
+        sec.querySelectorAll('[data-reveal], .reveal-cascade-item').forEach(el => el.classList.add('is-revealed'));
+        sec.scrollIntoView({ behavior: preferredScrollBehavior() });
+      }
+    } else if (!wantsSearch) {
       window.scrollTo({ top: 0, behavior: 'instant' });
+    }
+    if (wantsSearch) {
+      if (typeof openSearchModalFn === 'function') {
+        requestAnimationFrame(() => openSearchModalFn());
+      } else {
+        pendingSearchOpen = true;
+      }
     }
     return;
   }
@@ -3111,6 +3165,7 @@ function bindDocHeadingAnchors() {
    10. Magpie-Style Ctrl+K Command & Search Palette (Smooth Open & Close)
    ========================================================================== */
 let SEARCH_INDEX = null;
+let DOC_OUTLINES = {};
 
 function stripHtmlToPlain(html) {
   if (!html) return '';
@@ -3128,12 +3183,15 @@ function stripHtmlToPlain(html) {
 }
 
 function buildSearchIndex() {
-  if (SEARCH_INDEX) return SEARCH_INDEX;
+  if (SEARCH_INDEX && SEARCH_INDEX.length) return SEARCH_INDEX;
+  if (typeof DOCS_CONTENT === 'undefined') return [];
+
   SEARCH_INDEX = [];
-  if (typeof DOCS_CONTENT === 'undefined') return SEARCH_INDEX;
+  DOC_OUTLINES = {};
 
   Object.entries(DOCS_CONTENT).forEach(([docKey, doc]) => {
     const docTitle = doc.title || docKey;
+    const docCategory = doc.category || '文档';
     const summary = doc.summary || '';
     const rawHtml = doc.content || '';
 
@@ -3150,26 +3208,41 @@ function buildSearchIndex() {
       });
     }
 
+    const leadPlain = splits.length
+      ? stripHtmlToPlain(rawHtml.slice(0, splits[0].index))
+      : stripHtmlToPlain(rawHtml);
+
+    DOC_OUTLINES[docKey] = {
+      title: docTitle,
+      category: docCategory,
+      summary,
+      leadBody: leadPlain || summary,
+      sections: splits.map(s => ({ anchor: s.anchor, heading: s.heading }))
+    };
+
     if (!splits.length) {
       SEARCH_INDEX.push({
         docKey,
         anchor: docKey,
         title: docTitle,
+        parentTitle: '',
         subTitle: '',
+        category: docCategory,
         summary,
-        body: `${summary} ${stripHtmlToPlain(rawHtml)}`.trim(),
-        text: `${docTitle} ${summary} ${stripHtmlToPlain(rawHtml)}`
+        body: `${summary} ${leadPlain}`.trim(),
+        text: `${docTitle} ${summary} ${leadPlain}`
       });
       return;
     }
 
     // Intro text before first h2/h3
-    const leadPlain = stripHtmlToPlain(rawHtml.slice(0, splits[0].index));
     SEARCH_INDEX.push({
       docKey,
       anchor: docKey,
       title: docTitle,
+      parentTitle: '',
       subTitle: '',
+      category: docCategory,
       summary,
       body: `${summary} ${leadPlain}`.trim(),
       text: `${docTitle} ${summary} ${leadPlain}`
@@ -3182,7 +3255,9 @@ function buildSearchIndex() {
         docKey,
         anchor: sp.anchor,
         title: docTitle,
+        parentTitle: docTitle,
         subTitle: sp.heading,
+        category: docCategory,
         summary: bodyPlain.slice(0, 96) || summary,
         body: bodyPlain || summary,
         text: `${sp.heading} ${bodyPlain}`
@@ -3211,27 +3286,182 @@ function formatHighlightSnippet(text, query) {
   return `${prefix}${before}<mark class="search-hl">${hit}</mark>${after}${suffix}`;
 }
 
+function formatPreviewExcerpt(text, query, maxLen = 220) {
+  if (!text) return '';
+  const clean = String(text).trim();
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) {
+    return escapeHtml(clean.length > maxLen ? `${clean.slice(0, maxLen).trimEnd()}…` : clean);
+  }
+  const lower = clean.toLowerCase();
+  const firstIdx = lower.indexOf(q);
+  if (firstIdx === -1) {
+    return escapeHtml(clean.length > maxLen ? `${clean.slice(0, maxLen).trimEnd()}…` : clean);
+  }
+  const start = Math.max(0, Math.min(firstIdx - 60, clean.length - maxLen));
+  const end = Math.min(clean.length, start + maxLen);
+  const slice = clean.slice(start, end);
+  const sliceLower = slice.toLowerCase();
+  let html = start > 0 ? '…' : '';
+  let cursor = 0;
+  while (cursor < slice.length) {
+    const hitIdx = sliceLower.indexOf(q, cursor);
+    if (hitIdx === -1) {
+      html += escapeHtml(slice.slice(cursor));
+      break;
+    }
+    if (hitIdx > cursor) {
+      html += escapeHtml(slice.slice(cursor, hitIdx));
+    }
+    html += `<mark class="search-hl">${escapeHtml(slice.slice(hitIdx, hitIdx + q.length))}</mark>`;
+    cursor = hitIdx + q.length;
+  }
+  if (end < clean.length) html += '…';
+  return html;
+}
+
+function getSearchItemIcon(kind) {
+  const paths = {
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line>',
+    terminal: '<polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line>',
+    theme: '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path>',
+    play: '<circle cx="12" cy="12" r="10"></circle><polygon points="10 8 16 12 10 16 10 8"></polygon>',
+    globe: '<circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>',
+    section: '<line x1="4" y1="9" x2="20" y2="9"></line><line x1="4" y1="15" x2="20" y2="15"></line><line x1="10" y1="3" x2="8" y2="21"></line><line x1="16" y1="3" x2="14" y2="21"></line>',
+    doc: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="8" y1="13" x2="16" y2="13"></line><line x1="8" y1="17" x2="13" y2="17"></line>'
+  };
+  const inner = paths[kind] || paths.doc;
+  return `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+}
+
 function initCommandPalette() {
   const trigger = document.getElementById('search-trigger');
   const backdrop = document.getElementById('search-modal');
+  const box = backdrop?.querySelector('.search-modal-box');
+  const inputRow = backdrop?.querySelector('.search-modal-input-row');
   const input = document.getElementById('search-input');
   const resultsEl = document.getElementById('search-results');
-  if (!trigger || !backdrop || !input || !resultsEl) return;
+  const closeBtn = document.getElementById('search-close');
+  if (!trigger || !backdrop || !box || !input || !resultsEl) return;
+
+  // Progressive DOM upgrade when older markup is present
+  if (inputRow && !inputRow.querySelector('.search-input-icon')) {
+    const leadSvg = inputRow.querySelector('svg');
+    if (leadSvg) {
+      const iconWrap = document.createElement('span');
+      iconWrap.className = 'search-input-icon';
+      iconWrap.setAttribute('aria-hidden', 'true');
+      leadSvg.setAttribute('width', '17');
+      leadSvg.setAttribute('height', '17');
+      leadSvg.removeAttribute('style');
+      inputRow.insertBefore(iconWrap, leadSvg);
+      iconWrap.appendChild(leadSvg);
+    }
+  }
+
+  let clearBtn = document.getElementById('search-clear');
+  if (!clearBtn && inputRow) {
+    clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.id = 'search-clear';
+    clearBtn.className = 'search-clear-btn';
+    clearBtn.setAttribute('aria-label', '清空输入');
+    clearBtn.title = '清空';
+    clearBtn.tabIndex = -1;
+    clearBtn.setAttribute('aria-hidden', 'true');
+    clearBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>';
+    inputRow.insertBefore(clearBtn, closeBtn || null);
+  }
+
+  let bodyEl = document.getElementById('search-body');
+  if (!bodyEl) {
+    bodyEl = document.createElement('div');
+    bodyEl.id = 'search-body';
+    bodyEl.className = 'search-modal-body';
+    resultsEl.parentNode.insertBefore(bodyEl, resultsEl);
+    bodyEl.appendChild(resultsEl);
+  }
+
+  let previewEl = document.getElementById('search-preview');
+  if (!previewEl) {
+    previewEl = document.createElement('div');
+    previewEl.id = 'search-preview';
+    previewEl.className = 'search-modal-preview';
+    previewEl.setAttribute('aria-live', 'polite');
+    bodyEl.appendChild(previewEl);
+  }
+
+  let previewTopEl = document.getElementById('search-preview-top');
+  let previewGoBtn = document.getElementById('search-preview-go');
+  if (previewEl && (!previewTopEl || !previewGoBtn)) {
+    previewEl.innerHTML = '<div class="sp-top" id="search-preview-top"></div><div class="sp-action-wrap"><button type="button" class="sp-action-btn" id="search-preview-go"></button></div>';
+    previewTopEl = document.getElementById('search-preview-top');
+    previewGoBtn = document.getElementById('search-preview-go');
+  }
+
+  let quickBar = document.getElementById('search-quick-bar');
+  if (!quickBar) {
+    quickBar = document.createElement('div');
+    quickBar.id = 'search-quick-bar';
+    quickBar.className = 'search-quick-bar';
+    box.insertBefore(quickBar, bodyEl);
+  }
+
+  const hotTopics = [
+    { label: 'Windows 安装', q: 'Windows' },
+    { label: 'DeepSeek 密钥', q: 'DeepSeek' },
+    { label: '本地 Ollama', q: 'Ollama' },
+    { label: '随机小镇', q: '小镇' },
+    { label: '接入微信', q: '微信' },
+    { label: 'SOUL.md', q: 'SOUL.md' },
+    { label: '备份与卸载', q: '卸载' }
+  ];
+
+  quickBar.innerHTML = `
+    <div class="search-quick-chips has-glider" role="group" aria-label="热门搜索词">
+      <span class="sqc-hover-pill" aria-hidden="true"></span>
+      <span class="sqc-glider" aria-hidden="true"></span>
+      <span class="search-quick-label">常搜：</span>
+      ${hotTopics.map(t => `<button type="button" class="search-topic-chip" data-search-q="${escapeHtml(t.q)}">${escapeHtml(t.label)}</button>`).join('')}
+    </div>
+    <span id="search-count-pill" class="search-count-pill"></span>
+  `;
+  const quickChipsEl = quickBar.querySelector('.search-quick-chips');
+  const sqcHoverPill = quickBar.querySelector('.sqc-hover-pill');
+  const sqcGlider = quickBar.querySelector('.sqc-glider');
+  const countPillEl = document.getElementById('search-count-pill');
+
+  resultsEl.classList.add('has-sri-glider');
+  const sriGlider = document.createElement('div');
+  sriGlider.className = 'sri-glider';
+  sriGlider.setAttribute('aria-hidden', 'true');
 
   let focusIdx = 0;
+  let focusMoveDir = 0;
   let currentActions = [];
   let closeTimer = null;
+  let lastSearchTrigger = null;
+  let lastPtrX = -1;
+  let lastPtrY = -1;
+  let lastPreviewSig = '';
+  let previewAnim = null;
+  let cascadeAnims = [];
+  let countAnim = null;
 
   const quickCommands = [
     {
       group: '快捷操作',
-      title: '下载 Windows 桌面客户端 (v0.8.0 · 6.0 MB)',
-      summary: '直接获取 nyairo-0.8.0-setup.exe 安装包（免管理员权限）',
+      icon: 'download',
+      title: '下载 Windows 桌面客户端 (v0.9.0 · 6.2 MB)',
+      summary: '直接获取 nyairo-0.9.0-setup.exe 安装包（免管理员权限）',
+      detail: '双击即可完成的原生 Windows 图形桌面端，内置首次引导、SmartScreen 放行说明，以及与本机 AI 伙伴的日常聊天与出行面板。',
+      metaPills: ['v0.9.0', '约 6.2 MB', '免管理员权限', 'Windows 10 / 11'],
+      ctaLabel: '立即下载安装包 →',
       badge: '下载',
       run: () => {
         const a = document.createElement('a');
-        a.href = 'downloads/nyairo-0.8.0-setup.exe';
-        a.download = 'nyairo-0.8.0-setup.exe';
+        a.href = 'downloads/nyairo-0.9.0-setup.exe';
+        a.download = 'nyairo-0.9.0-setup.exe';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -3239,8 +3469,13 @@ function initCommandPalette() {
     },
     {
       group: '快捷操作',
+      icon: 'terminal',
       title: '复制 Linux / WSL 一键安装命令',
       summary: 'curl -fsSL https://nyairo.com/install.sh | bash',
+      detail: '适合在 Linux、macOS 终端或 Windows WSL2 环境里一键安装与拉起 nyairo，自动检测常见依赖。',
+      codePreview: 'curl -fsSL https://nyairo.com/install.sh | bash',
+      metaPills: ['一键脚本', 'Linux / macOS / WSL2'],
+      ctaLabel: '复制安装命令 →',
       badge: '复制',
       run: async () => {
         const ok = await writeClipboardText('curl -fsSL https://nyairo.com/install.sh | bash');
@@ -3249,8 +3484,12 @@ function initCommandPalette() {
     },
     {
       group: '快捷操作',
+      icon: 'theme',
       title: '切换亮色 / 暗色界面主题',
       summary: '即时切换全站与实机展台的亮暗显示风格',
+      detail: '在温柔浅奶白日间底色与深炭墨黑夜间模式之间切换，顶部 6 套配色也会自动跟随适配。',
+      metaPills: ['浅色 · 柔奶白', '深色 · 深炭墨黑', '6 套配色联动'],
+      ctaLabel: '切换显示风格 →',
       badge: '主题',
       run: () => {
         const cur = document.documentElement.getAttribute('data-theme') || 'light';
@@ -3259,15 +3498,23 @@ function initCommandPalette() {
     },
     {
       group: '快捷操作',
+      icon: 'play',
       title: '前往 30 秒免安装试玩小橱窗',
       summary: '在网页端体验开窗听雨晕字、热茶放凉、买关东煮倒计时与日常自主拒绝',
+      detail: '无需下载任何文件，直接在首页小橱窗里体验房间物件联动、真实路程计时、以及 AI 伙伴保有自己步调的日常回复。',
+      metaPills: ['零安装', '浏览器直接体验', '约 30 秒'],
+      ctaLabel: '前往在线试玩 →',
       badge: '试玩',
       href: '#home-tryout'
     },
     {
       group: '快捷操作',
+      icon: 'globe',
       title: 'Switch to English Landing Page (/en/)',
       summary: '打开英文版静态首页，深浅主题自动同步',
+      detail: '跳转到英文版官方网站首页，查看英文介绍、实机界面展示、30 秒试玩及英文文档中心。',
+      metaPills: ['English', '/en/', '主题自动同步'],
+      ctaLabel: '打开英文页面 →',
       badge: 'EN',
       run: () => {
         location.href = 'en/';
@@ -3275,8 +3522,12 @@ function initCommandPalette() {
     },
     {
       group: '快捷操作',
+      icon: 'globe',
       title: '日本語ランディングページへ切り替え (/ja/)',
       summary: '打开日文版静态首页，深浅主题自动同步',
+      detail: '跳转到日文版官方网站首页，查看日文介绍、实机画面、30 秒体验与全 25 篇日文文档。',
+      metaPills: ['日本語', '/ja/', '主题自动同步'],
+      ctaLabel: '打开日文页面 →',
       badge: 'JA',
       run: () => {
         location.href = 'ja/';
@@ -3284,50 +3535,345 @@ function initCommandPalette() {
     },
     {
       group: '常用文档',
+      icon: 'doc',
+      docKey: 'windows',
       title: '在 Windows 上安装（SmartScreen 放行与模型密钥图解）',
       summary: '图形化安装向导、蓝框放行示意与零基础 DeepSeek / Ollama 配置教程',
+      ctaLabel: '打开此章节 →',
       badge: '文档',
       href: '#windows'
     },
     {
       group: '常用文档',
+      icon: 'doc',
+      docKey: 'desktop-guide',
       title: '桌面客户端使用指南',
       summary: '五大栏目用法、自由代词与 SOUL.md 保护、记忆细节及一键脱敏诊断包',
+      ctaLabel: '打开此章节 →',
       badge: '桌面端',
       href: '#desktop-guide'
     },
     {
       group: '常用文档',
+      icon: 'doc',
+      docKey: 'world-editor',
       title: '地图编辑器、7 套小镇与全随机专属世界',
       summary: '免选模板一键生成专属小镇、离线修改房间与街道及导出分享说明',
+      ctaLabel: '打开此章节 →',
       badge: '世界',
       href: '#world-editor'
     },
     {
       group: '常用文档',
-      title: 'v0.8.0 版本动态与更新说明',
-      summary: '查看个人手艺本、换模型对照、深度自主、房间实录及公开测试边界说明',
+      icon: 'section',
+      docKey: 'changelog',
+      title: 'v0.9.0 版本动态与更新说明',
+      summary: '查看 24 小时自主起居、五幕愿望主线、荒地演化与 50k 预算前检说明',
+      ctaLabel: '跳至更新说明 →',
       badge: 'NEW',
-      href: '#changelog-v0-8-0'
+      href: '#changelog-v0-9-0'
     },
     {
       group: '常用文档',
+      icon: 'doc',
+      docKey: 'weixin',
       title: '接入微信（扫码直连）',
       summary: '把虚拟个体连进手机微信，随时随地闲聊与查看出行状态',
+      ctaLabel: '打开此章节 →',
       badge: '推荐',
       href: '#weixin'
     },
     {
       group: '常用文档',
+      icon: 'doc',
+      docKey: 'roadmap',
       title: '未来规划：四季节气演化与多桌面平台',
       summary: '查看跨季节街坊风物演化、macOS 原生桌面端及底层模型解耦规划',
+      ctaLabel: '打开此章节 →',
       badge: '规划',
       href: '#roadmap'
     }
   ];
 
-  const closeBtn = document.getElementById('search-close');
-  let lastSearchTrigger = null;
+  function lockBodyScroll() {
+    syncPageScrollLock(false);
+  }
+
+  function unlockBodyScroll(force = false) {
+    syncPageScrollLock(force);
+  }
+
+  function jumpToHref(href) {
+    closeModal(false, true);
+    if (location.hash === href) {
+      routeHash();
+    } else {
+      location.hash = href;
+    }
+  }
+
+  function applyQuery(nextQuery) {
+    focusMoveDir = 0;
+    input.value = nextQuery;
+    renderList(nextQuery, false);
+    input.focus();
+  }
+
+  function updateCountPill(text) {
+    if (!countPillEl) return;
+    if (countPillEl.textContent === text) return;
+    countPillEl.textContent = text;
+    if (!isReducedMotion() && typeof countPillEl.animate === 'function') {
+      if (countAnim) {
+        try { countAnim.cancel(); } catch {}
+      }
+      countAnim = countPillEl.animate(
+        [{ opacity: 0.45 }, { opacity: 1 }],
+        { duration: 160, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+      );
+    }
+  }
+
+  function syncQuickChipGlider(instant = false) {
+    if (!quickChipsEl || !sqcGlider) return;
+    const active = quickChipsEl.querySelector('.search-topic-chip.is-active');
+    if (!active || !active.offsetWidth) {
+      sqcGlider.style.opacity = '0';
+      return;
+    }
+    const useInstant = instant || isReducedMotion();
+    if (useInstant) sqcGlider.classList.add('is-instant');
+    sqcGlider.style.width = `${active.offsetWidth}px`;
+    sqcGlider.style.height = `${active.offsetHeight}px`;
+    sqcGlider.style.transform = `translate3d(${active.offsetLeft}px, ${active.offsetTop}px, 0)`;
+    sqcGlider.style.opacity = '1';
+    if (useInstant) {
+      void sqcGlider.offsetWidth;
+      requestAnimationFrame(() => sqcGlider.classList.remove('is-instant'));
+    }
+  }
+
+  function bindQuickChips() {
+    quickBar.querySelectorAll('.search-topic-chip').forEach(btn => {
+      btn.addEventListener('pointerenter', () => {
+        if (!sqcHoverPill || !btn.offsetWidth) return;
+        sqcHoverPill.style.width = `${btn.offsetWidth}px`;
+        sqcHoverPill.style.height = `${btn.offsetHeight}px`;
+        sqcHoverPill.style.transform = `translate3d(${btn.offsetLeft}px, ${btn.offsetTop}px, 0)`;
+        sqcHoverPill.style.opacity = '1';
+      });
+      btn.addEventListener('click', () => {
+        const nextQ = btn.getAttribute('data-search-q') || '';
+        const curQ = input.value.trim();
+        applyQuery(curQ.toLowerCase() === nextQ.toLowerCase() ? '' : nextQ);
+      });
+    });
+    if (quickChipsEl) {
+      quickChipsEl.addEventListener('pointerleave', () => {
+        if (sqcHoverPill) sqcHoverPill.style.opacity = '0';
+      });
+    }
+  }
+
+  function syncQuickChipState(rawQuery) {
+    const qLow = rawQuery.trim().toLowerCase();
+    quickBar.querySelectorAll('.search-topic-chip').forEach(btn => {
+      const chipQ = (btn.getAttribute('data-search-q') || '').toLowerCase();
+      btn.classList.toggle('is-active', Boolean(qLow && chipQ === qLow));
+    });
+    if (clearBtn) {
+      const hasText = rawQuery.length > 0;
+      clearBtn.hidden = false;
+      clearBtn.classList.toggle('is-visible', hasText);
+      clearBtn.tabIndex = hasText ? 0 : -1;
+      clearBtn.setAttribute('aria-hidden', String(!hasText));
+    }
+    syncQuickChipGlider(false);
+  }
+
+  function syncResultGlider(instant = false) {
+    const active = resultsEl.querySelector('.search-result-item.is-focused');
+    if (!active || !active.offsetHeight || !active.offsetWidth) {
+      sriGlider.style.opacity = '0';
+      return;
+    }
+    const useInstant = instant || isReducedMotion();
+    if (useInstant) sriGlider.classList.add('is-instant');
+    sriGlider.style.width = `${active.offsetWidth}px`;
+    sriGlider.style.height = `${active.offsetHeight}px`;
+    sriGlider.style.transform = `translate3d(${active.offsetLeft}px, ${active.offsetTop}px, 0)`;
+    sriGlider.style.opacity = '1';
+    if (useInstant) {
+      void sriGlider.offsetWidth;
+      requestAnimationFrame(() => sriGlider.classList.remove('is-instant'));
+    }
+  }
+
+  function animateResultsCascade() {
+    cascadeAnims.forEach(a => {
+      try { a.cancel(); } catch {}
+    });
+    cascadeAnims = [];
+    if (isReducedMotion()) return;
+    const nodes = Array.from(resultsEl.querySelectorAll('.search-result-item')).slice(0, 8);
+    nodes.forEach((el, i) => {
+      if (typeof el.animate !== 'function') return;
+      cascadeAnims.push(
+        el.animate(
+          [
+            { opacity: 0.01, transform: 'translate3d(0, 5px, 0)' },
+            { opacity: 1, transform: 'none' }
+          ],
+          {
+            duration: 200,
+            delay: i * 14,
+            fill: 'backwards',
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)'
+          }
+        )
+      );
+    });
+  }
+
+  function morphSearchBodyHeight(nextEmpty, mutateFn) {
+    const wasEmpty = bodyEl.classList.contains('is-empty');
+    if (wasEmpty === nextEmpty || isReducedMotion()) {
+      mutateFn();
+      return;
+    }
+    if (typeof bodyEl._morphCleanup === 'function') {
+      bodyEl._morphCleanup();
+    }
+    const startH = bodyEl.offsetHeight;
+    mutateFn();
+    bodyEl.style.transition = 'none';
+    bodyEl.style.height = '';
+    const endH = bodyEl.offsetHeight;
+    if (!startH || !endH || Math.abs(endH - startH) < 2) {
+      bodyEl.style.transition = '';
+      bodyEl.style.height = '';
+      return;
+    }
+    bodyEl.style.height = `${startH}px`;
+    void bodyEl.offsetHeight;
+    bodyEl.style.transition = '';
+    bodyEl.style.height = `${endH}px`;
+
+    const done = e => {
+      if (e && (e.target !== bodyEl || e.propertyName !== 'height')) return;
+      bodyEl.style.height = '';
+      bodyEl.removeEventListener('transitionend', done);
+      bodyEl._morphCleanup = null;
+    };
+    bodyEl._morphCleanup = () => {
+      bodyEl.removeEventListener('transitionend', done);
+      bodyEl.style.transition = '';
+      bodyEl.style.height = '';
+      bodyEl._morphCleanup = null;
+    };
+    bodyEl.addEventListener('transitionend', done);
+  }
+
+  function renderPreview(rawQuery, animate = true) {
+    if (!previewEl || !previewTopEl || !previewGoBtn) return;
+    const item = currentActions[focusIdx];
+    if (!item) {
+      lastPreviewSig = '';
+      return;
+    }
+
+    if (typeof DOCS_CONTENT !== 'undefined' && !Object.keys(DOC_OUTLINES).length) {
+      buildSearchIndex();
+    }
+
+    const outline = item.docKey ? DOC_OUTLINES[item.docKey] : null;
+    const qTrimLow = String(rawQuery || '').trim().toLowerCase();
+    const sig = `${item.href || item.title}::${qTrimLow}::${outline ? 1 : 0}`;
+    if (sig === lastPreviewSig) return;
+    lastPreviewSig = sig;
+
+    const curAnchor = item.href && item.href.startsWith('#') ? item.href.slice(1) : '';
+    const kickerText = item.category || outline?.category || item.group || item.badge || '文档预览';
+    const parentText = item.parentTitle ? item.parentTitle : '';
+    const titleText = item.sectionTitle || item.title;
+    const anchorBadge = item.href ? item.href : '';
+
+    let excerptSource = item.body || item.detail || '';
+    if (!excerptSource && outline) {
+      const lead = outline.leadBody || outline.summary || '';
+      if (qTrimLow && !lead.toLowerCase().includes(qTrimLow)) {
+        const hitEntry = buildSearchIndex().find(
+          e => e.docKey === item.docKey && e.body && e.body.toLowerCase().includes(qTrimLow)
+        );
+        excerptSource = hitEntry ? hitEntry.body : (item.summary || lead);
+      } else {
+        excerptSource = lead;
+      }
+    }
+    if (!excerptSource) {
+      excerptSource = item.summary || '';
+    }
+    const excerptHtml = formatPreviewExcerpt(excerptSource, rawQuery, 220);
+
+    const codeHtml = item.codePreview
+      ? `<div class="sp-code-box">${escapeHtml(item.codePreview)}</div>`
+      : '';
+    const pillsHtml = Array.isArray(item.metaPills) && item.metaPills.length
+      ? `<div class="sp-meta-pills">${item.metaPills.map(p => `<span class="sp-meta-pill">${escapeHtml(p)}</span>`).join('')}</div>`
+      : '';
+
+    const subSections = outline && Array.isArray(outline.sections)
+      ? outline.sections.filter(s => s.anchor && s.anchor !== curAnchor).slice(0, 3)
+      : [];
+    const outlineHtml = subSections.length ? `
+      <div class="sp-outline-block">
+        <div class="sp-outline-label">本章直达小节</div>
+        <div class="sp-outline-chips">
+          ${subSections.map(s => `<button type="button" class="sp-outline-chip" data-jump-href="#${escapeHtml(s.anchor)}" title="${escapeHtml(s.heading)}">${escapeHtml(s.heading)}</button>`).join('')}
+        </div>
+      </div>
+    ` : '';
+
+    const ctaText = item.ctaLabel || (item.sectionTitle ? '跳至该小节 →' : (item.href ? '打开此章节 →' : '立即执行 →'));
+
+    previewTopEl.innerHTML = `
+      <div class="sp-head-meta">
+        <span class="sp-kicker">${escapeHtml(kickerText)}</span>
+        ${anchorBadge ? `<span class="sp-anchor-tag">${escapeHtml(anchorBadge)}</span>` : ''}
+      </div>
+      ${parentText ? `<div class="sp-parent-doc">${escapeHtml(parentText)}</div>` : ''}
+      <h3 class="sp-title">${escapeHtml(titleText)}</h3>
+      <div class="sp-excerpt-card">
+        <p class="sp-excerpt-text">${excerptHtml}</p>
+        ${codeHtml}
+        ${pillsHtml}
+      </div>
+      ${outlineHtml}
+    `;
+    previewTopEl.scrollTop = 0;
+    previewGoBtn.textContent = ctaText;
+
+    previewTopEl.querySelectorAll('.sp-outline-chip').forEach(chip => {
+      chip.addEventListener('click', () => {
+        const href = chip.getAttribute('data-jump-href');
+        if (href) jumpToHref(href);
+      });
+    });
+
+    if (animate && !isReducedMotion() && typeof previewTopEl.animate === 'function') {
+      if (previewAnim) {
+        try { previewAnim.cancel(); } catch {}
+      }
+      const dy = focusMoveDir > 0 ? 7 : (focusMoveDir < 0 ? -7 : 4);
+      previewAnim = previewTopEl.animate(
+        [
+          { opacity: 0.28, transform: `translate3d(0, ${dy}px, 0)` },
+          { opacity: 1, transform: 'none' }
+        ],
+        { duration: 205, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+      );
+    }
+  }
 
   function openModal() {
     if (closeTimer) {
@@ -3335,25 +3881,35 @@ function initCommandPalette() {
       closeTimer = null;
     }
     lastSearchTrigger = document.activeElement;
-    document.body.style.overflow = 'hidden';
+    lastPtrX = -1;
+    lastPtrY = -1;
+    focusMoveDir = 0;
+    lastPreviewSig = '';
+    if (typeof bodyEl._morphCleanup === 'function') bodyEl._morphCleanup();
+    bodyEl.classList.remove('is-empty');
+    bodyEl.style.height = '';
+    lockBodyScroll();
     backdrop.classList.remove('is-closing');
     backdrop.classList.add('show');
     input.value = '';
-    renderList('');
+    renderList('', false);
+    requestAnimationFrame(() => {
+      syncResultGlider(true);
+      syncQuickChipGlider(true);
+    });
     setTimeout(() => input.focus(), 30);
     ensureDocsLoaded().then(loaded => {
       if (loaded && backdrop.classList.contains('show')) {
-        renderList(input.value);
+        renderList(input.value, true);
       }
     });
   }
 
-  function closeModal(restoreFocus = true) {
+  function closeModal(restoreFocus = true, immediateUnlock = false) {
     if (!backdrop.classList.contains('show')) return;
+    if (immediateUnlock) unlockBodyScroll(true);
     const finish = () => {
-      if (!document.getElementById('stage-lightbox')?.classList.contains('show')) {
-        document.body.style.overflow = '';
-      }
+      unlockBodyScroll(false);
       if (restoreFocus && lastSearchTrigger && typeof lastSearchTrigger.focus === 'function') {
         lastSearchTrigger.focus();
       }
@@ -3364,63 +3920,105 @@ function initCommandPalette() {
       return;
     }
     backdrop.classList.add('is-closing');
+    if (immediateUnlock) unlockBodyScroll(true);
     closeTimer = setTimeout(() => {
       backdrop.classList.remove('show', 'is-closing');
       closeTimer = null;
       finish();
-    }, 150);
+    }, 195);
   }
 
-  function updateFocus() {
+  function updateFocus(shouldScroll = true, animatePreview = true) {
     const nodes = Array.from(resultsEl.querySelectorAll('.search-result-item'));
     nodes.forEach((n, i) => {
       const active = i === focusIdx;
       n.classList.toggle('is-focused', active);
-      if (active) n.scrollIntoView({ block: 'nearest' });
+      if (active && shouldScroll) n.scrollIntoView({ block: 'nearest' });
     });
+    syncResultGlider(false);
+    renderPreview(input.value, animatePreview);
   }
 
   function executeItem(idx) {
     const item = currentActions[idx];
     if (!item) return;
-    closeModal(!item.href);
     if (item.href) {
-      if (location.hash === item.href) {
-        routeHash();
-      } else {
-        location.hash = item.href;
-      }
+      jumpToHref(item.href);
     } else if (typeof item.run === 'function') {
+      closeModal(true);
       item.run();
     }
   }
 
-  function renderList(rawQuery) {
+  function bindResultEvents() {
+    resultsEl.querySelectorAll('.search-result-item').forEach(el => {
+      el.addEventListener('pointermove', e => {
+        if (e.clientX === lastPtrX && e.clientY === lastPtrY) return;
+        const moved = lastPtrX < 0 ? true : (Math.abs(e.clientX - lastPtrX) + Math.abs(e.clientY - lastPtrY) >= 2);
+        lastPtrX = e.clientX;
+        lastPtrY = e.clientY;
+        if (!moved) return;
+        const idx = parseInt(el.getAttribute('data-cidx') || '0', 10);
+        if (!Number.isNaN(idx) && idx !== focusIdx) {
+          focusMoveDir = idx > focusIdx ? 1 : -1;
+          focusIdx = idx;
+          updateFocus(false, true);
+        }
+      });
+      el.addEventListener('click', () => {
+        const idx = parseInt(el.getAttribute('data-cidx') || '0', 10);
+        executeItem(idx);
+      });
+    });
+  }
+
+  function renderResultItemHtml(item, idx, isQuery) {
+    const titleHtml = isQuery && item.titleHtml ? item.titleHtml : escapeHtml(item.title);
+    const summaryHtml = item.snippetHtml || escapeHtml(item.summary || '');
+    const badgeClass = isQuery ? 'seg-chip seg-chip-muted' : 'seg-chip';
+    return `
+      <button type="button" class="search-result-item${idx === focusIdx ? ' is-focused' : ''}" data-cidx="${idx}">
+        <span class="sri-icon" aria-hidden="true">${getSearchItemIcon(item.icon)}</span>
+        <span class="sri-main">
+          <span class="search-result-title">
+            <span class="sri-title-text">${titleHtml}</span>
+            <span class="${badgeClass}">${escapeHtml(item.badge || '前往')}</span>
+          </span>
+          <span class="search-result-summary">${summaryHtml}</span>
+        </span>
+      </button>
+    `;
+  }
+
+  function renderList(rawQuery, preserveFocus = false) {
     const q = rawQuery.trim().toLowerCase();
+    syncQuickChipState(rawQuery);
     currentActions = [];
 
     if (!q) {
+      currentActions = quickCommands.slice();
+      focusIdx = preserveFocus ? Math.min(Math.max(focusIdx, 0), Math.max(currentActions.length - 1, 0)) : 0;
+
       let lastGroup = '';
       let html = '';
-      quickCommands.forEach((cmd, idx) => {
-        currentActions.push(cmd);
+      currentActions.forEach((cmd, idx) => {
         if (cmd.group !== lastGroup) {
           lastGroup = cmd.group;
           html += `<div class="cmd-group-title">${escapeHtml(lastGroup)}</div>`;
         }
-        html += `
-          <button type="button" class="search-result-item${idx === 0 ? ' is-focused' : ''}" data-cidx="${idx}">
-            <div class="search-result-title">
-              <span>${escapeHtml(cmd.title)}</span>
-              <span class="seg-chip">${escapeHtml(cmd.badge)}</span>
-            </div>
-            <div class="search-result-summary">${escapeHtml(cmd.summary)}</div>
-          </button>
-        `;
+        html += renderResultItemHtml(cmd, idx, false);
       });
-      resultsEl.innerHTML = html;
-      focusIdx = 0;
-      bindResultClicks();
+      morphSearchBodyHeight(false, () => {
+        bodyEl.classList.remove('is-empty');
+        resultsEl.innerHTML = html;
+        resultsEl.prepend(sriGlider);
+      });
+      if (!preserveFocus) resultsEl.scrollTop = 0;
+      updateCountPill(`${currentActions.length} 项推荐入口`);
+      bindResultEvents();
+      syncResultGlider(true);
+      if (!preserveFocus) animateResultsCascade();
+      renderPreview('', !preserveFocus);
       return;
     }
 
@@ -3448,6 +4046,13 @@ function initCommandPalette() {
       const snippetSource = (entry.body && entry.body.toLowerCase().includes(q)) ? entry.body : entry.text;
       scored.push({
         score,
+        icon: entry.subTitle ? 'section' : 'doc',
+        docKey: entry.docKey,
+        category: entry.category,
+        parentTitle: entry.parentTitle,
+        sectionTitle: entry.subTitle,
+        body: entry.body,
+        summary: entry.summary,
         title: displayTitle,
         badge: entry.subTitle ? '小节' : '章节',
         href: `#${entry.anchor}`,
@@ -3457,7 +4062,7 @@ function initCommandPalette() {
 
     scored.sort((a, b) => b.score - a.score);
     const seenHrefs = new Set(currentActions.map(a => a.href).filter(Boolean));
-    scored.slice(0, 18).forEach(item => {
+    scored.slice(0, 20).forEach(item => {
       if (!seenHrefs.has(item.href)) {
         seenHrefs.add(item.href);
         currentActions.push(item);
@@ -3465,39 +4070,70 @@ function initCommandPalette() {
     });
 
     if (!currentActions.length) {
-      resultsEl.innerHTML = `<div style="padding: 28px 16px; text-align: center; color: var(--muted); font-size: 0.86rem;">未找到与「<strong>${escapeHtml(rawQuery)}</strong>」匹配的命令或文档</div>`;
+      lastPreviewSig = '';
+      sriGlider.style.opacity = '0';
+      morphSearchBodyHeight(true, () => {
+        bodyEl.classList.add('is-empty');
+        resultsEl.innerHTML = `
+          <div class="search-empty-state">
+            <span class="ses-icon" aria-hidden="true">${getSearchItemIcon('doc')}</span>
+            <div class="ses-title">没有找到与「${escapeHtml(rawQuery)}」相关的内容</div>
+            <div class="ses-sub">换个简短关键词试试，或者直接点下面的常见主题</div>
+            <div class="ses-chips">
+              ${hotTopics.slice(0, 5).map(t => `<button type="button" class="search-topic-chip" data-empty-q="${escapeHtml(t.q)}">${escapeHtml(t.label)}</button>`).join('')}
+            </div>
+            <button type="button" class="ses-reset-btn" id="search-empty-reset">清空搜索词</button>
+          </div>
+        `;
+      });
+      updateCountPill('0 条结果');
+      resultsEl.querySelectorAll('[data-empty-q]').forEach(btn => {
+        btn.addEventListener('click', () => applyQuery(btn.getAttribute('data-empty-q') || ''));
+      });
+      const resetBtn = document.getElementById('search-empty-reset');
+      if (resetBtn) resetBtn.addEventListener('click', () => applyQuery(''));
       return;
     }
 
-    resultsEl.innerHTML = currentActions.map((item, idx) => `
-      <button type="button" class="search-result-item${idx === 0 ? ' is-focused' : ''}" data-cidx="${idx}">
-        <div class="search-result-title">
-          <span>${escapeHtml(item.title)}</span>
-          <span class="seg-chip seg-chip-muted">${escapeHtml(item.badge || '前往')}</span>
-        </div>
-        <div class="search-result-summary">${item.snippetHtml || escapeHtml(item.summary)}</div>
-      </button>
-    `).join('');
-    focusIdx = 0;
-    bindResultClicks();
-  }
-
-  function bindResultClicks() {
-    resultsEl.querySelectorAll('.search-result-item').forEach(el => {
-      el.addEventListener('click', () => {
-        const idx = parseInt(el.getAttribute('data-cidx') || '0', 10);
-        executeItem(idx);
-      });
+    focusIdx = preserveFocus ? Math.min(Math.max(focusIdx, 0), currentActions.length - 1) : 0;
+    const listHtml = currentActions.map((item, idx) => renderResultItemHtml(item, idx, true)).join('');
+    morphSearchBodyHeight(false, () => {
+      bodyEl.classList.remove('is-empty');
+      resultsEl.innerHTML = listHtml;
+      resultsEl.prepend(sriGlider);
     });
+    if (!preserveFocus) resultsEl.scrollTop = 0;
+    updateCountPill(`找到 ${currentActions.length} 条结果`);
+    bindResultEvents();
+    syncResultGlider(true);
+    if (!preserveFocus) animateResultsCascade();
+    renderPreview(rawQuery, !preserveFocus);
   }
 
+  bindQuickChips();
+  if (previewGoBtn) previewGoBtn.addEventListener('click', () => executeItem(focusIdx));
+  window.addEventListener('resize', () => {
+    if (!backdrop.classList.contains('show')) return;
+    syncResultGlider(true);
+    syncQuickChipGlider(true);
+  }, { passive: true });
+  openSearchModalFn = openModal;
+  closeSearchModalFn = () => closeModal(false, true);
+  if (pendingSearchOpen) {
+    pendingSearchOpen = false;
+    requestAnimationFrame(openModal);
+  }
   trigger.addEventListener('click', openModal);
   if (closeBtn) closeBtn.addEventListener('click', () => closeModal(true));
+  if (clearBtn) clearBtn.addEventListener('click', () => applyQuery(''));
   backdrop.addEventListener('click', e => {
     if (e.target === backdrop) closeModal(true);
   });
 
-  input.addEventListener('input', e => renderList(e.target.value));
+  input.addEventListener('input', e => {
+    focusMoveDir = 0;
+    renderList(e.target.value, false);
+  });
 
   window.addEventListener('keydown', e => {
     const lightboxOpen = document.getElementById('stage-lightbox')?.classList.contains('show');
@@ -3524,17 +4160,18 @@ function initCommandPalette() {
       e.preventDefault();
       closeModal(true);
     } else if (e.key === 'Tab') {
-      const box = backdrop.querySelector('.search-modal-box');
-      if (box) trapFocusInDialog(e, box);
+      trapFocusInDialog(e, box);
     } else if (e.key === 'ArrowDown' && currentActions.length) {
       e.preventDefault();
+      focusMoveDir = 1;
       focusIdx = (focusIdx + 1) % currentActions.length;
-      updateFocus();
+      updateFocus(true, true);
     } else if (e.key === 'ArrowUp' && currentActions.length) {
       e.preventDefault();
+      focusMoveDir = -1;
       focusIdx = (focusIdx - 1 + currentActions.length) % currentActions.length;
-      updateFocus();
-    } else if (e.key === 'Enter' && currentActions.length) {
+      updateFocus(true, true);
+    } else if (e.key === 'Enter' && !e.isComposing && e.target === input && currentActions.length) {
       e.preventDefault();
       executeItem(focusIdx);
     }
@@ -3806,15 +4443,15 @@ function initWeeklyReleaseCountdown() {
   const progLabel = document.getElementById('rcb-progress-label');
   if (!pill && !bar) return;
 
-  let latestVersion = (bar && bar.getAttribute('data-latest-version')) || '0.8.0';
-  let releasedDate = (bar && bar.getAttribute('data-released-date')) || '2026-11-22';
+  let latestVersion = (bar && bar.getAttribute('data-latest-version')) || '0.9.0';
+  let releasedDate = (bar && bar.getAttribute('data-released-date')) || '2026-11-29';
 
   const pad2 = n => String(n).padStart(2, '0');
   let timerId = null;
 
   function render() {
     const s = computeWeeklyReleaseState(Date.now(), releasedDate);
-    const verTag = `v${String(latestVersion || '0.8.0').replace(/^v+/i, '')}`;
+    const verTag = `v${String(latestVersion || '0.9.0').replace(/^v+/i, '')}`;
     const hh = pad2(s.hours);
     const mm = pad2(s.mins);
     const ss = pad2(s.secs);
@@ -3901,4 +4538,10 @@ function initWeeklyReleaseCountdown() {
       })
       .catch(() => {});
   }
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', bootstrap);
+} else {
+  bootstrap();
 }

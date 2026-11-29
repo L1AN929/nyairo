@@ -94,6 +94,37 @@ _RE_VERBATIM_QUOTES = re.compile(
 _RE_SINGLE_VERBATIM_QUOTE = re.compile(r"(?<!\w)'[^'\n]{4,200}'(?!\w)")
 _RE_MULTI_SEP = re.compile(r"[\s,，;；:：、]+")
 
+
+def _scrub_spontaneous_fuzzy_text(text: str, *, keep_gist_only: bool = False) -> str:
+    """Deterministic scrubber: strip YYYY-MM-DD, X月Y日/号, HH:MM, verbatim quotes.
+
+    When ``keep_gist_only=True`` (GIST tier), also collapse the text to a short
+    gist impression prefix, ensuring zero leakage of exact dates/times/quotes.
+    Pure function, zero I/O, zero LLM.
+    """
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return ""
+    # Strip verbatim quotes (paired quotation marks)
+    cleaned = _RE_VERBATIM_QUOTES.sub(" ", cleaned)
+    cleaned = _RE_SINGLE_VERBATIM_QUOTE.sub(" ", cleaned)
+    # Strip ISO datetime / date
+    cleaned = _RE_ISO_DATETIME.sub(" ", cleaned)
+    cleaned = _RE_ISO_DATE.sub(" ", cleaned)
+    # Strip Chinese date patterns (X月Y日/号)
+    cleaned = _RE_ZH_DATE.sub(" ", cleaned)
+    # Strip clock times (HH:MM, 几点几分)
+    cleaned = _RE_CLOCK_TIME.sub(" ", cleaned)
+    cleaned = _RE_ZH_CLOCK_WORDS.sub(" ", cleaned)
+    # Remove stray unmatched quote marks
+    for qch in ('"', "\u201c", "\u201d", "\u300c", "\u300d", "\u300e", "\u300f", "\u00ab", "\u00bb"):
+        cleaned = cleaned.replace(qch, " ")
+    cleaned = _RE_MULTI_SEP.sub(" ", cleaned).strip(" \t\r\n,\uff0c.\u3002;\uff1b:\uff1a\u3001-\u2014~")
+    if keep_gist_only and cleaned:
+        snippet = cleaned[:48].rstrip(" ,\uff0c.\u3002;\uff1b:\uff1a\u3001")
+        return f"隐约记得有过与{snippet}相关的大致印象（具体日期与原话已记不清）"
+    return cleaned
+
 # P12 自传体叙事（15 章 P12 / 0.2 设计债收口）：只读聚合既有实证磁盘事实，
 # 不新建叙事 store、不编造任何未发生的经历。伴侣视角严格过滤未共享与私密细节。
 P12_SCHEMA_VERSION = "nya02.p12_autobiographical_narrative.v1"
@@ -416,6 +447,9 @@ def _default_state() -> dict[str, Any]:
 
 
 def _load_state_readonly(day_root: Path | str) -> dict[str, Any]:
+    rel_parts = tuple(p for p in str(RECALL_STATE_REL_PATH).split("/") if p)
+    if not _is_safe_nonsymlink(Path(day_root), rel_parts):
+        return _default_state()
     path = _state_path(day_root)
     if not path.is_file():
         return _default_state()
@@ -525,6 +559,7 @@ def project_memory_item(
     query_mode: str = QUERY_MODE_DIRECT,
     consulted_archive: bool = False,
     archive_ref: str | None = None,
+    archive_source_cn: str = "\u65e7\u624b\u8d26/\u76f8\u518c",
 ) -> dict[str, Any]:
     """按时间距离、情绪显著度与主动淡忘/治理墓碑投影单条记忆（纯函数、零写入）。"""
     mode = query_mode if query_mode in VALID_QUERY_MODES else QUERY_MODE_DIRECT
@@ -622,12 +657,17 @@ def project_memory_item(
             ATTRIBUTION_ARCHIVE_CHECKED if used_archive else ATTRIBUTION_SPONTANEOUS
         )
         projected_text = exact_detail or _derive_gist_text(entry, active_fade=False)
+        archive_provenance_cn: str | None = None
+        if used_archive:
+            clean_source_cn = str(archive_source_cn or "\u65e7\u624b\u8d26/\u76f8\u518c").strip() or "\u65e7\u624b\u8d26/\u76f8\u518c"
+            archive_provenance_cn = f"\u521a\u7ffb\u8fc7{clean_source_cn}\u6838\u5bf9"
+            projected_text = f"[\u521a\u7ffb\u8fc7{clean_source_cn}\u6838\u5bf9] {projected_text}"
         uncertainty_note = (
-            f"刚才翻看记录（{clean_archive_ref}）确认了当时的细节，并非一直逐字背着。"
+            f"\u521a\u624d\u7ffb\u770b\u8bb0\u5f55\uff08{clean_archive_ref}\uff09\u786e\u8ba4\u4e86\u5f53\u65f6\u7684\u7ec6\u8282\uff0c\u5e76\u975e\u4e00\u76f4\u9010\u5b57\u80cc\u7740\u3002"
             if used_archive
             else None
         )
-        return {
+        result_exact: dict[str, Any] = {
             "memory_id": memory_id,
             "clarity": CLARITY_EXACT,
             "spontaneous_clarity": spontaneous_clarity,
@@ -650,13 +690,17 @@ def project_memory_item(
             "gist_summary": _derive_gist_text(entry, active_fade=False),
             "uncertainty_note": uncertainty_note,
         }
+        if archive_provenance_cn is not None:
+            result_exact["archive_provenance_cn"] = archive_provenance_cn
+        return result_exact
 
     if effective_clarity == CLARITY_RANGE:
         fuzzy_range = _compute_fuzzy_date_range(occurred_dt, elapsed_days)
-        summary_text = (
+        summary_text = _scrub_spontaneous_fuzzy_text(
             range_detail
             or exact_detail
-            or _derive_gist_text(entry, active_fade=False)
+            or _derive_gist_text(entry, active_fade=False),
+            keep_gist_only=False,
         )
         return {
             "memory_id": memory_id,
@@ -676,14 +720,17 @@ def project_memory_item(
             "temporal_precision": "range",
             "exact_date": None,
             "fuzzy_date_range": fuzzy_range,
-            "projected_text": f"大约在{fuzzy_range['period_label']}：{summary_text}",
+            "projected_text": f"\u5927\u7ea6\u5728{fuzzy_range['period_label']}\uff1a{summary_text}",
             "exact_detail": None,
             "gist_summary": summary_text,
-            "uncertainty_note": "具体哪一天和逐字原话有点模糊了，只记得大致那段时间。",
+            "uncertainty_note": "\u5177\u4f53\u54ea\u4e00\u5929\u548c\u9010\u5b57\u539f\u8bdd\u6709\u70b9\u6a21\u7cca\u4e86\uff0c\u53ea\u8bb0\u5f97\u5927\u81f4\u90a3\u6bb5\u65f6\u95f4\u3002",
         }
 
     if effective_clarity == CLARITY_GIST:
-        gist_text = _derive_gist_text(entry, active_fade=active_fade)
+        gist_text = _scrub_spontaneous_fuzzy_text(
+            _derive_gist_text(entry, active_fade=active_fade),
+            keep_gist_only=True,
+        )
         return {
             "memory_id": memory_id,
             "clarity": CLARITY_GIST,
@@ -751,7 +798,7 @@ def _load_unified_barrier_safe(day_root: Path | str) -> dict[str, Any]:
             import v02_representation_lease_forget as _rlf  # type: ignore[no-redef]
         return _rlf.load_unified_forget_barrier_readonly(day_root)
     except Exception:
-        return {}
+        return {"fail_closed": True, "reason_code": "FORGET_BARRIER_LOAD_ERROR"}
 
 
 def _is_barrier_blocked_safe(entity: Any, barrier: Mapping[str, Any]) -> bool:
@@ -1447,8 +1494,18 @@ def project_recall_set(
     query_mode: str = QUERY_MODE_DIRECT,
     include_unavailable: bool = False,
     has_subject_capability: bool = True,
+    consulted_archive_refs: Sequence[str] = (),
+    consulted_archive_topics: Sequence[str] = (),
+    archive_source_cn: str = "\u65e7\u624b\u8d26/\u76f8\u518c",
 ) -> dict[str, Any]:
-    """只读投影实例下全部登记记忆（100% 零写入）。"""
+    """\u53ea\u8bfb\u6295\u5f71\u5b9e\u4f8b\u4e0b\u5168\u90e8\u767b\u8bb0\u8bb0\u5fc6\uff08100% \u96f6\u5199\u5165\uff09\u3002
+
+    When ``consulted_archive_refs`` or ``consulted_archive_topics`` are given,
+    only the memories whose ``memory_id`` / ``episode_key`` / ``topic`` match
+    an entry in those sequences are unlocked to ``CLARITY_EXACT`` with
+    ``consulted_archive=True``.  Tombstoned / V-C sealed / barrier-blocked
+    items refuse unlock even when matching.
+    """
     stamp = _now_iso(now_iso)
     state = _load_state_readonly(day_root)
     sealed_digests = _vc_sealed_digest_set(day_root)
@@ -1456,13 +1513,26 @@ def project_recall_set(
     items: list[dict[str, Any]] = []
     counts = {level: 0 for level in CLARITY_LEVELS}
 
+    # Pre-compute lowered ref/topic sets for fast matching
+    _archive_refs: frozenset[str] = frozenset(
+        str(r).strip().lower() for r in consulted_archive_refs if str(r).strip()
+    )
+    _archive_topics: frozenset[str] = frozenset(
+        str(t).strip().lower() for t in consulted_archive_topics if str(t).strip()
+    )
+    _has_archive_query = bool(_archive_refs or _archive_topics)
+
     for mid in sorted(state["memories"].keys()):
         entry = state["memories"][mid]
         if not isinstance(entry, Mapping):
             continue
         if not has_subject_capability and not _memory_visible_to_actor(entry, has_subject_capability=False):
             continue
-        if compute_vc_item_digest(mid) in sealed_digests or _is_barrier_blocked_safe({"memory_id": mid, **dict(entry)}, barrier):
+        is_blocked = (
+            compute_vc_item_digest(mid) in sealed_digests
+            or _is_barrier_blocked_safe({"memory_id": mid, **dict(entry)}, barrier)
+        )
+        if is_blocked:
             if mid not in state["tombstones"] and has_subject_capability:
                 proj = project_memory_item(
                     {"memory_id": mid, "tombstoned": True},
@@ -1473,7 +1543,30 @@ def project_recall_set(
                 if include_unavailable:
                     items.append(proj)
             continue
-        proj = project_memory_item(entry, now_iso=stamp, query_mode=query_mode)
+
+        # Determine per-item archive unlock (only unblocked items)
+        item_archive_hit = False
+        if _has_archive_query:
+            item_ids_lower = frozenset(filter(None, (
+                mid.lower(),
+                str(entry.get("episode_key") or "").strip().lower(),
+            )))
+            item_topic_lower = str(entry.get("topic") or entry.get("title") or "").strip().lower()
+            if _archive_refs and (item_ids_lower & _archive_refs):
+                item_archive_hit = True
+            if not item_archive_hit and _archive_topics and item_topic_lower:
+                for t_kw in _archive_topics:
+                    if t_kw in item_topic_lower or item_topic_lower in t_kw:
+                        item_archive_hit = True
+                        break
+
+        proj = project_memory_item(
+            entry,
+            now_iso=stamp,
+            query_mode=query_mode,
+            consulted_archive=item_archive_hit,
+            archive_source_cn=archive_source_cn,
+        )
         counts[proj["clarity"]] = counts.get(proj["clarity"], 0) + 1
         if proj["clarity"] == CLARITY_UNAVAILABLE and not include_unavailable:
             continue
@@ -1529,6 +1622,7 @@ def _p12_collect_events(
     events: list[dict[str, Any]] = []
     sealed_digests = _vc_sealed_digest_set(root)
     barrier = _load_unified_barrier_safe(root)
+    now_dt = _parse_dt(stamp) or datetime.now(DEFAULT_BUSINESS_TZ)
 
     # 1. RecallProjection 情景记忆（既有四档清晰度 owner）
     recall_state = _load_state_readonly(root)
@@ -1551,11 +1645,21 @@ def _p12_collect_events(
         occurred = entry.get("occurred_at") or entry.get("created_at") or stamp
         topic = str(entry.get("topic") or entry.get("title") or "").strip()
         gist = str(entry.get("gist_summary") or "").strip()
+        # Ch.131: >14d non-archive summaries must be scrubbed of exact dates/times
+        occ_dt = _parse_dt(occurred)
+        p12_elapsed = (
+            max(0.0, (now_dt - occ_dt).total_seconds() / 86400.0)
+            if occ_dt is not None
+            else 0.0
+        )
+        raw_summary = (gist or topic or "\u4e00\u6bb5\u65e5\u5e38\u8bb0\u5fc6")[:120]
+        if p12_elapsed > CH131_SPONTANEOUS_EXACT_CEILING_DAYS:
+            raw_summary = _scrub_spontaneous_fuzzy_text(raw_summary, keep_gist_only=False)
         events.append({
             "occurred_at": str(occurred),
             "date_key": _p12_date_key(occurred, stamp),
             "kind": "memory",
-            "summary": (gist or topic or "一段日常记忆")[:120],
+            "summary": raw_summary,
             "source_ref": f"recall:{mid}",
             "shared": bool(shared),
             "milestone": bool(entry.get("is_relationship_milestone", False)),
@@ -1770,6 +1874,7 @@ def project_p12_autobiographical_narrative(
         has_subject_capability=bool(has_subject_capability),
         stamp=stamp,
     )
+    now_dt_p12 = _parse_dt(stamp) or datetime.now(DEFAULT_BUSINESS_TZ)
 
     events.sort(key=lambda ev: (ev["date_key"], ev["source_ref"]))
     turning_points = [
@@ -1976,6 +2081,7 @@ __all__ = [
     "UNCERTAINTY_RANGE_IMPRESSION",
     "VC_AUTHORITY_SCHEMA",
     "VC_AUTHORITY_WATERMARK_REL_PATH",
+    "_scrub_spontaneous_fuzzy_text",
     "apply_ch131_two_stage_clarity_to_memory_objects",
     "compute_vc_item_digest",
     "mark_active_fade",

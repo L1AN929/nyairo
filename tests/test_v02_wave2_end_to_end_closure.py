@@ -6,7 +6,7 @@
   4. Daily Loop bridge (``v02_v03_daily_loop_bridge.py``) integration of Forget barrier,
      Representation ``DIVERGED``, ``UNVALIDATED_AFTER_MIGRATION``, and salvaged scrap matching;
   5. ``lived_context_bridge.py`` & real ``ChiyoContextEngine`` barrier suppression, calm == 0
-     chars gate, ``MAX_LIVED_CONTEXT_CHARS == 1800``, ``LIFE_UPDATE_SURFACES == 37``,
+     chars gate, ``MAX_LIVED_CONTEXT_CHARS == 2800``, ``LIFE_UPDATE_SURFACES == 37``,
      ``len(_PHONE_AND_WORLD_GUIDANCE) == 1199``, ``llm_calls == 0``, pure LF.
 """
 from __future__ import annotations
@@ -141,7 +141,7 @@ class TestV02Wave2StaticInvariants(unittest.TestCase):
         self.assertNotIn("千代", hux_src)
         self.assertEqual(loop_bridge.LIFE_UPDATE_SURFACES, 37)
         self.assertEqual(len(phone_tool.LIFE_UPDATE_SURFACES), 37)
-        self.assertEqual(lived_context_bridge.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lived_context_bridge.MAX_LIVED_CONTEXT_CHARS, 2800)
         plugin_mod = _load_chiyo_plugin_module()
         self.assertEqual(len(plugin_mod._PHONE_AND_WORLD_GUIDANCE), 1199)
         self.assertFalse((ROOT / "tmp_test").exists(), "tmp_test must not exist in repo root")

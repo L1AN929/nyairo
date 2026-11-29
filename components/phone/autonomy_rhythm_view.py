@@ -441,6 +441,10 @@ class AutonomyRhythmConflictError(AutonomyRhythmError):
     """409 Conflict / boundary refusal error."""
 
 
+class AutonomyRhythmForbiddenError(AutonomyRhythmError):
+    """403 Forbidden actor-side permission error."""
+
+
 # ---------------------------------------------------------------------------------------------
 # Deterministic helpers & atomic 0600 JSON persistence
 # ---------------------------------------------------------------------------------------------
@@ -1106,6 +1110,8 @@ def _validate_stored_state(raw: Any) -> dict[str, Any]:
         "pending_messages": [_validate_stored_pending_msg(item) for item in pending_raw],
         "delivered_replies": delivered_replies,
         "ack_operations": ack_operations,
+        "peace_step_offered_at": _iso_or_none(raw.get("peace_step_offered_at")),
+        "latest_peace_step": copy.deepcopy(raw.get("latest_peace_step")) if isinstance(raw.get("latest_peace_step"), Mapping) else None,
     }
 
 
@@ -1519,6 +1525,7 @@ def build_autonomy_live_snapshots_zero_write(
             "data": {
                 "pose": body_inner.get("pose"),
                 "recovery": recovery_blk,
+                "updated_at": body_inner.get("updated_at"),
                 "somatic": copy.deepcopy(dict(som_raw)) if isinstance(som_raw, Mapping) else {},
                 "signals": copy.deepcopy(list(sig_raw)) if isinstance(sig_raw, list) else [],
             },
@@ -1616,6 +1623,7 @@ def _is_defer_reason_cleared_by_live_evidence(
     body_view: Optional[Mapping[str, Any]],
     desk_result: Optional[Mapping[str, Any]],
     now_dt: datetime,
+    daily_living: Optional[Mapping[str, Any]] = None,
 ) -> bool:
     """Return True iff live availability is ``AVAILABLE_NOW`` and concrete evidence clears ``defer_reason``."""
     if live_avail != "AVAILABLE_NOW":
@@ -1661,17 +1669,33 @@ def _is_defer_reason_cleared_by_live_evidence(
     door_sign = str(d_data.get("door_sign") or "").strip().upper()
     desk_has_sign = bool(door_sign)
 
+    # The live v0.9 daily-living overlay alone is enough evidence to release the queue when
+    # the resident is awake / back home, even without world_result / body_view / desk_result.
+    dl = daily_living if isinstance(daily_living, Mapping) and daily_living.get("state_exists") else None
+    dl_kind = str(dl.get("kind") or "") if dl else ""
+    dl_prim = str(dl.get("primitive") or "") if dl else ""
+    dl_quiet_sleep = (
+        bool(dl.get("quiet_sleep"))
+        or dl_prim in ("sleeping", "napping")
+        or dl_kind in ("sleeping", "afternoon_nap")
+    ) if dl else False
+    dl_awake = bool(dl) and not dl_quiet_sleep
+    dl_at_home = bool(dl) and not bool(dl.get("away_from_home"))
+    dl_hand_busy = bool(dl.get("hand_busy_private")) or dl_kind == "evening_shower" if dl else False
+
     if defer_reason == "SLEEPING":
         return bool(
             body_available
             or (desk_has_sign and door_sign != "RESTING")
             or override_expired_mode == "sleeping"
+            or dl_awake
         )
     if defer_reason == "OUT_ON_ERRAND":
         return bool(
             world_available
             or (desk_has_sign and door_sign != "OUT_IN_TOWN")
             or override_expired_mode == "outside"
+            or dl_at_home
         )
     if defer_reason == "IN_TRANSIT":
         return bool(world_available or override_expired_mode == "outside")
@@ -1681,8 +1705,193 @@ def _is_defer_reason_cleared_by_live_evidence(
         return bool(
             override_expired_mode == "aside"
             or str(item_reason_code or "").strip().upper() == "HEADPHONES_AMBIENT_FILTER"
+            or (bool(dl) and not dl_hand_busy)
         )
     return False
+
+
+def _read_daily_living_overlay_readonly(
+    root: Optional[Path | str],
+    *,
+    now_iso: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Zero-write ``v09_daily_living_state.json`` overlay (``None`` when absent).
+
+    Only a regular, non-symlink state file is read; a missing file (the overwhelming
+    legacy case) returns ``None`` before any projection work, so empty instances keep
+    exactly 0 disk writes and 0 behaviour change.
+    """
+
+    if root is None:
+        return None
+    try:
+        base_root = Path(root)
+        if base_root.is_symlink() or not base_root.is_dir():
+            return None
+    except OSError:
+        return None
+
+    resolved_root = base_root
+    try:
+        from components.world.scripts import instance_paths as _ip
+        resolved_root = _ip.resolve_instance_paths(base_root).day_root
+    except Exception:
+        try:
+            import instance_paths as _ip  # type: ignore[no-redef]
+            resolved_root = _ip.resolve_instance_paths(base_root).day_root
+        except Exception:
+            resolved_root = base_root
+
+    state_file = resolved_root / "life" / "v09_daily_living_state.json"
+    try:
+        if not (state_file.is_file() and not state_file.is_symlink()):
+            return None
+    except OSError:
+        return None
+
+    try:
+        from components.life.scripts import v09_daily_living_routine as _routine
+    except Exception:
+        try:
+            import v09_daily_living_routine as _routine  # type: ignore[no-redef]
+        except Exception:
+            return None
+
+    try:
+        projection = _routine.read_daily_living_projection(resolved_root, now_iso=now_iso)
+    except Exception:
+        return None
+    if not isinstance(projection, Mapping) or not projection.get("state_exists"):
+        return None
+    activity = projection.get("current_activity")
+    if not isinstance(activity, Mapping):
+        return None
+    kind = str(activity.get("kind") or "")
+    prim = str(activity.get("primitive") or "")
+    try:
+        remaining_minutes = int(activity.get("remaining_minutes") or 0)
+    except (TypeError, ValueError):
+        remaining_minutes = 0
+    return {
+        "state_exists": True,
+        "kind": kind,
+        "primitive": prim,
+        "source": str(activity.get("source") or "rhythm"),
+        "quiet_sleep": bool(activity.get("quiet_sleep")) or prim in ("sleeping", "napping") or kind in ("sleeping", "afternoon_nap"),
+        "hand_busy_private": bool(activity.get("hand_busy_private")) or kind == "evening_shower",
+        "away_from_home": bool(activity.get("away_from_home")) or prim in ("engaged_away", "casual_away"),
+        "location_cn": str(activity.get("location_cn") or ""),
+        "label_cn": str(activity.get("label_cn") or ""),
+        "remaining_minutes": remaining_minutes,
+    }
+
+
+def _read_emotional_tension_schedule_out_readonly(
+    root: Optional[Path | str],
+    now_dt: datetime,
+) -> Optional[dict[str, Any]]:
+    """Zero-write check of ``<root>/phone/emotional_tension.json`` for active unskipped FIXED OUT schedule.
+
+    Returns ``None`` immediately when ``emotional_tension.json`` does not exist or is a symlink,
+    preserving 100% zero-write and legacy behavior for tests without emotional tension state.
+    """
+    if root is None:
+        return None
+    try:
+        base_root = Path(root)
+        if base_root.is_symlink() or not base_root.is_dir():
+            return None
+    except OSError:
+        return None
+
+    candidate_roots: list[Path] = [base_root]
+    try:
+        resolved_day = _instance_paths.resolve_instance_paths(base_root).day_root
+        if resolved_day != base_root:
+            candidate_roots.insert(0, resolved_day)
+    except Exception:
+        pass
+
+    et_root: Optional[Path] = None
+    for cand in candidate_roots:
+        et_path = cand / STATE_DIRNAME / "emotional_tension.json"
+        try:
+            if et_path.is_symlink():
+                return None
+            if et_path.is_file():
+                et_root = cand
+                break
+        except OSError:
+            continue
+    if et_root is None:
+        return None
+
+    try:
+        from . import emotional_tension_view as et_view
+    except Exception:
+        try:
+            import emotional_tension_view as et_view  # type: ignore[no-redef]
+        except Exception:
+            return None
+
+    try:
+        et_state, et_reason = et_view.read_emotional_tension_state(et_root)
+        if et_reason is not None:
+            return None
+        char_bundle = et_view._read_character_pack_bundle(et_root)
+        sched_proj, _ = et_view._derive_schedule_projection(
+            et_state,
+            char_bundle=char_bundle,
+            now_dt=now_dt,
+            subject_view=True,
+        )
+    except Exception:
+        return None
+
+    sick_leave = bool(sched_proj.get("sick_leave", False))
+    partner_status = str(sched_proj.get("partner_status") or "FREE").upper()
+    if partner_status != "OUT" or sick_leave:
+        return {
+            "state_exists": True,
+            "partner_status": "FREE",
+            "sick_leave": sick_leave,
+            "remaining_minutes": 0,
+            "obligation_id": None,
+        }
+
+    remaining_minutes = 0
+    active_obligation_id: Optional[str] = None
+    try:
+        sched_dom = et_state["schedule_domain"]
+        obligations = et_view._effective_obligations(sched_dom, char_bundle)
+        occ_decisions = sched_dom.get("occurrence_decisions") or {}
+        _, _, monday_dt = et_view._week_monday_midnight(now_dt)
+        all_occs = (
+            et_view._derive_week_occurrences(obligations, monday_dt - timedelta(days=7))
+            + et_view._derive_week_occurrences(obligations, monday_dt)
+            + et_view._derive_week_occurrences(obligations, monday_dt + timedelta(days=7))
+        )
+        for occ in all_occs:
+            occ_id = occ.get("occurrence_id")
+            if occ_decisions.get(occ_id) == "SKIP":
+                continue
+            leave_dt = occ.get("_leave_dt")
+            back_dt = occ.get("_back_dt")
+            if isinstance(leave_dt, datetime) and isinstance(back_dt, datetime) and leave_dt <= now_dt < back_dt:
+                rem = int(math.ceil((back_dt - now_dt).total_seconds() / 60.0))
+                if rem > remaining_minutes:
+                    remaining_minutes = rem
+                    active_obligation_id = str(occ.get("obligation_id") or "") or None
+    except Exception:
+        remaining_minutes = 0
+
+    return {
+        "state_exists": True,
+        "partner_status": "OUT",
+        "sick_leave": False,
+        "remaining_minutes": remaining_minutes,
+        "obligation_id": active_obligation_id,
+    }
 
 
 def _derive_live_availability(
@@ -1694,6 +1903,8 @@ def _derive_live_availability(
     desk_result: Optional[Mapping[str, Any]],
     somatic_state: Optional[Mapping[str, Any]],
     now_dt: datetime,
+    root: Optional[Path | str] = None,
+    now_iso: Optional[str] = None,
 ) -> dict[str, Any]:
     prefs = state.get("preferences") or default_preferences()
     away_delay = int(prefs.get("away_delay_minutes") or DEFAULT_AWAY_DELAY_MIN)
@@ -1761,6 +1972,100 @@ def _derive_live_availability(
                 "active_override_until": override.get("until"),
                 "active_override_note": override.get("note"),
                 "active_override_private_note": override.get("private_note"),
+                "engaged_activity": False,
+            }
+
+    # Live v0.9 daily-living overlay (strictly zero-write; an absent state file is None and
+    # therefore changes nothing).  A manual ``subject_override`` above always wins, and an
+    # ``urgent_knock`` still promotes the queued message to READY_TO_REPLY no matter what.
+    _b_data_early = (
+        body_view.get("data")
+        if isinstance(body_view, Mapping) and isinstance(body_view.get("data"), Mapping)
+        else (body_view if isinstance(body_view, Mapping) else {})
+    )
+    _b_rec_early = (
+        _b_data_early.get("recovery")
+        if isinstance(_b_data_early.get("recovery"), Mapping)
+        else {}
+    )
+    _rec_state_early = str(_b_rec_early.get("state") or "").strip().lower()
+    _rec_mode_early = str(_b_rec_early.get("mode") or "").strip().lower()
+    _rec_ts_raw = (
+        _b_rec_early.get("ended_at")
+        or _b_rec_early.get("completed_at")
+        or _b_rec_early.get("updated_at")
+        or _b_data_early.get("updated_at")
+    )
+    _rec_dt = somatic_view.parse_instant(_rec_ts_raw) if _rec_ts_raw else None
+    _rec_recent = True if _rec_dt is None else (0.0 <= (now_dt - _rec_dt).total_seconds() <= 6 * 3600)
+    _body_sleep_just_completed = (
+        _rec_state_early == "completed"
+        and _rec_mode_early in ("sleep_like", "sleep", "")
+        and _rec_recent
+    )
+
+    daily_living = _read_daily_living_overlay_readonly(root, now_iso=now_iso)
+    if isinstance(daily_living, Mapping):
+        live_kind = str(daily_living.get("kind") or "")
+        live_prim = str(daily_living.get("primitive") or "")
+        try:
+            remaining_min = int(daily_living.get("remaining_minutes") or 0)
+        except (TypeError, ValueError):
+            remaining_min = 0
+        if (
+            (
+                bool(daily_living.get("quiet_sleep"))
+                or live_prim in ("sleeping", "napping")
+                or live_kind in ("sleeping", "afternoon_nap")
+            )
+            and not (_body_sleep_just_completed and str(daily_living.get("source") or "rhythm") == "rhythm")
+        ):
+            return {
+                "availability": "DEFERRED_SLEEPING",
+                "reason_code": "ASLEEP_RESTING",
+                "defer_reason": "SLEEPING",
+                "estimated_delay_minutes": max(
+                    MIN_DELAY_MIN, min(MAX_DELAY_MIN, remaining_min or 240)
+                ),
+                "status_line": f"{name}正在熟睡休息，手机静音搁在一旁，等醒来再看。",
+                "active_override_mode": None,
+                "active_override_until": None,
+                "active_override_note": None,
+                "active_override_private_note": None,
+                "engaged_activity": True,
+            }
+        if (
+            bool(daily_living.get("away_from_home"))
+            or live_prim in ("engaged_away", "casual_away")
+            or live_kind in ("in_class", "library_study", "club_activity", "errand_outing")
+        ):
+            return {
+                "availability": "DEFERRED_OUTSIDE",
+                "reason_code": "OUT_ON_SCHEDULE_OR_ERRAND",
+                "defer_reason": "OUT_ON_ERRAND",
+                "estimated_delay_minutes": max(
+                    MIN_DELAY_MIN, min(away_delay, remaining_min or away_delay)
+                ),
+                "status_line": f"{name}此刻出门在外，消息留在手机上，等回来再看。",
+                "active_override_mode": None,
+                "active_override_until": None,
+                "active_override_note": None,
+                "active_override_private_note": None,
+                "engaged_activity": True,
+            }
+        if bool(daily_living.get("hand_busy_private")) or live_kind == "evening_shower":
+            return {
+                "availability": "DEFERRED_PHONE_ASIDE",
+                "reason_code": "PHONE_SET_ASIDE",
+                "defer_reason": "PHONE_ASIDE",
+                "estimated_delay_minutes": max(
+                    MIN_DELAY_MIN, min(90, remaining_min or 90)
+                ),
+                "status_line": f"{name}把手机搁在一边，正洗着澡，过一会儿再回。",
+                "active_override_mode": None,
+                "active_override_until": None,
+                "active_override_note": None,
+                "active_override_private_note": None,
                 "engaged_activity": False,
             }
 
@@ -1839,6 +2144,29 @@ def _derive_live_availability(
             "defer_reason": "SLEEPING",
             "estimated_delay_minutes": 240,
             "status_line": f"{name}正在熟睡休息，手机静音搁在床头，等睡醒后再回信息。",
+            "active_override_mode": None,
+            "active_override_until": None,
+            "active_override_note": None,
+            "active_override_private_note": None,
+            "engaged_activity": True,
+        }
+
+    # Ch.40 FIXED schedule obligation OUT check via zero-write emotional_tension.json read
+    et_sched = _read_emotional_tension_schedule_out_readonly(root, now_dt)
+    if (
+        isinstance(et_sched, Mapping)
+        and et_sched.get("partner_status") == "OUT"
+        and not bool(et_sched.get("sick_leave", False))
+    ):
+        sched_rem = int(et_sched.get("remaining_minutes") or 0)
+        return {
+            "availability": "DEFERRED_OUTSIDE",
+            "reason_code": "OUT_ON_SCHEDULE_OR_ERRAND",
+            "defer_reason": "OUT_ON_ERRAND",
+            "estimated_delay_minutes": max(
+                MIN_DELAY_MIN, min(away_delay, sched_rem or away_delay)
+            ),
+            "status_line": f"{name}这会儿按固定日程外出不在家，消息先留在手机上，回来再看。",
             "active_override_mode": None,
             "active_override_until": None,
             "active_override_note": None,
@@ -2384,6 +2712,8 @@ def project_autonomy_rhythm(
         desk_result=desk_result,
         somatic_state=somatic_state,
         now_dt=now_dt,
+        root=root,
+        now_iso=effective_now_iso,
     )
     pivot_block = _derive_spontaneous_pivot(
         state=state,
@@ -2398,6 +2728,9 @@ def project_autonomy_rhythm(
 
     pending_projected: list[dict[str, Any]] = []
     live_avail_now = str(avail_info.get("availability") or "AVAILABLE_NOW")
+    daily_living_overlay = _read_daily_living_overlay_readonly(
+        root, now_iso=effective_now_iso
+    )
     for raw_msg in state.get("pending_messages") or []:
         msg = copy.deepcopy(dict(raw_msg))
         prev = str(msg.get("preview_text") or msg.get("full_text") or "")[:MAX_PREVIEW_TEXT]
@@ -2426,6 +2759,7 @@ def project_autonomy_rhythm(
                 body_view=body_view,
                 desk_result=desk_result,
                 now_dt=now_dt,
+                daily_living=daily_living_overlay,
             ):
                 msg["status"] = "READY_TO_REPLY"
                 msg.setdefault("ready_at", effective_now_iso)
@@ -2541,6 +2875,7 @@ def project_autonomy_rhythm(
         },
         "private_text_included": bool(subject_view),
         "local_only": True,
+        "latest_peace_step": copy.deepcopy(state.get("latest_peace_step")),
     }
 
 
@@ -2696,6 +3031,8 @@ def apply_autonomy_action(
         desk_result=desk_result,
         somatic_state=somatic_state,
         now_dt=now_dt,
+        root=inferred_root,
+        now_iso=now_iso,
     )
     pivot_info = _derive_spontaneous_pivot(
         state=state,
@@ -3137,6 +3474,8 @@ def apply_autonomy_action(
             found_msg.setdefault(
                 "reason", found_msg.get("reason_code", "OUT_ON_SCHEDULE_OR_ERRAND")
             )
+        if avail_info["availability"] != "AVAILABLE_NOW":
+            state["readiness_promoted"] = True
         return _bump({"knocked_message": copy.deepcopy(found_msg)})
 
     # -- 10. claim_ready_messages ---------------------------------------------------------
@@ -3589,6 +3928,82 @@ def apply_autonomy_action(
         }
         return _bump({"turn_decision": turn_decision})
 
+    # -- offer_peace_step_without_yielding (subject capability ONLY) ---------------------
+    if action == "offer_peace_step_without_yielding":
+        if not subject_view:
+            raise AutonomyRhythmForbiddenError("FORBIDDEN_ACTOR_SIDE")
+
+        gesture = payload.get("gesture", "half_tangerine")
+        if not isinstance(gesture, str) or gesture not in ("half_tangerine", "warm_water"):
+            raise AutonomyRhythmValidationError("GESTURE_INVALID")
+
+        note_cn = _optional_single_line(
+            payload,
+            "note_cn",
+            max_len=MAX_TOPIC_LABEL,
+            reason_code="NOTE_CN_INVALID",
+        )
+
+        raw_refusal_id = payload.get("refusal_id")
+        target_lock: Optional[dict[str, Any]] = None
+        if raw_refusal_id is not None:
+            rid = str(raw_refusal_id).strip()
+            for lk in state["active_locks"]:
+                if lk["lock_id"] == rid and lk.get("stance") == "REFUSED_FIRM":
+                    target_lock = lk
+                    break
+        else:
+            for lk in reversed(state["active_locks"]):
+                if lk.get("stance") == "REFUSED_FIRM":
+                    target_lock = lk
+                    break
+
+        if target_lock is None:
+            raise AutonomyRhythmConflictError("NO_ACTIVE_REFUSAL_LOCK")
+
+        lock_created_iso = target_lock.get("locked_at") or target_lock.get("last_pushed_at")
+        lock_pushed_iso = target_lock.get("last_pushed_at") or lock_created_iso
+        latest_ref_iso = lock_pushed_iso or lock_created_iso
+        if latest_ref_iso is not None:
+            ref_dt = _parse_now(latest_ref_iso)
+            elapsed_minutes = (now_dt - ref_dt).total_seconds() / 60.0
+            if elapsed_minutes < 30.0:
+                raise AutonomyRhythmConflictError("COOLING_WINDOW_NOT_ELAPSED")
+
+        last_peace_at = state.get("peace_step_offered_at")
+        if last_peace_at is not None:
+            last_peace_dt = _parse_now(last_peace_at)
+            hours_since = (now_dt - last_peace_dt).total_seconds() / 3600.0
+            if hours_since < 72.0:
+                raise AutonomyRhythmConflictError("PEACE_STEP_COOLDOWN_ACTIVE")
+
+        label_cn = "半只剥开的橘子" if gesture == "half_tangerine" else "一杯温白水"
+        step_id = _stable_id("peace", target_lock["lock_id"], now_iso)
+        peace_record: dict[str, Any] = {
+            "step_id": step_id,
+            "gesture": gesture,
+            "label_cn": label_cn,
+            "refusal_id": target_lock["lock_id"],
+            "offered_at": now_iso,
+            "stance": "REFUSED_FIRM",
+            "boundary_yielded": False,
+            "capitulation_allowed": False,
+            "affection_delta": 0,
+        }
+        if note_cn is not None:
+            peace_record["note_cn"] = note_cn
+
+        state["latest_peace_step"] = peace_record
+        state["peace_step_offered_at"] = now_iso
+
+        return _bump({
+            "peace_step": copy.deepcopy(peace_record),
+            "stance": "REFUSED_FIRM",
+            "boundary_yielded": False,
+            "capitulation_allowed": False,
+            "affection_delta": 0,
+        })
+
     raise AutonomyRhythmValidationError("AUTONOMY_RHYTHM_ACTION_INVALID")
 
 
@@ -3767,6 +4182,9 @@ def _evaluate_tick_plan(
         if somatic_state is not None
         else _safe_read_json_mapping(root / STATE_DIRNAME / "somatic_comfort.json")
     )
+    daily_living_overlay = _read_daily_living_overlay_readonly(
+        root, now_iso=_format_iso(now_dt)
+    )
     avail_info = _derive_live_availability(
         state=state,
         char_info=_character_identity(char_state),
@@ -3775,10 +4193,15 @@ def _evaluate_tick_plan(
         desk_result=desk_result,
         somatic_state=som_state,
         now_dt=now_dt,
+        root=root,
+        now_iso=_format_iso(now_dt),
     )
     live_avail = str(avail_info.get("availability") or "AVAILABLE_NOW")
     has_live_snapshot = bool(
-        world_result is not None or body_view is not None or desk_result is not None
+        world_result is not None
+        or body_view is not None
+        or desk_result is not None
+        or daily_living_overlay is not None
     )
 
     due_ids: list[str] = []
@@ -3807,6 +4230,7 @@ def _evaluate_tick_plan(
             body_view=body_view,
             desk_result=desk_result,
             now_dt=now_dt,
+            daily_living=daily_living_overlay,
         ):
             early_ids.append(mid)
 
@@ -4063,8 +4487,13 @@ def read_ready_deferred_replies_zero_write(
         desk_result=snaps["desk_result"],
         somatic_state=snaps["somatic_state"],
         now_dt=now_dt,
+        root=root_path,
+        now_iso=effective_now_iso,
     )
     live_avail = str(avail_info.get("availability") or "AVAILABLE_NOW")
+    daily_living_overlay = _read_daily_living_overlay_readonly(
+        root_path, now_iso=effective_now_iso
+    )
 
     ready_items: list[dict[str, Any]] = []
     for item in state.get("pending_messages") or []:
@@ -4099,6 +4528,7 @@ def read_ready_deferred_replies_zero_write(
                 body_view=snaps["body_view"],
                 desk_result=snaps["desk_result"],
                 now_dt=now_dt,
+                daily_living=daily_living_overlay,
             ):
                 projected_status = "READY_TO_REPLY"
                 ready_at = ready_at or effective_now_iso
@@ -4240,8 +4670,13 @@ def ack_deferred_reply_delivery(
             desk_result=snaps["desk_result"],
             somatic_state=snaps["somatic_state"],
             now_dt=now_dt,
+            root=root_path,
+            now_iso=effective_now_iso,
         )
         live_avail = str(avail_info.get("availability") or "AVAILABLE_NOW")
+        daily_living_overlay = _read_daily_living_overlay_readonly(
+            root_path, now_iso=effective_now_iso
+        )
 
         pending_list: list[dict[str, Any]] = list(state.get("pending_messages") or [])
         delivered_list: list[dict[str, Any]] = list(state.get("delivered_replies") or [])
@@ -4284,6 +4719,7 @@ def ack_deferred_reply_delivery(
                 body_view=snaps["body_view"],
                 desk_result=snaps["desk_result"],
                 now_dt=now_dt,
+                daily_living=daily_living_overlay,
             )
 
         def _upsert_delivered_record(rec: dict[str, Any]) -> None:

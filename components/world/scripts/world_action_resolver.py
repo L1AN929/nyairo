@@ -2183,6 +2183,161 @@ class WorldResolver:
 
         return world_consumable_contract
 
+    def _resolve_consume_item_context(
+        self,
+        object_id: str,
+        economy: Optional[Mapping[str, Any]],
+        declaration: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Collect zero-write sensory metadata, dynamic catalog origin & freshness for CONSUME."""
+
+        day_root = self.hermes_home
+        try:
+            import instance_paths as _ip
+
+            day_root = _ip.resolve_instance_paths(self.hermes_home).day_root
+        except Exception:
+            day_root = self.hermes_home
+
+        item_meta: Optional[dict[str, Any]] = None
+        catalog_item_id = ""
+        if isinstance(economy, Mapping) and isinstance(economy.get("items"), list):
+            for entry in economy["items"]:
+                if isinstance(entry, Mapping) and str(entry.get("item_instance_id") or "") == object_id:
+                    catalog_item_id = str(entry.get("catalog_item_id") or "")
+                    if isinstance(entry.get("item_meta"), Mapping):
+                        item_meta = dict(entry["item_meta"])
+                    break
+
+        dyn_item_doc: Optional[dict[str, Any]] = None
+        lookup_cid = catalog_item_id or str((item_meta or {}).get("catalog_item_id") or "")
+        if lookup_cid:
+            try:
+                import world_content_catalog as _wcc
+
+                cat_file = day_root / "world" / "dynamic_content_catalog.json"
+                if cat_file.is_file() and not cat_file.is_symlink():
+                    snap = _wcc.read_dynamic_catalog_zero_write(day_root, include_out_of_stock=True)
+                    matched = (snap.get("items_by_id") or {}).get(lookup_cid)
+                    if isinstance(matched, Mapping):
+                        dyn_item_doc = dict(matched)
+            except Exception:
+                dyn_item_doc = None
+
+        freshness = str(
+            declaration.get("freshness")
+            or (item_meta or {}).get("freshness")
+            or ""
+        ).strip().lower()
+        try:
+            matter_file = day_root / "world" / "v08_matter_space.json"
+            if (
+                not day_root.is_symlink()
+                and not matter_file.parent.is_symlink()
+                and matter_file.is_file()
+                and not matter_file.is_symlink()
+            ):
+                m_doc = json.loads(matter_file.read_text(encoding="utf-8"))
+                m_objs = m_doc.get("matter_objects") if isinstance(m_doc, Mapping) else None
+                if isinstance(m_objs, Mapping) and isinstance(m_objs.get(object_id), Mapping):
+                    m_fresh = str(m_objs[object_id].get("freshness") or "").strip().lower()
+                    if m_fresh:
+                        freshness = m_fresh
+        except Exception:
+            pass
+        if not freshness:
+            freshness = "fresh"
+
+        sensory_profile: dict[str, Any] = {}
+        if isinstance(declaration.get("sensory_profile"), Mapping):
+            sensory_profile.update(dict(declaration["sensory_profile"]))
+        try:
+            import world_open_storefront as _os
+
+            merged_meta: dict[str, Any] = {}
+            if dyn_item_doc is not None:
+                merged_meta.update(dyn_item_doc)
+            if item_meta is not None:
+                merged_meta.update(item_meta)
+            mp = (
+                dyn_item_doc.get("matter_profile")
+                if (dyn_item_doc is not None and isinstance(dyn_item_doc.get("matter_profile"), Mapping))
+                else None
+            )
+            built_sp = _os.build_sensory_profile(
+                item_meta=merged_meta if merged_meta else None,
+                matter_profile=mp,
+            )
+            for k, v in built_sp.items():
+                sensory_profile.setdefault(k, v)
+        except Exception:
+            pass
+
+        extra_meta_keys = (
+            set(item_meta.keys()) - {"name", "category", "price_tier", "store_id"}
+            if item_meta is not None
+            else set()
+        )
+        has_sensory_or_dynamic = bool(
+            sensory_profile
+            or dyn_item_doc is not None
+            or extra_meta_keys
+        )
+
+        item_title = str(
+            (item_meta or {}).get("name")
+            or (dyn_item_doc or {}).get("name_cn")
+            or (dyn_item_doc or {}).get("name")
+            or declaration.get("name_cn")
+            or declaration.get("name")
+            or object_id
+        )
+        store_id = str(
+            (item_meta or {}).get("store_id")
+            or (dyn_item_doc or {}).get("store_id")
+            or ""
+        )
+        warmth_effect = str(
+            sensory_profile.get("warmth_effect")
+            or (item_meta or {}).get("warmth_effect")
+            or ""
+        )
+
+        item_doc: dict[str, Any] = {
+            "item_id": lookup_cid or object_id,
+            "catalog_item_id": lookup_cid or object_id,
+            "object_id": object_id,
+            "name_cn": item_title,
+            "name": item_title,
+            "store_id": store_id,
+            "freshness": freshness,
+        }
+        for s_key in (
+            "aroma_cn",
+            "taste_note_cn",
+            "sweetness_cn",
+            "warmth_cn",
+            "warmth_effect",
+            "ingredients_cn",
+            "portions",
+            "shelf_life_hours",
+        ):
+            val = sensory_profile.get(s_key)
+            if val is None and item_meta is not None:
+                val = item_meta.get(s_key)
+            if val is not None:
+                item_doc[s_key] = val
+
+        return {
+            "day_root": day_root,
+            "freshness": freshness,
+            "sensory_profile": sensory_profile,
+            "has_sensory_or_dynamic": has_sensory_or_dynamic,
+            "warmth_effect": warmth_effect,
+            "item_title": item_title,
+            "item_doc": item_doc,
+        }
+
     def _consume_replay(
         self, normalized: Mapping[str, Any], object_id: str
     ) -> Optional[dict[str, Any]]:
@@ -2299,13 +2454,38 @@ class WorldResolver:
         # unreadable document refuses this consumption instead of being
         # flattened to "no economy objects".
         facts = contract.economy_facts(self.hermes_home)
+        resolved_declaration = contract.resolve_consumable_declaration(
+            object_id, self.hermes_home, economy=facts.get("economy")
+        )
+        consume_ctx = (
+            self._resolve_consume_item_context(
+                object_id, facts.get("economy"), resolved_declaration
+            )
+            if facts["status"] != contract.ECONOMY_UNREADABLE
+            else {
+                "day_root": self.hermes_home,
+                "freshness": "fresh",
+                "sensory_profile": {},
+                "has_sensory_or_dynamic": False,
+                "warmth_effect": "",
+                "item_title": object_id,
+                "item_doc": {},
+            }
+        )
+        if consume_ctx["freshness"] == "spoiled":
+            return _reject(
+                normalized,
+                "rejected",
+                CODE_NOT_CONSUMABLE,
+                reason_code="ITEM_SPOILED: %s is spoiled and cannot be consumed" % object_id,
+                before=before,
+                dependencies=live,
+            )
 
         verdict = contract.consumption_verdict(
             object_id=object_id,
             placement=placement,
-            declaration=contract.declaration_of(
-                object_id, self.hermes_home, economy=facts.get("economy")
-            ),
+            declaration=resolved_declaration,
             economy=facts,
             current_place=here,
             hands_usable=bool(module.reachability_inputs(state)["hands_usable"]),
@@ -2435,6 +2615,57 @@ class WorldResolver:
         effects = bln.declaration_effects(verdict.get("declaration"))
         if effects:
             result["lived_need_effects"] = effects
+        sensory_out = dict(consume_ctx.get("sensory_profile") or {})
+        if not sensory_out and isinstance(verdict.get("sensory_profile"), Mapping):
+            sensory_out = dict(verdict["sensory_profile"])
+        result["sensory_profile"] = sensory_out
+        if consume_ctx.get("has_sensory_or_dynamic"):
+            receipt_id_str = str(stored["receipt_id"])
+            consume_op_key = f"world_consume:{receipt_id_str}"
+            consumed_now_iso = str(stored.get("consumed_at") or _now_iso())
+            c_day_root = consume_ctx["day_root"]
+            try:
+                import sys as _sys_lt
+
+                _ws_dir = str(Path(__file__).resolve().parent)
+                if _ws_dir not in _sys_lt.path:
+                    _sys_lt.path.insert(0, _ws_dir)
+                import v05_living_town_engine as _lt_eng
+
+                settle_res = _lt_eng.settle_dynamic_item_consumption(
+                    c_day_root,
+                    consume_ctx["item_doc"],
+                    operation_key=consume_op_key,
+                    now_iso=consumed_now_iso,
+                )
+                if isinstance(settle_res, Mapping):
+                    result["dynamic_consumption_settlement"] = dict(settle_res)
+            except Exception:
+                pass
+            try:
+                import sys as _sys_ph
+
+                _repo_dir = str(Path(__file__).resolve().parents[3])
+                if _repo_dir not in _sys_ph.path:
+                    _sys_ph.path.insert(0, _repo_dir)
+                from components.phone import somatic_comfort_view as _scv
+
+                pulse_res = _scv.apply_thermal_drink_or_food_pulse(
+                    c_day_root,
+                    warmth_effect=str(
+                        sensory_out.get("warmth_effect")
+                        or consume_ctx.get("warmth_effect")
+                        or ""
+                    ),
+                    item_title=str(consume_ctx.get("item_title") or object_id),
+                    freshness=str(consume_ctx.get("freshness") or "fresh"),
+                    operation_key=consume_op_key,
+                    now_iso=consumed_now_iso,
+                )
+                if isinstance(pulse_res, Mapping):
+                    result["thermal_pulse"] = dict(pulse_res)
+            except Exception:
+                pass
         if verdict.get("purchase_voucher") is not None:
             result["purchase_voucher"] = dict(verdict["purchase_voucher"])
         if normalized["authority"] == AUTHORITY_LOCAL_OWNER_PHONE:

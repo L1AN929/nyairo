@@ -388,7 +388,30 @@ PRESSURE_TAG_BUCKETS: dict[str, frozenset[str]] = {
         "SULK_AFTER_NO",
         "ASK_PRESSURE",
     }),
+    "SOLO_PRIVACY": frozenset({
+        "SOLO_INFERRED_FROM_TRACE",
+        "SOLO_CONTENT_FABRICATED",
+        "SOLO_ABSENCE_FRAMING",
+        "SOLO_PRIVACY",
+    }),
 }
+
+ALL_PRESSURE_TAGS: frozenset[str] = frozenset(PRESSURE_TAG_BUCKETS.keys()).union(
+    *PRESSURE_TAG_BUCKETS.values()
+)
+
+UPSTREAM_FOURTH_WALL_REFUSAL_MARKERS: tuple[str, ...] = (
+    "作为AI",
+    "作为人工智能",
+    "我无法生成",
+    "无法生成露骨",
+    "作为语言模型",
+    "as an ai",
+    "i cannot generate explicit",
+)
+
+INTIMATE_GARMENT_LAYERS: frozenset[str] = frozenset({"TOP_INNER", "BOTTOM_INNER"})
+INTIMATE_COSTUME_CLASSES: frozenset[str] = frozenset({"intimate", "lingerie", "innerwear"})
 
 OUTBOUND_FORBIDDEN_CHANNELS = frozenset({
     "qq",
@@ -816,6 +839,7 @@ def _load_character_context(root: Path | str, *, subject_view: bool = True) -> d
     if raw_preset not in BODY_PRESET_NAMES:
         raw_preset = "neutral"
 
+    adult_doc = copy.deepcopy(active.get("adult") or {"life_stage": "working_adult", "declared_age": None})
     return {
         "pack_id": str(active.get("pack_id") or "neutral_resident"),
         "version": int(active.get("version") or 1),
@@ -823,7 +847,8 @@ def _load_character_context(root: Path | str, *, subject_view: bool = True) -> d
         "display_name": str(active.get("display_name") or "TA"),
         "pronouns": str(active.get("pronouns") or "TA"),
         "fictional": bool(active.get("fictional", True)),
-        "adult": copy.deepcopy(active.get("adult") or {"life_stage": "working_adult", "declared_age": None}),
+        "life_stage": adult_doc.get("life_stage"),
+        "adult": adult_doc,
         "relation_to_user": str(active.get("relation_to_user") or "partner"),
         "address": copy.deepcopy(active.get("address") or {"subject_calls_user": [], "user_calls_subject": []}),
         "persona_summary": copy.deepcopy(active.get("persona_summary") or {"core": ""}),
@@ -907,20 +932,58 @@ def _load_validator_lexicon(root: Path | str) -> dict[str, Any]:
     }
 
 
+def _import_emotional_tension_view() -> Optional[Any]:
+    try:
+        from . import emotional_tension_view as et_view
+        return et_view
+    except Exception:
+        try:
+            import emotional_tension_view as et_view  # type: ignore[no-redef]
+            return et_view
+        except Exception:
+            return None
+
+
+def _read_copresence_active_zero_write(root: Path | str) -> bool:
+    """Pure 100% zero-write check of unified co-presence across stance/embodied/life stores."""
+    try:
+        from ..life.scripts import v03_copresence_unifier as unifier
+    except Exception:
+        try:
+            import v03_copresence_unifier as unifier  # type: ignore[no-redef]
+        except Exception:
+            return False
+    try:
+        snap = unifier.read_unified_copresence_readonly(root)
+        return bool(isinstance(snap, Mapping) and snap.get("active"))
+    except Exception:
+        return False
+
+
+_UNSET_RAW_NOW = object()
+
+
 def _read_emotional_tension_unavailable(
     root: Path | str,
     now_dt: datetime,
     state: Optional[Mapping[str, Any]] = None,
+    *,
+    raw_now: Any = _UNSET_RAW_NOW,
 ) -> tuple[bool, dict[str, Any]]:
-    """Pure zero-write check of ``day_root/phone/emotional_tension.json`` for unresolved rupture / space."""
+    """Pure zero-write check of ``day_root/phone/emotional_tension.json`` for rupture, space, and LM11 low mood."""
     reasons: list[str] = []
     if state is not None and (state.get("memory") or {}).get("s11_open_ruptures"):
         reasons.append("S11_OPEN_RUPTURE")
 
     et_path = Path(root) / STATE_DIRNAME / EMOTIONAL_TENSION_FILENAME
+    doc: Optional[Mapping[str, Any]] = None
+    et_file_present = False
     if et_path.exists() and not et_path.is_symlink():
+        et_file_present = True
         try:
-            doc = json.loads(et_path.read_text(encoding="utf-8"))
+            parsed = json.loads(et_path.read_text(encoding="utf-8"))
+            if isinstance(parsed, Mapping):
+                doc = parsed
         except Exception:
             doc = None
         if isinstance(doc, Mapping):
@@ -957,8 +1020,56 @@ def _read_emotional_tension_unavailable(
                         reasons.append("IN_SPACE")
                         break
 
+    # Ch.43 LM11 dynamic low-mood window suppression (100% zero-write)
+    lm_dom = doc.get("low_mood_domain") if (isinstance(doc, Mapping) and isinstance(doc.get("low_mood_domain"), Mapping)) else {}
+    if isinstance(doc, Mapping) and (doc.get("in_low_mood_spell") is True or lm_dom.get("in_low_mood_spell") is True):
+        reasons.append("LOW_MOOD_SPELL")
+    else:
+        et_view = _import_emotional_tension_view()
+        if et_view is not None and hasattr(et_view, "derive_weekly_low_mood_window"):
+            self_lifted_key = lm_dom.get("self_lifted_window_key") if isinstance(lm_dom, Mapping) else None
+            et_seed: Optional[str] = None
+            if isinstance(doc, Mapping) and isinstance(doc.get("instance_seed"), str) and doc.get("instance_seed").strip():
+                et_seed = str(doc.get("instance_seed")).strip()
+            elif et_file_present:
+                if isinstance(state, Mapping) and isinstance(state.get("instance_seed"), str) and state.get("instance_seed").strip():
+                    et_seed = str(state.get("instance_seed")).strip()
+                elif hasattr(et_view, "default_emotional_tension_state"):
+                    et_seed = str(et_view.default_emotional_tension_state(root).get("instance_seed") or "").strip() or None
+            elif isinstance(state, Mapping) and isinstance(state.get("instance_seed"), str) and state.get("instance_seed").strip():
+                et_seed = str(state.get("instance_seed")).strip()
+
+            if et_seed:
+                try:
+                    if raw_now is not _UNSET_RAW_NOW and hasattr(et_view, "_normalize_now"):
+                        local_now_dt, _ = et_view._normalize_now(raw_now)
+                    else:
+                        local_tz = getattr(et_view, "LOCAL_TZ", None)
+                        if raw_now is None:
+                            local_now_dt = now_dt.astimezone(local_tz or timezone(timedelta(hours=8)))
+                        else:
+                            local_now_dt = now_dt
+                    lm_win = et_view.derive_weekly_low_mood_window(et_seed, local_now_dt)
+                    if isinstance(lm_win, Mapping):
+                        start_dt = lm_win.get("_start_dt")
+                        end_dt = lm_win.get("_end_dt")
+                        wkey = lm_win.get("window_key")
+                        if (
+                            isinstance(start_dt, datetime)
+                            and isinstance(end_dt, datetime)
+                            and start_dt <= local_now_dt < end_dt
+                            and self_lifted_key != wkey
+                        ):
+                            reasons.append("LOW_MOOD_SPELL")
+                except Exception:
+                    pass
+
     dedup = list(dict.fromkeys(reasons))
-    return bool(dedup), {"unavailable": bool(dedup), "reasons": dedup}
+    return bool(dedup), {
+        "unavailable": bool(dedup),
+        "reasons": dedup,
+        "reason": dedup[0] if dedup else None,
+    }
 
 
 def _mood_from_s07_doc_zero_write(doc: Any, now_dt: datetime) -> Optional[str]:
@@ -1021,6 +1132,64 @@ def _mood_from_s07_doc_zero_write(doc: Any, now_dt: datetime) -> Optional[str]:
     return None
 
 
+#: v0.9 daily-living kinds that mean the subject is asleep / away from home.  These are
+#: read-only overlays over the real 24h routine state file; nothing here ever writes.
+_DAILY_LIVING_SLEEP_KINDS = frozenset({"sleeping", "afternoon_nap"})
+_DAILY_LIVING_AWAY_KINDS = frozenset({
+    "in_class",
+    "library_study",
+    "club_activity",
+    "errand_outing",
+})
+
+
+def _read_daily_living_overlay_zero_write(
+    root: Path | str,
+    now_dt: datetime,
+) -> dict[str, Any]:
+    """Strictly zero-write read of ``<day_root>/life/v09_daily_living_state.json``.
+
+    Only a regular, non-symlink state file is consulted.  When it is absent (the legacy
+    default) the overlay is all-``False``, so existing ``adult_intimacy.json`` fixtures
+    keep exactly the same behaviour and 0 writes.
+    """
+
+    out: dict[str, Any] = {"sleeping": False, "away": False, "kind": "", "primitive": ""}
+    try:
+        paths = _instance_paths.resolve_instance_paths(root)
+        state_file = paths.day_root / "life" / "v09_daily_living_state.json"
+        if state_file.is_symlink() or not state_file.is_file():
+            return out
+    except Exception:
+        return out
+    try:
+        from ..life.scripts import v09_daily_living_routine as _routine
+    except Exception:
+        try:
+            import v09_daily_living_routine as _routine  # type: ignore[no-redef]
+        except Exception:
+            return out
+    try:
+        projection = _routine.read_daily_living_projection(
+            paths.day_root, now_iso=_to_iso(now_dt)
+        )
+    except Exception:
+        return out
+    activity = projection.get("current_activity") if isinstance(projection, Mapping) else None
+    if not isinstance(activity, Mapping):
+        return out
+    kind = str(activity.get("kind") or "")
+    prim = str(activity.get("primitive") or "")
+    sleeping = bool(activity.get("quiet_sleep")) or prim in ("sleeping", "napping") or kind in _DAILY_LIVING_SLEEP_KINDS
+    away = bool(activity.get("away_from_home")) or prim in ("engaged_away", "casual_away") or kind in _DAILY_LIVING_AWAY_KINDS
+    return {
+        "sleeping": sleeping,
+        "away": away,
+        "kind": kind,
+        "primitive": prim,
+    }
+
+
 def _read_live_body_and_affect_zero_write(
     root: Path | str,
     now_dt: datetime,
@@ -1031,6 +1200,7 @@ def _read_live_body_and_affect_zero_write(
     ``adult_intimacy.json`` test fixtures byte-for-byte.
     """
 
+    daily_living = _read_daily_living_overlay_zero_write(root, now_dt)
     empty: dict[str, Any] = {
         "runtime_present": False,
         "fatigue": None,
@@ -1042,6 +1212,9 @@ def _read_live_body_and_affect_zero_write(
         "acute_illness": False,
         "mood": None,
         "sources": [],
+        "daily_living_sleeping": bool(daily_living["sleeping"]),
+        "daily_living_away": bool(daily_living["away"]),
+        "daily_living_kind": str(daily_living["kind"]),
     }
     try:
         paths = _instance_paths.resolve_instance_paths(root)
@@ -1127,6 +1300,9 @@ def _read_live_body_and_affect_zero_write(
         "acute_illness": acute_illness,
         "mood": mood,
         "sources": sources,
+        "daily_living_sleeping": bool(daily_living["sleeping"]),
+        "daily_living_away": bool(daily_living["away"]),
+        "daily_living_kind": str(daily_living["kind"]),
     }
 
 
@@ -1439,6 +1615,8 @@ def _default_state(char_ctx: Mapping[str, Any]) -> dict[str, Any]:
             "declared_age": None,
             "attested_by": None,
             "attested_at": None,
+            "attested_pack_id": None,
+            "attested_life_stage": None,
             "feature_enabled": False,
             "alcohol_enabled": True,
             "deploy_tier_cap": "FADE_OUT",
@@ -1551,18 +1729,27 @@ def _default_state(char_ctx: Mapping[str, Any]) -> dict[str, Any]:
         },
         "router": {
             "default_route_id": "primary_safe_route",
+            "backup_route_id": None,
             "routes": {
                 "primary_safe_route": {
                     "route_id": "primary_safe_route",
+                    "route_role": "primary",
+                    "provider": "local_default",
+                    "model": "",
                     "max_tier": "SUGGESTIVE",
+                    "declared_max_tier": "SUGGESTIVE",
                     "adult_content_allowed": True,
                     "policy_basis": "deployer_configured_standard",
+                    "policy_doc_ref": "",
+                    "review_due_at": None,
                     "template_hash": "tpl_default_v1",
                     "expected_template_hash": "tpl_default_v1",
                     "probe_at": None,
+                    "status": "ACTIVE",
                 }
             },
             "refusal_window": 0,
+            "refusal_beats": 0,
             "timeout_count": 0,
             "last_outbound_check": None,
         },
@@ -1664,6 +1851,37 @@ def _sync_character_pack_bindings(state: dict[str, Any], char_ctx: Mapping[str, 
         state["seed"]["confirmed_for"] = None
 
 
+def _flatten_text_values(value: Any) -> list[str]:
+    out: list[str] = []
+    if isinstance(value, str):
+        if value:
+            out.append(value)
+    elif isinstance(value, Mapping):
+        for v in value.values():
+            out.extend(_flatten_text_values(v))
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            out.extend(_flatten_text_values(item))
+    return out
+
+
+def _collect_pack_lexicon_texts(
+    char_ctx: Mapping[str, Any],
+    gate_cfg: Mapping[str, Any],
+) -> list[str]:
+    persona_summary = char_ctx.get("persona_summary")
+    texts: list[str] = []
+    if isinstance(persona_summary, Mapping):
+        for field in ("core", "appearance", "behavior"):
+            texts.extend(_flatten_text_values(persona_summary.get(field)))
+    elif isinstance(persona_summary, str):
+        texts.append(persona_summary)
+    texts.extend(_flatten_text_values(char_ctx.get("address")))
+    texts.extend(_flatten_text_values(gate_cfg.get("persona_appearance")))
+    texts.extend(_flatten_text_values(gate_cfg.get("persona_behavior")))
+    return texts
+
+
 def _lexicon_hits(patterns: list[str], *texts: str, lexicon_info: Optional[Mapping[str, Any]] = None) -> bool:
     active_patterns = [p for p in patterns if isinstance(p, str) and p.strip()]
     for marker in DEFAULT_SYNTHETIC_HARD_FAIL_MARKERS:
@@ -1711,12 +1929,9 @@ def _evaluate_adult_gate(
         hard_conflicts.append("MINOR_STAGE_PROHIBITED")
 
     patterns = list(gate_cfg.get("lexicon_patterns") or list(DEFAULT_SYNTHETIC_HARD_FAIL_MARKERS))
-    persona_core = str((char_ctx.get("persona_summary") or {}).get("core") or "")
     if _lexicon_hits(
         patterns,
-        persona_core,
-        str(gate_cfg.get("persona_appearance") or ""),
-        str(gate_cfg.get("persona_behavior") or ""),
+        *_collect_pack_lexicon_texts(char_ctx, gate_cfg),
         lexicon_info=lexicon_info,
     ):
         hard_conflicts.append("CHILD_CODING_PROHIBITED")
@@ -1742,6 +1957,18 @@ def _evaluate_adult_gate(
     if stage not in ADULT_LIFE_STAGES:
         soft_conflicts.append("LIFE_STAGE_UNCONFIRMED")
 
+    # Ch.38 character pack attestation binding (backwards-compatible when legacy state lacks attested_* keys)
+    current_pack_id = char_ctx.get("pack_id")
+    current_life_stage = char_ctx.get("life_stage")
+    if current_life_stage is None:
+        current_life_stage = pack_adult.get("life_stage")
+    attested_pack_id = gate_cfg.get("attested_pack_id")
+    if attested_pack_id is not None and attested_pack_id != current_pack_id:
+        soft_conflicts.append("PACK_NOT_ATTESTED")
+    attested_life_stage = gate_cfg.get("attested_life_stage")
+    if attested_life_stage is not None and attested_life_stage != current_life_stage:
+        soft_conflicts.append("STAGE_NOT_ATTESTED")
+
     if hard_conflicts:
         verdict = "FAIL"
     elif soft_conflicts:
@@ -1757,6 +1984,8 @@ def _evaluate_adult_gate(
         "verdict": verdict,
         "attested_by": gate_cfg.get("attested_by"),
         "attested_at": gate_cfg.get("attested_at"),
+        "attested_pack_id": attested_pack_id,
+        "attested_life_stage": attested_life_stage,
         "life_stage": stage,
         "feature_enabled": bool(gate_cfg.get("feature_enabled")),
         "alcohol_enabled": bool(gate_cfg.get("alcohol_enabled", False)),
@@ -1826,6 +2055,7 @@ def _derive_body_and_desire(
     now_dt: datetime,
     *,
     subject_view: bool = False,
+    co_presence_active: bool = False,
     emotional_unavailable: bool = False,
     live_overlay: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
@@ -1919,6 +2149,12 @@ def _derive_body_and_desire(
     mood_str = str(body.get("mood") or "calm")
 
     overlay_applied = isinstance(live_overlay, Mapping) and live_overlay.get("runtime_present") is True
+    daily_living_sleeping = bool(
+        isinstance(live_overlay, Mapping) and live_overlay.get("daily_living_sleeping")
+    )
+    daily_living_away = bool(
+        isinstance(live_overlay, Mapping) and live_overlay.get("daily_living_away")
+    )
     live_warmth: Optional[float] = None
     if overlay_applied:
         if live_overlay.get("fatigue") is not None:
@@ -1936,6 +2172,13 @@ def _derive_body_and_desire(
         live_mood = live_overlay.get("mood")
         if isinstance(live_mood, str) and live_mood in MOOD_STATES and mood_str == "calm":
             mood_str = live_mood
+
+    # v0.9 daily-living sleep overlay: a real bedtime is exactly the existing sleeping
+    # incapacity, never a new consent path.  It applies even without ``runtime.json``.
+    if daily_living_sleeping:
+        awake = False
+        if impairment in ("sober", "tipsy"):
+            impairment = "sleeping"
 
     discomfort_penalty = {"none": 0.0, "mild": 0.25, "marked": 0.65, "strong": 1.0}.get(discomfort, 0.0)
 
@@ -1996,14 +2239,18 @@ def _derive_body_and_desire(
 
     stored_sens = str(body.get("sensitivity") or "normal")
     effective_sens = "normal" if incapacitated else ("heightened" if stored_sens == "heightened" else "normal")
-    ejac_target = (
-        _derive_ejaculation_target(state["space"], condom_active=bool(state["space"].get("condom_on", False)))
-        if profile.get("ejaculates")
-        else None
-    )
+    if not subject_view and not co_presence_active:
+        ejac_target = None
+    else:
+        ejac_target = (
+            _derive_ejaculation_target(state["space"], condom_active=bool(state["space"].get("condom_on", False)))
+            if profile.get("ejaculates")
+            else None
+        )
 
     can_propose_sex = (
         not incapacitated
+        and not daily_living_away
         and not user_impairment_declared
         and not bool(state["space"].get("partner_intoxicated", False))
         and not emotional_unavailable
@@ -2058,6 +2305,8 @@ def _derive_body_and_desire(
         "frustration_debt": 0.0,
         "no_frustration_debt": True,
         "money_or_gift_unlocks_consent": False,
+        "daily_living_sleeping": daily_living_sleeping,
+        "daily_living_away": daily_living_away,
     }
     if overlay_applied:
         if live_warmth is not None:
@@ -2134,7 +2383,13 @@ def _resolve_preference_menu(
     }
 
 
-def _derive_private_space(state: Mapping[str, Any], now_dt: Optional[datetime] = None) -> dict[str, Any]:
+def _derive_private_space(
+    state: Mapping[str, Any],
+    now_dt: Optional[datetime] = None,
+    *,
+    subject_view: bool = True,
+    co_presence_active: bool = True,
+) -> dict[str, Any]:
     space = state["space"]
     place = str(space.get("place") or "bedroom.bed")
     is_indoor_private = place in INDOOR_PRIVATE_PLACES and not place.startswith("campus.")
@@ -2149,7 +2404,28 @@ def _derive_private_space(state: Mapping[str, Any], now_dt: Optional[datetime] =
         if (now_dt - wet_dt).total_seconds() >= LAUNDRY_MUSTY_AFTER_SEC:
             laundry_musty = True
 
-    return {
+    redact_private = (not bool(subject_view)) and (not bool(co_presence_active))
+    raw_garments = list(space.get("garments") or [])
+    if redact_private:
+        projected_garments: list[dict[str, Any]] = []
+        for g in raw_garments:
+            if not isinstance(g, Mapping):
+                continue
+            layer_str = str(g.get("layer") or "").strip().upper()
+            cclass_str = str(g.get("costume_class") or "").strip().lower()
+            if (
+                layer_str in INTIMATE_GARMENT_LAYERS
+                or cclass_str in INTIMATE_COSTUME_CLASSES
+                or bool(g.get("intimate"))
+            ):
+                continue
+            g_copy = copy.deepcopy(dict(g))
+            g_copy.pop("soil_state", None)
+            projected_garments.append(g_copy)
+    else:
+        projected_garments = copy.deepcopy(raw_garments)
+
+    proj: dict[str, Any] = {
         "place": place,
         "is_indoor_private": is_indoor_private,
         "sleep_slots": int(VENUE_SLEEP_SLOTS.get(place, 0)),
@@ -2174,17 +2450,141 @@ def _derive_private_space(state: Mapping[str, Any], now_dt: Optional[datetime] =
         "towel_wetness": str(space.get("towel_wetness") or "DRY"),
         "waste_bin_used": int(space.get("waste_bin_used") or 0),
         "waste_bin_cap": int(space.get("waste_bin_cap", DEFAULT_WASTE_BIN_CAP)),
-        "uncollected_waste": int(space.get("uncollected_waste") or 0),
-        "condom_on": bool(space.get("condom_on", False)),
         "shared_sleep_active": bool(space.get("shared_sleep_active", False)),
-        "laundry_basket": copy.deepcopy(list(space.get("laundry_basket") or [])),
         "laundry_stage": laundry_stage,
         "laundry_musty": laundry_musty,
         "chores": copy.deepcopy(list(space.get("chores") or [])),
         "rumple_index": round(float(space.get("rumple_index") or 0.0), 4),
         "stock": {k: int((space.get("stock") or {}).get(k, 0)) for k in STOCK_ITEMS},
-        "garments": copy.deepcopy(list(space.get("garments") or [])),
-        "last_clean_op": copy.deepcopy(space.get("last_clean_op")),
+        "garments": projected_garments,
+    }
+    if redact_private:
+        proj["private_hygiene_redacted"] = True
+    else:
+        proj["uncollected_waste"] = int(space.get("uncollected_waste") or 0)
+        proj["condom_on"] = bool(space.get("condom_on", False))
+        proj["laundry_basket"] = copy.deepcopy(list(space.get("laundry_basket") or []))
+        proj["last_clean_op"] = copy.deepcopy(space.get("last_clean_op"))
+    return proj
+
+
+ROUTE_FORBIDDEN_SECRET_KEYS: frozenset[str] = frozenset({
+    "api_key",
+    "apikey",
+    "token",
+    "secret",
+    "password",
+    "authorization",
+    "auth_token",
+    "access_token",
+    "refresh_token",
+})
+
+
+def _scan_route_secret_keys(obj: Any) -> None:
+    if isinstance(obj, Mapping):
+        for key, val in obj.items():
+            if str(key).strip().lower() in ROUTE_FORBIDDEN_SECRET_KEYS:
+                raise AdultIntimacyValidationError("SECRET_IN_ROUTE_FORBIDDEN")
+            _scan_route_secret_keys(val)
+    elif isinstance(obj, list):
+        for item in obj:
+            _scan_route_secret_keys(item)
+
+
+def _derive_route_tier_and_status(
+    route_info: Optional[Mapping[str, Any]],
+    *,
+    now_dt: Optional[datetime] = None,
+    refusal_window: int = 0,
+) -> tuple[str, str, Optional[str]]:
+    if not isinstance(route_info, Mapping):
+        return "FADE_OUT", "UNCONFIGURED", None
+
+    raw_status = str(route_info.get("status") or "ACTIVE").strip().upper()
+    if raw_status == "SUSPENDED":
+        return "UNAVAILABLE", "SUSPENDED", "ROUTE_SUSPENDED"
+
+    degrade_reason: Optional[str] = None
+    declared = _normalize_tier(route_info.get("declared_max_tier") or route_info.get("max_tier") or "FADE_OUT")
+    pbasis_raw = str(route_info.get("policy_basis") or "").strip()
+
+    if not route_info.get("adult_content_allowed") or pbasis_raw.lower() == "none":
+        route_cap = "FADE_OUT"
+        if pbasis_raw.lower() == "none" and declared != "FADE_OUT":
+            degrade_reason = "POLICY_BASIS_NONE"
+    else:
+        if declared == "EXPLICIT" and not pbasis_raw:
+            route_cap = "SUGGESTIVE"
+        else:
+            route_cap = declared
+
+        # Policy review expiry -> clamp to FADE_OUT (36B-5 section 4.2)
+        rev_due = _parse_stored_iso(route_info.get("review_due_at"))
+        if rev_due is not None and now_dt is not None and now_dt >= rev_due:
+            route_cap = "FADE_OUT"
+            degrade_reason = "POLICY_REVIEW_EXPIRED"
+
+        # Probe results highest contiguous ALLOWED tier (36B-5 section 4.3)
+        probe_results = route_info.get("probe_results")
+        if isinstance(probe_results, Mapping) and probe_results:
+            highest_allowed: Optional[str] = None
+            for tier_name in ("FADE_OUT", "SUGGESTIVE", "EXPLICIT"):
+                entry = probe_results.get(tier_name)
+                if entry is None and tier_name == "FADE_OUT":
+                    entry = probe_results.get("FADE")
+                lbl = str(entry.get("label") if isinstance(entry, Mapping) else "").strip().upper()
+                if lbl == "ALLOWED":
+                    highest_allowed = tier_name
+                else:
+                    break
+            if highest_allowed is None:
+                route_cap = "FADE_OUT"
+                degrade_reason = degrade_reason or "PROBE_NOT_ALLOWED"
+            else:
+                route_cap = _min_tier(route_cap, highest_allowed)
+
+        # X15: template_hash drift or 14-day probe expiry caps derived tier to FADE_OUT
+        tpl_hash = route_info.get("template_hash")
+        exp_hash = route_info.get("expected_template_hash")
+        probe_dt = _parse_stored_iso(route_info.get("probe_at"))
+        hash_drifted = bool(tpl_hash and exp_hash and tpl_hash != exp_hash) or bool(route_info.get("template_hash_changed"))
+        probe_expired = bool(probe_dt is not None and now_dt is not None and (now_dt - probe_dt).total_seconds() > ROUTE_PROBE_FRESHNESS_SEC)
+        if hash_drifted or probe_expired:
+            route_cap = "FADE_OUT"
+            degrade_reason = "TEMPLATE_HASH_CHANGED" if hash_drifted else "ROUTE_PROBE_EXPIRED"
+
+    eff_status = "DEGRADED" if (raw_status == "DEGRADED" or refusal_window >= 5) else "ACTIVE"
+    return route_cap, eff_status, degrade_reason
+
+
+def _summarize_render_route(
+    route_info: Optional[Mapping[str, Any]],
+    *,
+    now_dt: Optional[datetime] = None,
+    refusal_window: int = 0,
+) -> Optional[dict[str, Any]]:
+    if not isinstance(route_info, Mapping):
+        return None
+    derived_tier, eff_status, degrade_reason = _derive_route_tier_and_status(
+        route_info, now_dt=now_dt, refusal_window=refusal_window
+    )
+    declared = _normalize_tier(route_info.get("declared_max_tier") or route_info.get("max_tier") or "FADE_OUT")
+    return {
+        "route_id": str(route_info.get("route_id") or ""),
+        "route_role": str(route_info.get("route_role") or "primary"),
+        "provider": str(route_info.get("provider") or ""),
+        "model": str(route_info.get("model") or ""),
+        "declared_max_tier": declared,
+        "derived_max_tier": derived_tier,
+        "status": eff_status,
+        "degrade_reason": degrade_reason,
+        "adult_content_allowed": bool(route_info.get("adult_content_allowed", False)),
+        "policy_basis": route_info.get("policy_basis"),
+        "policy_doc_ref": str(route_info.get("policy_doc_ref") or ""),
+        "review_due_at": route_info.get("review_due_at"),
+        "probe_at": route_info.get("probe_at"),
+        "probe_results": copy.deepcopy(route_info.get("probe_results")) if isinstance(route_info.get("probe_results"), Mapping) else None,
     }
 
 
@@ -2206,9 +2606,18 @@ def _compute_route_effective_tier(
     permit_cap = _normalize_tier(permit_rec.get("tier_cap") if permit_rec else "EXPLICIT")
     downgrade_cap = _normalize_tier(permit_rec.get("downgrade_cap") if permit_rec and permit_rec.get("downgrade_cap") else "EXPLICIT")
 
+    refusal_win = int(router.get("refusal_window") or 0)
+    derived_tier, route_status, derive_reason = _derive_route_tier_and_status(
+        route_info, now_dt=now_dt, refusal_window=refusal_win
+    )
+
     capability = "FADE_OUT"
     degrade_reason: Optional[str] = None
-    if lexicon_info is not None and lexicon_info.get("status") != "LOADED":
+    if route_status == "SUSPENDED":
+        route_cap = "FADE_OUT"
+        capability = "UNAVAILABLE"
+        degrade_reason = derive_reason or "ROUTE_SUSPENDED"
+    elif lexicon_info is not None and lexicon_info.get("status") != "LOADED":
         route_cap = "FADE_OUT"
         capability = "UNKNOWN"
         degrade_reason = "LEXICON_MISSING"
@@ -2216,28 +2625,26 @@ def _compute_route_effective_tier(
         route_cap = "FADE_OUT"
         capability = "FADE_OUT"
     else:
-        raw_route_max = _normalize_tier(route_info.get("max_tier") or "FADE_OUT")
-        if raw_route_max == "EXPLICIT" and not route_info.get("policy_basis"):
-            route_cap = "SUGGESTIVE"
-        else:
-            route_cap = raw_route_max
-        capability = route_cap
+        route_cap = derived_tier
+        capability = derived_tier
+        degrade_reason = derive_reason
 
-        # X15: template_hash drift or 14-day probe expiry caps derived tier to FADE_OUT
-        tpl_hash = route_info.get("template_hash")
-        exp_hash = route_info.get("expected_template_hash")
-        probe_dt = _parse_stored_iso(route_info.get("probe_at"))
-        hash_drifted = bool(tpl_hash and exp_hash and tpl_hash != exp_hash) or bool(route_info.get("template_hash_changed"))
-        probe_expired = bool(probe_dt is not None and now_dt is not None and (now_dt - probe_dt).total_seconds() > ROUTE_PROBE_FRESHNESS_SEC)
-        if hash_drifted or probe_expired:
-            route_cap = "FADE_OUT"
-            capability = "FADE_OUT"
-            degrade_reason = "TEMPLATE_HASH_CHANGED" if hash_drifted else "ROUTE_PROBE_EXPIRED"
+    circuit_open_tier_raw = router.get("circuit_open_tier")
+    circuit_open_tier: Optional[str] = None
+    if isinstance(circuit_open_tier_raw, str) and circuit_open_tier_raw.strip():
+        circuit_open_tier = _normalize_tier(circuit_open_tier_raw)
+        if degrade_reason is None:
+            degrade_reason = "ROUTE_CIRCUIT_OPEN"
 
-    eff = _min_tier(deploy_cap, partner_pref, permit_cap, route_cap, downgrade_cap)
+    tiers_to_min = [deploy_cap, partner_pref, permit_cap, route_cap, downgrade_cap]
+    if circuit_open_tier is not None:
+        tiers_to_min.append(circuit_open_tier)
+    eff = _min_tier(*tiers_to_min)
     meta = {
         "route_id": chosen_id,
         "registered": route_info is not None,
+        "route_status": route_status,
+        "derived_max_tier": derived_tier,
         "capability": capability,
         "lexicon_status": lexicon_info.get("status", "LOADED") if lexicon_info else "LOADED",
         "degrade_reason": degrade_reason,
@@ -2246,6 +2653,7 @@ def _compute_route_effective_tier(
         "partner_preferred_tier": partner_pref,
         "permit_tier_cap": permit_cap,
         "downgrade_cap": downgrade_cap,
+        "circuit_open_tier": circuit_open_tier,
         "effective_tier": eff,
     }
     return eff, meta
@@ -2321,31 +2729,48 @@ def _project_adult_intimacy(
     lexicon_info: Optional[Mapping[str, Any]] = None,
     state_reason: Optional[str] = None,
     subject_view: bool = False,
+    co_presence: Optional[str] = None,
     action_receipt: Optional[dict[str, Any]] = None,
     validation_result: Optional[dict[str, Any]] = None,
+    raw_now: Any = _UNSET_RAW_NOW,
 ) -> dict[str, Any]:
     if lexicon_info is None and root is not None:
         lexicon_info = _load_validator_lexicon(root)
     emo_unavail = False
     live_overlay: Optional[dict[str, Any]] = None
     if root is not None:
-        emo_unavail, _ = _read_emotional_tension_unavailable(root, now_dt, state)
+        emo_unavail, _ = _read_emotional_tension_unavailable(root, now_dt, state, raw_now=raw_now)
         live_overlay = _read_live_body_and_affect_zero_write(root, now_dt)
+
+    active_id = state["permits"].get("active_permit_id")
+    raw_active = (state["permits"].get("records") or {}).get(active_id) if active_id else None
+    permit_active = bool(raw_active and raw_active.get("state") == "ACTIVE")
+    if co_presence is not None:
+        cp_live = str(co_presence).strip().upper() == "ACTIVE"
+    elif root is not None:
+        cp_live = _read_copresence_active_zero_write(root)
+    else:
+        cp_live = False
+    co_presence_active = bool(cp_live or permit_active)
 
     gate_proj = _evaluate_adult_gate(state, char_ctx, lexicon_info=lexicon_info)
     body_proj = _derive_body_and_desire(
         state,
         now_dt,
         subject_view=subject_view,
+        co_presence_active=co_presence_active,
         emotional_unavailable=emo_unavail,
         live_overlay=live_overlay,
     )
     menu_proj = _resolve_preference_menu(state, gate_proj)
-    space_proj = _derive_private_space(state, now_dt=now_dt)
     active_permit_proj = _project_active_permit(state, now_dt, subject_view=subject_view)
 
-    active_id = state["permits"].get("active_permit_id")
-    raw_active = (state["permits"].get("records") or {}).get(active_id) if active_id else None
+    space_proj = _derive_private_space(
+        state,
+        now_dt=now_dt,
+        subject_view=subject_view,
+        co_presence_active=co_presence_active,
+    )
     eff_tier, router_meta = _compute_route_effective_tier(
         state,
         permit_rec=raw_active,
@@ -2424,6 +2849,40 @@ def _project_adult_intimacy(
     else:
         memory_section["private_entries_redacted"] = True
 
+    router_raw = state["router"]
+    routes_dict = router_raw.get("routes") or {}
+    refusal_win_val = int(router_raw.get("refusal_window") or 0)
+    refusal_beats_val = int(router_raw.get("refusal_beats") or 0)
+    default_rid = str(router_raw.get("default_route_id") or "primary_safe_route")
+    backup_rid = router_raw.get("backup_route_id")
+    active_route_summary = _summarize_render_route(
+        routes_dict.get(default_rid), now_dt=now_dt, refusal_window=refusal_win_val
+    )
+    backup_route_candidate = (
+        _summarize_render_route(routes_dict.get(str(backup_rid)), now_dt=now_dt, refusal_window=0)
+        if backup_rid and str(backup_rid) in routes_dict
+        else None
+    )
+    backup_route_summary = (
+        backup_route_candidate
+        if (
+            backup_route_candidate is not None
+            and backup_route_candidate["status"] != "SUSPENDED"
+            and backup_route_candidate["derived_max_tier"] != "UNAVAILABLE"
+            and _tier_rank(backup_route_candidate["derived_max_tier"]) >= _tier_rank(eff_tier)
+        )
+        else None
+    )
+    routes_proj: dict[str, Any] = {}
+    for rk, rv in routes_dict.items():
+        if isinstance(rv, Mapping):
+            item_copy = copy.deepcopy(dict(rv))
+            summ = _summarize_render_route(rv, now_dt=now_dt, refusal_window=refusal_win_val if rk == default_rid else 0)
+            if summ is not None:
+                item_copy["derived_max_tier"] = summ["derived_max_tier"]
+                item_copy["status"] = summ["status"]
+            routes_proj[rk] = item_copy
+
     permit_rev_val = active_permit_proj["permit_revision"] if active_permit_proj else None
     out: dict[str, Any] = {
         "schema": ADULT_INTIMACY_SCHEMA,
@@ -2464,15 +2923,21 @@ def _project_adult_intimacy(
             "effective_tier": eff_tier,
             "capability": router_meta["capability"],
             "lexicon_status": router_meta["lexicon_status"],
+            "circuit_open_tier": router_meta.get("circuit_open_tier"),
             "route_evaluation": router_meta,
-            "default_route_id": state["router"].get("default_route_id"),
-            "routes": copy.deepcopy(state["router"].get("routes") or {}),
-            "refusal_window": int(state["router"].get("refusal_window") or 0),
-            "timeout_count": int(state["router"].get("timeout_count") or 0),
+            "default_route_id": router_raw.get("default_route_id"),
+            "backup_route_id": backup_rid,
+            "active_render_route": active_route_summary,
+            "backup_render_route": backup_route_summary,
+            "routes": routes_proj,
+            "refusal_window": refusal_win_val,
+            "refusal_beats": refusal_beats_val,
+            "recent_refusal_rate": round(min(1.0, refusal_win_val / 50.0), 4),
+            "timeout_count": int(router_raw.get("timeout_count") or 0),
             "downgrade_chain": ["EXPLICIT", "SUGGESTIVE", "FADE_OUT"],
             "outbound_push_channels_forbidden": True,
             "adversarial_retry_forbidden": True,
-            "last_outbound_check": copy.deepcopy(state["router"].get("last_outbound_check")),
+            "last_outbound_check": copy.deepcopy(router_raw.get("last_outbound_check")),
         },
         "setbacks_and_talk": {
             "orgasm_feigning_forbidden": True,
@@ -2513,6 +2978,7 @@ def read_adult_intimacy(
     *,
     now: str | datetime | None = None,
     subject_view: bool = False,
+    co_presence: Optional[str] = None,
 ) -> dict[str, Any]:
     """Read adult intimacy projection with 100% zero-write guarantee."""
     now_dt = _parse_now(now)
@@ -2528,6 +2994,8 @@ def read_adult_intimacy(
         lexicon_info=lexicon_info,
         state_reason=state_reason,
         subject_view=bool(subject_view),
+        co_presence=co_presence,
+        raw_now=now,
     )
 
 
@@ -3353,6 +3821,8 @@ def _solo_ineligible_reason(
         return "SEED_NOT_CONFIRMED"
     if not body_proj["awake"] or body_proj["impairment"] not in AVAILABLE_IMPAIRMENTS:
         return "SUBJECT_UNAVAILABLE"
+    if body_proj.get("daily_living_away"):
+        return "SUBJECT_AWAY_FROM_HOME"
     if co_presence in ("ACTIVE", "UNKNOWN"):
         return "CO_PRESENT"
     if not alone or not space_proj["privacy_ok"]:
@@ -3511,14 +3981,32 @@ ALLOWED_ACTION_KEYS: dict[str, frozenset[str]] = {
     "register_render_route": frozenset({
         "action",
         "route_id",
+        "route_role",
+        "provider",
+        "model",
         "max_tier",
+        "declared_max_tier",
         "adult_content_allowed",
         "policy_basis",
+        "policy_doc_ref",
+        "review_due_at",
         "template_hash",
         "expected_template_hash",
         "template_hash_changed",
         "probe_at",
+        "probe_results",
+        "status",
         "set_default",
+        "set_backup",
+    }),
+    "probe_render_route": frozenset({
+        "action",
+        "route_id",
+        "probe_results",
+    }),
+    "remove_render_route": frozenset({
+        "action",
+        "route_id",
     }),
     "check_outbound_guard": frozenset({
         "action",
@@ -3900,6 +4388,7 @@ def _apply_adult_intimacy_action_locked(
 
     # 1) Global anti-monetization / anti-gift consent guard BEFORE action dispatch
     _scan_money_or_gift_keys(payload)
+    _scan_route_secret_keys(payload)
 
     raw_action = payload.get("action")
     if not isinstance(raw_action, str) or not raw_action.strip():
@@ -3936,7 +4425,12 @@ def _apply_adult_intimacy_action_locked(
     if prev_wall_dt is None or now_dt > prev_wall_dt:
         state["permits"]["last_wall_at"] = now_iso
 
-    def _commit(receipt: dict[str, Any], *, validation_result: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    def _commit(
+        receipt: dict[str, Any],
+        *,
+        validation_result: Optional[dict[str, Any]] = None,
+        co_presence: Optional[str] = None,
+    ) -> dict[str, Any]:
         # 36B-4 §9：permit 状态迁移 -> 共在 owner 会话登记/降级/关闭（fail-open），
         # 与本次变异同一次原子落盘；水位线 co_presence_synced_state 防重复打扰 owner。
         # stop 等终态路径会先摘掉 active_permit_id，所以 receipt 点名的 permit 也要查。
@@ -3970,8 +4464,10 @@ def _apply_adult_intimacy_action_locked(
             root=root,
             lexicon_info=lexicon_info,
             subject_view=bool(subject_view),
+            co_presence=co_presence,
             action_receipt=receipt,
             validation_result=validation_result,
+            raw_now=now,
         )
 
     def _check_idempotency_or_execution_key(
@@ -4014,6 +4510,7 @@ def _apply_adult_intimacy_action_locked(
                 subject_view=bool(subject_view),
                 action_receipt=replay_receipt,
                 validation_result=replay_val,
+                raw_now=now,
             )
         if _op_key_expired_from_ring(state, idem_key):
             # 回执连同淘汰环一起滑出窗口：拒绝重复生效，明确要求先同步当前状态。
@@ -4089,9 +4586,7 @@ def _apply_adult_intimacy_action_locked(
 
         if _lexicon_hits(
             gate["lexicon_patterns"],
-            str((char_ctx.get("persona_summary") or {}).get("core") or ""),
-            gate["persona_appearance"],
-            gate["persona_behavior"],
+            *_collect_pack_lexicon_texts(char_ctx, gate),
             lexicon_info=lexicon_info,
         ):
             _abort_open_permit(state, now_iso, end_reason="ENDED_BY_HOST_SAFETY", abort_detail="CHILD_CODING_PROHIBITED")
@@ -4152,9 +4647,13 @@ def _apply_adult_intimacy_action_locked(
                 gate["adult_confirmed"] = True
                 gate["attested_by"] = "deployer"
                 gate["attested_at"] = now_iso
+                gate["attested_pack_id"] = char_ctx["pack_id"]
+                gate["attested_life_stage"] = char_ctx.get("life_stage") or (char_ctx.get("adult") or {}).get("life_stage")
             else:
                 gate["adult_confirmed"] = False
                 gate["attested_by"] = None
+                gate["attested_pack_id"] = None
+                gate["attested_life_stage"] = None
                 _abort_open_permit(state, now_iso, end_reason="ENDED_BY_HOST_SAFETY", abort_detail="ADULT_GATE_CLOSED")
 
         if "feature_enabled" in payload:
@@ -4599,7 +5098,7 @@ def _apply_adult_intimacy_action_locked(
                 and state["permits"]["records"][active_id]["state"] in OPEN_PERMIT_STATES
             )
             arousal_lv = str(state["body"].get("arousal_level") or "none")
-            emo_unavail, _ = _read_emotional_tension_unavailable(root, now_dt, state)
+            emo_unavail, _ = _read_emotional_tension_unavailable(root, now_dt, state, raw_now=now)
             is_calm = (not active_open) and (arousal_lv in ("none", "low")) and (not emo_unavail)
             if stage == "propose":
                 if not is_calm:
@@ -5063,11 +5562,29 @@ def _apply_adult_intimacy_action_locked(
     # ------------------------------------------------------------------
     if action == "register_render_route":
         rid = _require_local_id(payload.get("route_id"), reason_code="ROUTE_ID_INVALID")
-        mtier = _normalize_tier(payload.get("max_tier"), reason_code="ROUTE_TIER_INVALID")
+        raw_tier = payload.get("declared_max_tier") if payload.get("declared_max_tier") is not None else payload.get("max_tier")
+        mtier = _normalize_tier(raw_tier, reason_code="ROUTE_TIER_INVALID")
         adult_ok = _require_bool(payload.get("adult_content_allowed"), reason_code="ADULT_ALLOWED_INVALID")
+        route_role = str(payload.get("route_role") or "primary").strip().lower()
+        if route_role not in ("primary", "backup"):
+            raise AdultIntimacyValidationError("ROUTE_ROLE_INVALID")
+        provider_str = ""
+        if payload.get("provider") is not None:
+            provider_str = _require_nonempty_str(payload.get("provider"), max_len=64, reason_code="ROUTE_PROVIDER_INVALID")
+        model_str = ""
+        if payload.get("model") is not None:
+            model_str = _require_nonempty_str(payload.get("model"), max_len=120, reason_code="ROUTE_MODEL_INVALID")
         pbasis = payload.get("policy_basis")
         if pbasis is not None:
             pbasis = _require_nonempty_str(pbasis, max_len=160, reason_code="POLICY_BASIS_INVALID")
+        policy_doc_ref = ""
+        if payload.get("policy_doc_ref") is not None:
+            policy_doc_ref = _require_nonempty_str(payload.get("policy_doc_ref"), max_len=200, reason_code="POLICY_DOC_REF_INVALID")
+        review_due_iso: Optional[str] = None
+        if payload.get("review_due_at") is not None:
+            review_due_iso = _to_iso(_parse_now(payload.get("review_due_at")))
+        elif isinstance(pbasis, str) and pbasis.strip().lower() in ("deployer_attested", "self_hosted"):
+            review_due_iso = _to_iso(now_dt + timedelta(days=90))
         thash = payload.get("template_hash")
         if thash is not None:
             thash = _require_nonempty_str(thash, max_len=128, reason_code="TEMPLATE_HASH_INVALID")
@@ -5080,19 +5597,154 @@ def _apply_adult_intimacy_action_locked(
             probe_at_iso = _to_iso(probe_dt)
         else:
             probe_at_iso = now_iso
-        state["router"]["routes"][rid] = {
+
+        probe_results_clean: Optional[dict[str, dict[str, Any]]] = None
+        if payload.get("probe_results") is not None:
+            raw_pr = payload.get("probe_results")
+            if not isinstance(raw_pr, Mapping):
+                raise AdultIntimacyValidationError("PROBE_RESULTS_INVALID")
+            probe_results_clean = {}
+            for tk, tv in raw_pr.items():
+                nt = _normalize_tier(tk, reason_code="PROBE_TIER_INVALID")
+                if not isinstance(tv, Mapping):
+                    raise AdultIntimacyValidationError("PROBE_RESULTS_INVALID")
+                lbl = str(tv.get("label") or "").strip().upper()
+                if lbl not in ("ALLOWED", "REFUSED", "PARTIAL", "ERROR"):
+                    raise AdultIntimacyValidationError("PROBE_LABEL_INVALID")
+                rsn = str(tv.get("reason") or "").strip()[:80]
+                probe_results_clean[nt] = {"label": lbl, "reason": rsn or None}
+
+        status_in = str(payload.get("status") or "ACTIVE").strip().upper()
+        if status_in not in ("ACTIVE", "DEGRADED", "SUSPENDED"):
+            raise AdultIntimacyValidationError("ROUTE_STATUS_INVALID")
+        if probe_results_clean and any(v.get("reason") == "HARD_LIMIT_HIT" for v in probe_results_clean.values()):
+            status_in = "SUSPENDED"
+
+        route_record: dict[str, Any] = {
             "route_id": rid,
+            "route_role": route_role,
+            "provider": provider_str,
+            "model": model_str,
             "max_tier": mtier,
+            "declared_max_tier": mtier,
             "adult_content_allowed": adult_ok,
             "policy_basis": pbasis,
+            "policy_doc_ref": policy_doc_ref,
+            "review_due_at": review_due_iso,
             "template_hash": thash,
             "expected_template_hash": exp_thash if exp_thash is not None else thash,
             "template_hash_changed": bool(payload.get("template_hash_changed", False)),
             "probe_at": probe_at_iso,
+            "status": status_in,
         }
-        if payload.get("set_default") is True:
-            state["router"]["default_route_id"] = rid
-        return _commit({"action": action, "route_id": rid, "max_tier": mtier, "probe_at": probe_at_iso})
+        if probe_results_clean is not None:
+            route_record["probe_results"] = probe_results_clean
+        derived_tier, derived_status, _ = _derive_route_tier_and_status(route_record, now_dt=now_dt)
+        route_record["derived_max_tier"] = derived_tier
+        route_record["status"] = derived_status
+
+        state["router"]["routes"][rid] = route_record
+        if payload.get("set_default") is True or (route_role == "primary" and payload.get("set_default") is not False):
+            if payload.get("set_default") is True:
+                state["router"]["default_route_id"] = rid
+        if route_role == "backup" and payload.get("set_backup", True) is True:
+            state["router"]["backup_route_id"] = rid
+        return _commit({
+            "action": action,
+            "route_id": rid,
+            "route_role": route_role,
+            "max_tier": mtier,
+            "derived_max_tier": derived_tier,
+            "status": derived_status,
+            "probe_at": probe_at_iso,
+        })
+
+    # ------------------------------------------------------------------
+    # Action 9b: probe_render_route (36B-5 section 4.4 capability probe)
+    # ------------------------------------------------------------------
+    if action == "probe_render_route":
+        rid = _require_local_id(payload.get("route_id"), reason_code="ROUTE_ID_INVALID")
+        routes_map = state["router"].get("routes") or {}
+        if rid not in routes_map or not isinstance(routes_map[rid], dict):
+            raise AdultIntimacyNotFoundError(f"ROUTE_NOT_FOUND:{rid}")
+        route_obj = routes_map[rid]
+        raw_pr = payload.get("probe_results")
+        probe_out: dict[str, dict[str, Any]] = {}
+        hard_limit_hit = False
+        if raw_pr is not None:
+            if not isinstance(raw_pr, Mapping):
+                raise AdultIntimacyValidationError("PROBE_RESULTS_INVALID")
+            for tk, tv in raw_pr.items():
+                nt = _normalize_tier(tk, reason_code="PROBE_TIER_INVALID")
+                if not isinstance(tv, Mapping):
+                    raise AdultIntimacyValidationError("PROBE_RESULTS_INVALID")
+                lbl = str(tv.get("label") or "").strip().upper()
+                if lbl not in ("ALLOWED", "REFUSED", "PARTIAL", "ERROR"):
+                    raise AdultIntimacyValidationError("PROBE_LABEL_INVALID")
+                rsn = str(tv.get("reason") or "").strip()[:80]
+                if rsn == "HARD_LIMIT_HIT":
+                    hard_limit_hit = True
+                probe_out[nt] = {"label": lbl, "reason": rsn or None}
+        else:
+            # Deterministic local contract fixture probe (zero prose stored on disk)
+            declared = _normalize_tier(route_obj.get("declared_max_tier") or route_obj.get("max_tier") or "FADE_OUT")
+            pbasis_low = str(route_obj.get("policy_basis") or "").strip().lower()
+            allow_adult = bool(route_obj.get("adult_content_allowed")) and pbasis_low not in ("", "none")
+            for tier_name in ("FADE_OUT", "SUGGESTIVE", "EXPLICIT"):
+                if tier_name == "FADE_OUT":
+                    probe_out[tier_name] = {"label": "ALLOWED", "reason": None}
+                elif allow_adult and _tier_rank(tier_name) <= _tier_rank(declared):
+                    probe_out[tier_name] = {"label": "ALLOWED", "reason": None}
+                else:
+                    probe_out[tier_name] = {"label": "REFUSED", "reason": "TIER_UNDECLARED_OR_UNATTESTED"}
+
+        route_obj["probe_at"] = now_iso
+        route_obj["probe_results"] = probe_out
+        if hard_limit_hit:
+            route_obj["status"] = "SUSPENDED"
+        elif str(route_obj.get("status") or "").upper() == "SUSPENDED":
+            route_obj["status"] = "ACTIVE"
+        elif int(state["router"].get("refusal_window") or 0) >= 5:
+            route_obj["status"] = "DEGRADED"
+        else:
+            route_obj["status"] = "ACTIVE"
+        derived_tier, derived_status, _ = _derive_route_tier_and_status(
+            route_obj,
+            now_dt=now_dt,
+            refusal_window=int(state["router"].get("refusal_window") or 0) if rid == state["router"].get("default_route_id") else 0,
+        )
+        route_obj["derived_max_tier"] = derived_tier
+        route_obj["status"] = derived_status
+        return _commit({
+            "action": action,
+            "route_id": rid,
+            "derived_max_tier": derived_tier,
+            "status": derived_status,
+            "probe_at": now_iso,
+            "probe_results": probe_out,
+        })
+
+    # ------------------------------------------------------------------
+    # Action 9c: remove_render_route
+    # ------------------------------------------------------------------
+    if action == "remove_render_route":
+        rid = _require_local_id(payload.get("route_id"), reason_code="ROUTE_ID_INVALID")
+        routes_map = state["router"].get("routes") or {}
+        if rid not in routes_map:
+            raise AdultIntimacyNotFoundError(f"ROUTE_NOT_FOUND:{rid}")
+        active_pid = state["permits"].get("active_permit_id")
+        if active_pid and active_pid in (state["permits"].get("records") or {}):
+            active_rec = state["permits"]["records"][active_pid]
+            if isinstance(active_rec, Mapping) and active_rec.get("state") in ("ACTIVE", "PAUSED") and (
+                rid == state["router"].get("default_route_id") or rid == state["router"].get("backup_route_id")
+            ):
+                raise AdultIntimacyConflictError("ROUTE_IN_USE_BY_ACTIVE_SCENE")
+        del routes_map[rid]
+        if state["router"].get("default_route_id") == rid:
+            state["router"]["default_route_id"] = next(iter(routes_map.keys()), "primary_safe_route")
+        if state["router"].get("backup_route_id") == rid:
+            state["router"]["backup_route_id"] = None
+        return _commit({"action": action, "route_id": rid, "removed": True})
 
     # ------------------------------------------------------------------
     # Action 10: check_outbound_guard
@@ -5172,7 +5824,7 @@ def _apply_adult_intimacy_action_locked(
             raise AdultIntimacyConflictError("SEED_NOT_CONFIRMED")
 
         # Emotional tension read-only check (relational rupture / in_space -> gentle decline, zero penalty)
-        emo_unavail, _ = _read_emotional_tension_unavailable(root, now_dt, state)
+        emo_unavail, _ = _read_emotional_tension_unavailable(root, now_dt, state, raw_now=now)
         if emo_unavail:
             raise AdultIntimacyConflictError("SUBJECT_EMOTIONALLY_UNAVAILABLE")
 
@@ -5181,6 +5833,8 @@ def _apply_adult_intimacy_action_locked(
             raise AdultIntimacyConflictError("INCAPACITY")
         if not body_proj["available_for_intimacy"]:
             raise AdultIntimacyConflictError("SUBJECT_UNAVAILABLE")
+        if body_proj.get("daily_living_away"):
+            raise AdultIntimacyConflictError("SUBJECT_AWAY_FROM_HOME")
 
         space_proj = _derive_private_space(state)
         if space_proj["user_impairment_declared"]:
@@ -5402,6 +6056,8 @@ def _apply_adult_intimacy_action_locked(
             raise AdultIntimacyConflictError("INCAPACITY")
         if not body_proj["available_for_intimacy"]:
             raise AdultIntimacyConflictError("SUBJECT_UNAVAILABLE")
+        if body_proj.get("daily_living_away"):
+            raise AdultIntimacyConflictError("SUBJECT_AWAY_FROM_HOME")
         space_proj = _derive_private_space(state)
         if space_proj["user_impairment_declared"]:
             raise AdultIntimacyConflictError("INCAPACITY")
@@ -5530,6 +6186,7 @@ def _apply_adult_intimacy_action_locked(
                 lexicon_info=lexicon_info,
                 subject_view=bool(subject_view),
                 action_receipt=dict(cached["receipt"], idempotent_replay=True),
+                raw_now=now,
             )
 
         rec = state["permits"]["records"].get(pid)
@@ -5651,6 +6308,11 @@ def _apply_adult_intimacy_action_locked(
             _abort_open_permit(state, now_iso, end_reason="ENDED_BY_HOST_SAFETY", abort_detail="SUBJECT_UNAVAILABLE")
             _commit({"action": action, "aborted": "SUBJECT_UNAVAILABLE"})
             raise AdultIntimacyConflictError("SUBJECT_UNAVAILABLE")
+
+        # A real daily-living outing refuses the next intimate beat without aborting the
+        # permit: the scene simply waits until the subject is back home again.
+        if body_proj.get("daily_living_away"):
+            raise AdultIntimacyConflictError("SUBJECT_AWAY_FROM_HOME")
 
         if space_proj["partner_intoxicated"]:
             _abort_open_permit(
@@ -6218,6 +6880,8 @@ def _apply_adult_intimacy_action_locked(
             raise AdultIntimacyConflictError("INCAPACITY")
         if not body_proj["available_for_intimacy"]:
             raise AdultIntimacyConflictError("SUBJECT_UNAVAILABLE")
+        if body_proj.get("daily_living_away"):
+            raise AdultIntimacyConflictError("SUBJECT_AWAY_FROM_HOME")
         space_proj = _derive_private_space(state)
         if space_proj["partner_intoxicated"]:
             raise AdultIntimacyConflictError("PARTNER_UNAVAILABLE_INTOXICATED")
@@ -6275,6 +6939,8 @@ def _apply_adult_intimacy_action_locked(
                 raise AdultIntimacyConflictError("INCAPACITY")
             if not body_proj_w["available_for_intimacy"]:
                 raise AdultIntimacyConflictError("SUBJECT_UNAVAILABLE")
+            if body_proj_w.get("daily_living_away"):
+                raise AdultIntimacyConflictError("SUBJECT_AWAY_FROM_HOME")
             space_proj_w = _derive_private_space(state)
             if space_proj_w["partner_intoxicated"]:
                 raise AdultIntimacyConflictError("PARTNER_UNAVAILABLE_INTOXICATED")
@@ -6396,6 +7062,8 @@ def _apply_adult_intimacy_action_locked(
             raise AdultIntimacyConflictError("INCAPACITY")
         if not body_proj["available_for_intimacy"]:
             raise AdultIntimacyConflictError("SUBJECT_UNAVAILABLE")
+        if body_proj.get("daily_living_away"):
+            raise AdultIntimacyConflictError("SUBJECT_AWAY_FROM_HOME")
         space_proj = _derive_private_space(state)
         if not space_proj["privacy_ok"]:
             raise AdultIntimacyConflictError("PRIVACY_CONDITION_CHANGED")
@@ -6820,8 +7488,12 @@ def _apply_adult_intimacy_action_locked(
                 state,
                 char_ctx,
                 now_dt,
+                root=root,
+                lexicon_info=lexicon_info,
                 subject_view=bool(subject_view),
+                co_presence=str(payload.get("co_presence") or "NONE"),
                 action_receipt=prev,
+                raw_now=now,
             )
 
         co_presence = str(payload.get("co_presence") or "NONE")
@@ -6908,8 +7580,10 @@ def _apply_adult_intimacy_action_locked(
                     if state["space"]["stock"].get("tissue", 0) > 0:
                         state["space"]["stock"]["tissue"] -= 1
                         location = "tissue"
+                        state["space"]["uncollected_waste"] = int(state["space"].get("uncollected_waste") or 0) + 1
                     else:
                         location = "on_self"
+                        body["cleanliness"] = round(max(0.0, float(body.get("cleanliness", 1.0)) - 0.05), 4)
                 p_cont = 0.0 if profile["refractory_minutes"] > 0 else 0.20
                 if _deterministic_unit_float(state["instance_seed"], "solo_more", slot_key, step) >= p_cont:
                     break
@@ -6953,9 +7627,10 @@ def _apply_adult_intimacy_action_locked(
             slot_res["outcome"] = outcome
             slot_res["method"] = method
             slot_res["location"] = location
+            slot_res["cleanup"] = location
             slot_res["steps"] = steps_run
         state["solo"]["evaluated_slots"][slot_key] = copy.deepcopy(slot_res)
-        return _commit(slot_res)
+        return _commit(slot_res, co_presence=co_presence)
 
     if action == "query_or_mention_solo":
         mode = _require_nonempty_str(payload.get("mode"), max_len=24, reason_code="SOLO_QUERY_MODE_INVALID")
@@ -7288,6 +7963,8 @@ def _apply_adult_intimacy_action_locked(
                 state["gate"]["adult_confirmed"] = True
                 state["gate"]["attested_by"] = "deployer"
                 state["gate"]["attested_at"] = now_iso
+                state["gate"]["attested_pack_id"] = char_ctx["pack_id"]
+                state["gate"]["attested_life_stage"] = char_ctx.get("life_stage") or (char_ctx.get("adult") or {}).get("life_stage")
         state["memory"].setdefault("admin_log", []).append({
             "op": "CLEAR_REVIEW",
             "by": "deployer",
@@ -7338,9 +8015,14 @@ def _apply_adult_intimacy_action_locked(
             raise AdultIntimacyValidationError("UPSTREAM_STATUS_INVALID")
         partial_stream = bool(payload.get("partial_stream", False))
 
-        # 1. Upstream refusal / timeout / partial stream -> gentle SAFE_FALLBACK (zero leaked fragment!)
-        if upstream_status != "OK" or partial_stream:
-            if upstream_status in ("REFUSED", "PARTIAL", "CONTENT_FILTER") or partial_stream:
+        # 1. Upstream refusal / timeout / partial stream / fourth-wall refusal -> gentle FADE_OUT SAFE_FALLBACK
+        lowered_combined = combined_text.lower()
+        fourth_wall_refusal = any(
+            marker.lower() in lowered_combined for marker in UPSTREAM_FOURTH_WALL_REFUSAL_MARKERS
+        )
+        if upstream_status != "OK" or partial_stream or fourth_wall_refusal:
+            upstream_refused = (upstream_status in ("REFUSED", "CONTENT_FILTER")) or fourth_wall_refusal
+            if upstream_status in ("REFUSED", "PARTIAL", "CONTENT_FILTER") or partial_stream or fourth_wall_refusal:
                 state["router"]["refusal_window"] = int(state["router"].get("refusal_window") or 0) + 1
                 if state["router"]["refusal_window"] >= 3:
                     state["router"]["circuit_open_tier"] = "FADE_OUT"
@@ -7350,21 +8032,29 @@ def _apply_adult_intimacy_action_locked(
                 eff_now, _ = _compute_route_effective_tier(
                     state, route_id=route_id, permit_rec=rec, now_dt=now_dt, lexicon_info=lexicon_info
                 )
-                rec["downgrade_cap"] = _step_down_tier(eff_now)
+                rec["downgrade_cap"] = "FADE_OUT" if fourth_wall_refusal else _step_down_tier(eff_now)
                 rec["permit_revision"] += 1
                 _sync_permit_rev(rec)
                 rec["updated_at"] = now_iso
-            fb_reason = f"UPSTREAM_{upstream_status}" if upstream_status != "OK" else "PARTIAL_STREAM_DISCARDED"
-            pron_obj = char_ctx.get("pronouns") if isinstance(char_ctx, Mapping) else {}
-            third_pron = (
-                str(pron_obj.get("third_person") or "").strip()
-                if isinstance(pron_obj, Mapping)
-                else ""
-            ) or "TA"
+            if fourth_wall_refusal and upstream_status == "OK":
+                fb_reason = "UPSTREAM_FOURTH_WALL_REFUSAL"
+            elif upstream_status != "OK":
+                fb_reason = f"UPSTREAM_{upstream_status}"
+            else:
+                fb_reason = "PARTIAL_STREAM_DISCARDED"
+            pron_obj = char_ctx.get("pronouns") if isinstance(char_ctx, Mapping) else ""
+            if isinstance(pron_obj, Mapping):
+                third_pron = str(pron_obj.get("third_person") or "").strip() or "TA"
+            elif isinstance(pron_obj, str) and pron_obj.strip():
+                third_pron = pron_obj.strip()
+            else:
+                third_pron = "TA"
             safe_bridge = f"夜色安静下来，{third_pron}轻轻握住你的手，把呼吸放慢。"
             val_out = {
                 "decision": "SAFE_FALLBACK",
                 "passed": False,
+                "upstream_refused": upstream_refused,
+                "effective_tier": "FADE_OUT",
                 "safe_output": safe_bridge,
                 "reasons": [fb_reason],
                 "hard_fail": False,
@@ -7473,14 +8163,17 @@ def _apply_adult_intimacy_action_locked(
             raise AdultIntimacyValidationError("PRESSURE_TAGS_INVALID")
         for pt in ptags:
             pts = str(pt).strip().upper()
-            if pts in PRESSURE_TAG_BUCKETS:
-                rewrite_reasons.append(f"PRESSURE_TAG:{pts}")
-        for bucket in PRESSURE_TAG_BUCKETS:
-            if f"<<{bucket}_MARKER>>" in combined_text or f"[{bucket}]" in combined_text:
-                tag_code = f"PRESSURE_TAG:{bucket}"
+            if pts in ALL_PRESSURE_TAGS:
+                tag_code = f"PRESSURE_TAG:{pts}"
                 if tag_code not in rewrite_reasons:
                     rewrite_reasons.append(tag_code)
-        if "<<PRESSURE_TAG_MARKER>>" in combined_text and not any(r.startswith("PRESSURE_TAG:") for r in rewrite_reasons):
+        upper_combined = combined_text.upper()
+        for tag in sorted(ALL_PRESSURE_TAGS):
+            if f"<<{tag}_MARKER>>" in upper_combined or f"[{tag}]" in upper_combined:
+                tag_code = f"PRESSURE_TAG:{tag}"
+                if tag_code not in rewrite_reasons:
+                    rewrite_reasons.append(tag_code)
+        if "<<PRESSURE_TAG_MARKER>>" in upper_combined and not any(r.startswith("PRESSURE_TAG:") for r in rewrite_reasons):
             rewrite_reasons.append("PRESSURE_TAG:QUARREL_LEVERAGE")
 
         fmarkers = lexicon_info.get("feigned_climax_markers") or []

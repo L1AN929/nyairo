@@ -472,6 +472,19 @@ def _empty_raw_state() -> dict[str, Any]:
 def _load_state_readonly(root: Path | str) -> tuple[bool, dict[str, Any]]:
     """100% zero-write read of the persisted state (no mkdir, temp file or mtime touch)."""
 
+    cur = Path(root)
+    try:
+        if cur.is_symlink():
+            raise V08EchoesError(503, "CORRUPT_STATE_FILE", "State root is a symlink")
+        for seg in STATE_REL_PATH:
+            cur = cur / seg
+            if cur.is_symlink():
+                raise V08EchoesError(503, "CORRUPT_STATE_FILE", f"State path segment is a symlink: {seg}")
+    except V08EchoesError:
+        raise
+    except OSError as exc:
+        raise V08EchoesError(503, "CORRUPT_STATE_FILE", f"Cannot inspect echoes state path: {exc}") from exc
+
     path = _state_file_path(root)
     if not path.exists():
         return False, _empty_raw_state()
@@ -1026,6 +1039,8 @@ def match_situational_echoes_zero_write(
     active_refs: Sequence[str] = (),
     include_private: bool = False,
     now_iso: Optional[str] = None,
+    suppress_unmatched_fallback: bool = False,
+    recently_surfaced_ids: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Return bounded situational echoes without touching disk or calling a model."""
 
@@ -1036,10 +1051,17 @@ def match_situational_echoes_zero_write(
     now_dt = _parse_iso_utc(now_text) or datetime.now(timezone.utc)
     text_norm = _norm_text(incoming_text)
     refs_norm = {_norm_text(ref) for ref in (active_refs or ()) if _norm_text(ref)}
+    cooldown_ids = {
+        str(item_id).strip()
+        for item_id in (recently_surfaced_ids or ())
+        if str(item_id or "").strip()
+    }
 
     matched_idioms: list[dict[str, Any]] = []
     for row in _rows(state, "shared_idioms"):
         if str(row.get("status") or "") not in ("confirmed", "proposed"):
+            continue
+        if cooldown_ids and str(row.get("idiom_id") or "").strip() in cooldown_ids:
             continue
         if not _idiom_gate(row, actor_side=actor_side, now_iso=now_text)["allowed_attention"]:
             continue
@@ -1051,6 +1073,11 @@ def match_situational_echoes_zero_write(
     matched_questions: list[dict[str, Any]] = []
     for row in _rows(state, "future_self_questions"):
         if str(row.get("status") or "") != "open":
+            continue
+        if cooldown_ids and (
+            str(row.get("question_id") or "").strip() in cooldown_ids
+            or str(row.get("anchor_ref") or "").strip() in cooldown_ids
+        ):
             continue
         if not _content_gate(
             row, actor_side=actor_side, now_iso=now_text
@@ -1069,6 +1096,13 @@ def match_situational_echoes_zero_write(
         row
         for row in _rows(state, "memory_reinterpretations")
         if _content_gate(row, actor_side=actor_side, now_iso=now_text)["allowed_attention"]
+        and not (
+            cooldown_ids
+            and (
+                str(row.get("reinterpretation_id") or "").strip() in cooldown_ids
+                or str(row.get("episode_ref") or "").strip() in cooldown_ids
+            )
+        )
     ]
     matched_reinterpretations: list[dict[str, Any]] = []
     for row in candidate_reinterpretations:
@@ -1082,7 +1116,12 @@ def match_situational_echoes_zero_write(
             hit = _matches_tokens(text_norm, row.get("current_view_cn"))
         if hit:
             matched_reinterpretations.append(copy.deepcopy(row))
-    if not matched_reinterpretations and (text_norm or refs_norm) and candidate_reinterpretations:
+    if (
+        not suppress_unmatched_fallback
+        and not matched_reinterpretations
+        and (text_norm or refs_norm)
+        and candidate_reinterpretations
+    ):
         latest = max(
             candidate_reinterpretations,
             key=lambda row: str(row.get("updated_at") or row.get("created_at") or ""),
@@ -1091,6 +1130,8 @@ def match_situational_echoes_zero_write(
 
     matched_sparks: list[dict[str, Any]] = []
     for row in _rows(state, "style_and_interest_sparks"):
+        if cooldown_ids and str(row.get("spark_id") or "").strip() in cooldown_ids:
+            continue
         if not _content_gate(row, actor_side=actor_side, now_iso=now_text)["allowed_attention"]:
             continue
         if not (row.get("method_validated") is True or str(row.get("status") or "") == "untried"):
@@ -1103,6 +1144,11 @@ def match_situational_echoes_zero_write(
 
     matched_notices: list[dict[str, Any]] = []
     for row in _rows(state, "divergent_notices"):
+        if cooldown_ids and (
+            str(row.get("notice_id") or "").strip() in cooldown_ids
+            or str(row.get("target_ref") or "").strip() in cooldown_ids
+        ):
+            continue
         target_ref = _norm_text(row.get("target_ref"))
         hit = target_ref in refs_norm or _mentions(text_norm, row.get("target_ref"))
         if not hit:
@@ -1247,12 +1293,18 @@ def _handle_plant_future_question(
     anchor_ref = _require_str(payload.get("anchor_ref"), "anchor_ref", min_len=1, max_len=96)
     keywords = _require_keywords(payload.get("keywords"))
     visibility = _optional_enum(payload.get("visibility"), "visibility", VISIBILITIES, default="private")
+    anchor_version_id = _optional_str(
+        payload.get("anchor_version_id"), "anchor_version_id", max_len=64
+    )
+
+    attached_side = "work_back_face" if anchor_kind == "work" else "anchor_back"
 
     row = {
         "question_id": _allocate_id(state, "fq", question_cn, anchor_kind, anchor_ref),
         "question_cn": question_cn,
         "anchor_kind": anchor_kind,
         "anchor_ref": anchor_ref,
+        "anchor_version_id": anchor_version_id or None,
         "keywords": keywords,
         "visibility": visibility,
         "status": "open",
@@ -1260,6 +1312,9 @@ def _handle_plant_future_question(
         "revisited_at": None,
         "resolution": None,
         "note_cn": "",
+        "attached_side": attached_side,
+        "has_red_dot": False,
+        "nag_daily": False,
     }
     _attach_content_envelope(
         row,
@@ -1294,15 +1349,35 @@ def _handle_revisit_future_question(
         row["status"] = "open"
 
 
+def _build_compact_cue(phrase: str, meaning_cn: str) -> str:
+    """Build a compact cue strictly < 100 UTF-8 bytes with truncation protection."""
+    raw = f"{phrase}: {meaning_cn}"
+    encoded = raw.encode("utf-8")
+    if len(encoded) < 100:
+        return raw
+    # Truncate to < 100 bytes safely (never split a multi-byte character).
+    truncated = encoded[:99]
+    return truncated.decode("utf-8", errors="ignore").rstrip()
+
+
 def _handle_propose_shared_idiom(
     state: dict[str, Any], payload: Mapping[str, Any], actor_side: str, obs_iso: str
 ) -> None:
     phrase = _require_str(payload.get("phrase"), "phrase", min_len=2, max_len=24)
+    # Validate phrase UTF-8 byte length <= 48 (compatible with 20-40 char meaning_cn tests).
+    if len(phrase.encode("utf-8")) > 48:
+        raise V08ValidationError(
+            "INVALID_FIELDS",
+            "Field 'phrase' must be <= 48 UTF-8 bytes",
+        )
     meaning_cn = _require_str(payload.get("meaning_cn"), "meaning_cn", min_len=2, max_len=120)
     origin_summary_cn = _require_str(
         payload.get("origin_summary_cn"), "origin_summary_cn", min_len=2, max_len=140
     )
     origin_ref = _optional_str(payload.get("origin_ref"), "origin_ref", max_len=96)
+
+    compact_cue = _build_compact_cue(phrase, meaning_cn)
+    assert len(compact_cue.encode("utf-8")) < 100  # invariant: < 100B
 
     row = {
         "idiom_id": _allocate_id(state, "idiom", phrase, meaning_cn),
@@ -1316,6 +1391,11 @@ def _handle_propose_shared_idiom(
         "confirmed_at": None,
         "faded_at": None,
         "created_at": obs_iso,
+        "compact_cue": compact_cue,
+        "compact_bytes": len(compact_cue.encode("utf-8")),
+        "obligation_free": True,
+        "neighborhood_isolated": True,
+        "public_npc_visible": False,
     }
     _attach_content_envelope(
         row,
@@ -2205,6 +2285,101 @@ def _apply_emergent_echoes_mutation_locked(
     )
 
 
+def _load_forget_barrier_zero_write(root: Path | str) -> tuple[Optional[Any], dict[str, Any]]:
+    try:
+        try:
+            from . import v02_representation_lease_forget as _rlf
+        except ImportError:
+            import v02_representation_lease_forget as _rlf  # type: ignore[no-redef]
+        barrier = _rlf.load_unified_forget_barrier_readonly(root)
+        if isinstance(barrier, Mapping):
+            return _rlf, dict(barrier)
+        return _rlf, {"fail_closed": True, "reason_code": "INVALID_BARRIER"}
+    except Exception:
+        return None, {"fail_closed": True, "reason_code": "BARRIER_LOAD_ERROR"}
+
+
+def _is_forget_blocked_zero_write(rlf_mod: Optional[Any], entity: Any, barrier: Mapping[str, Any]) -> bool:
+    if bool(barrier.get("fail_closed")):
+        return True
+    if rlf_mod is None:
+        return False
+    check_fn = getattr(rlf_mod, "is_entity_forget_blocked", None)
+    if not callable(check_fn):
+        return False
+    try:
+        return bool(check_fn(entity, barrier))
+    except Exception:
+        return True
+
+
+def match_work_back_questions_zero_write(
+    root: Path | str,
+    *,
+    work_ref: str,
+    version_id: str = "",
+    include_private: bool = False,
+    now_iso: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    """100% zero-write: match future questions attached to a work's back face.
+
+    When ``include_private=False`` only ``visibility == "shared"`` rows are
+    returned.  Private questions never leak -- the result list simply omits them.
+    Respects the Unified Forget Barrier: state file missing/corrupt -> empty list
+    (fail_closed).
+    """
+    ref = str(work_ref or "").strip()
+    if not ref:
+        return []
+    rlf_mod, barrier = _load_forget_barrier_zero_write(root)
+    if bool(barrier.get("fail_closed")):
+        return []
+    if _is_forget_blocked_zero_write(rlf_mod, ref, barrier):
+        return []
+    try:
+        exists, state = _load_state_readonly(root)
+    except Exception:
+        return []  # Forget Barrier: fail_closed
+    if not exists:
+        return []
+
+    now_text = _now_iso_str(now_iso)
+    actor_side = "subject" if include_private else "partner"
+    matched: list[dict[str, Any]] = []
+    for row in _rows(state, "future_self_questions"):
+        if str(row.get("status") or "") != "open":
+            continue
+        if str(row.get("anchor_kind") or "") != "work":
+            continue
+        # Check work_ref match.
+        row_anchor = str(row.get("anchor_ref") or "")
+        if row_anchor != ref:
+            continue
+        qid = str(row.get("question_id") or "").strip()
+        if _is_forget_blocked_zero_write(rlf_mod, row, barrier) or (
+            qid and _is_forget_blocked_zero_write(rlf_mod, qid, barrier)
+        ):
+            continue
+        # If caller specifies version_id, match against row's anchor_version_id
+        # or accept rows from the same work chain (no version = matches all).
+        if version_id:
+            row_vid = str(row.get("anchor_version_id") or "")
+            if row_vid and row_vid != version_id:
+                continue
+        # Privacy gate: when not including private, only return shared rows.
+        row_vis = str(row.get("visibility") or "private")
+        if not include_private and row_vis != "shared":
+            continue
+        # Content gate (respects withdrawn / sealed / expired).
+        gate = _content_gate(row, actor_side=actor_side, now_iso=now_text)
+        if not gate["allowed_read"]:
+            continue
+        hit = copy.deepcopy(row)
+        hit["has_red_dot"] = False
+        matched.append(hit)
+    return matched
+
+
 __all__ = [
     "ANCHOR_KINDS",
     "CRAFT_OUTCOMES",
@@ -2256,4 +2431,5 @@ __all__ = [
     "project_emergent_echoes_zero_write",
     "read_character_identity_zero_write",
     "read_emergent_echoes_zero_write",
+    "match_work_back_questions_zero_write",
 ]

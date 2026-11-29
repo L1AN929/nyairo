@@ -47,11 +47,12 @@ and no Decision can be fabricated.
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 import activity_admission as adm
 import activity_continuity as ac
@@ -233,6 +234,286 @@ def resolve_state_root(state_root: Path | str | None = None, *, install_root=Non
 def production_cutover_requested(env: Optional[Mapping[str, str]] = None) -> bool:
     src = os.environ if env is None else env
     return str(src.get(ENV_PRODUCTION_CUTOVER, "off")).strip().lower() == "canonical"
+
+
+# --------------------------------------------------------------------------------------
+# V-C Forget barrier consistency on startup / backup restore
+# --------------------------------------------------------------------------------------
+
+#: JSON state documents that can arrive from an older backup.  Each entry is
+#: ``(relative_path, collection_paths)``; a collection is a mapping keyed by identity or
+#: a list of records.  Only these known collections are touched -- never arbitrary keys.
+VC_FORGET_STATE_TARGETS: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = (
+    ("memory/v02_recall_projection_state.json", (("memories",),)),
+    ("state/v02_autobiography_skill_provenance.json", (("autobiography", "episodes"),)),
+    ("state/v02_midscale_ecology.json", (("absence_observations",),)),
+)
+
+_VC_IDENTITY_FIELDS: tuple[str, ...] = (
+    "memory_id", "episode_id", "source_ref", "source_episode_id",
+    "observation_id", "item_id", "spark_id", "artifact_id", "derivation_id", "id",
+)
+_VC_IDENTITY_LIST_FIELDS: tuple[str, ...] = ("source_refs", "provenance_refs", "evidence_refs")
+
+
+def _life_scripts_on_path() -> None:
+    for entry in (str(Path(__file__).resolve().parent),):
+        if entry not in sys.path:
+            sys.path.insert(0, entry)
+
+
+def _load_vc_forget_barrier(day_root: Path) -> Optional[Mapping[str, Any]]:
+    """Load the unified V-C Forget barrier, or ``None`` when the helper is absent."""
+
+    _life_scripts_on_path()
+    try:
+        try:
+            from components.life.scripts import v02_representation_lease_forget as rlf
+        except ImportError:
+            import v02_representation_lease_forget as rlf  # type: ignore[no-redef]
+        barrier = rlf.load_unified_forget_barrier_readonly(day_root)
+        return barrier if isinstance(barrier, Mapping) else None
+    except Exception:
+        return None
+
+
+def _vc_suffix_probes(candidate: str) -> Iterable[str]:
+    text = str(candidate or "").strip()
+    if not text:
+        return ()
+    probes = [text]
+    if ":" in text:
+        for part in text.split(":"):
+            tail = part.strip()
+            if len(tail) >= 2 and tail not in probes:
+                probes.append(tail)
+        last = text.rsplit(":", 1)[1].strip()
+        if len(last) >= 2 and last not in probes:
+            probes.append(last)
+    return tuple(probes)
+
+
+def _vc_identifier_blocked(identifier: Any, barrier: Mapping[str, Any]) -> bool:
+    """True when one identity hits a tombstone, hold, HMAC digest, V-C seal or native block."""
+
+    text = str(identifier or "").strip()
+    if not text or barrier.get("fail_closed"):
+        return False
+    _life_scripts_on_path()
+    try:
+        try:
+            from components.life.scripts import v02_representation_lease_forget as rlf
+        except ImportError:
+            import v02_representation_lease_forget as rlf  # type: ignore[no-redef]
+        if rlf.is_entity_forget_blocked(text, barrier):
+            return True
+    except Exception:
+        pass
+    blocked = {str(item) for item in (barrier.get("blocked_ids") or ())}
+    for probe in _vc_suffix_probes(text):
+        if probe in blocked:
+            return True
+    return False
+
+
+def _vc_entry_blocked(entry: Any, key: Any, barrier: Mapping[str, Any]) -> bool:
+    if _vc_identifier_blocked(key, barrier):
+        return True
+    if not isinstance(entry, Mapping):
+        return False
+    for field in _VC_IDENTITY_FIELDS:
+        if _vc_identifier_blocked(entry.get(field), barrier):
+            return True
+    for field in _VC_IDENTITY_LIST_FIELDS:
+        values = entry.get(field)
+        if isinstance(values, (list, tuple)):
+            for value in values:
+                if _vc_identifier_blocked(value, barrier):
+                    return True
+    return False
+
+
+def _vc_prune_collection(
+    document: Any,
+    collection_path: tuple[str, ...],
+    barrier: Mapping[str, Any],
+    rel_path: str,
+    removed: list[dict[str, Any]],
+) -> bool:
+    node = document
+    for part in collection_path[:-1]:
+        if not isinstance(node, Mapping):
+            return False
+        node = node.get(part)
+    if not isinstance(node, dict):
+        return False
+    leaf_key = collection_path[-1]
+    leaf = node.get(leaf_key)
+    changed = False
+    if isinstance(leaf, dict):
+        for key in list(leaf.keys()):
+            if _vc_entry_blocked(leaf.get(key), key, barrier):
+                removed.append({"file": rel_path, "collection": ".".join(collection_path), "id": str(key)})
+                del leaf[key]
+                changed = True
+    elif isinstance(leaf, list):
+        survivors = []
+        for item in leaf:
+            if _vc_entry_blocked(item, None, barrier):
+                identity = ""
+                if isinstance(item, Mapping):
+                    identity = str(
+                        item.get("memory_id") or item.get("episode_id")
+                        or item.get("observation_id") or item.get("item_id") or ""
+                    )
+                removed.append({"file": rel_path, "collection": ".".join(collection_path), "id": identity})
+                changed = True
+            else:
+                survivors.append(item)
+        if changed:
+            node[leaf_key] = survivors
+    return changed
+
+
+def _vc_state_roots(day_root: Path, state_root: Optional[Path]) -> list[Path]:
+    roots: list[Path] = []
+    for candidate in (day_root, state_root, state_root.parent if state_root else None):
+        if candidate is None:
+            continue
+        path = Path(candidate)
+        if path not in roots:
+            roots.append(path)
+    return roots
+
+
+def purge_vc_forgotten_state(
+    day_root: Path | str,
+    *,
+    state_root: Path | str | None = None,
+    apply: bool = True,
+) -> dict[str, Any]:
+    """Filter backup-restored state against the V-C Forget tombstone/barrier ledger.
+
+    Missing optional files are skipped.  A missing helper or a fail-closed integrity
+    barrier never breaks startup and never deletes anything: it returns a named status.
+    """
+
+    day_path = Path(day_root)
+    state_path = Path(state_root) if state_root else None
+    barrier = _load_vc_forget_barrier(day_path)
+    if barrier is None:
+        return {"status": "BARRIER_HELPER_UNAVAILABLE", "barrier_active": False,
+                "fail_closed": False, "removed": [], "files_scanned": [], "applied": False}
+    if barrier.get("fail_closed"):
+        return {"status": "BARRIER_FAIL_CLOSED_NO_PURGE",
+                "barrier_active": bool(barrier.get("barrier_active")),
+                "fail_closed": True, "removed": [], "files_scanned": [], "applied": False}
+    if not barrier.get("barrier_active"):
+        return {"status": "BARRIER_INACTIVE", "barrier_active": False, "fail_closed": False,
+                "removed": [], "files_scanned": [], "applied": False}
+
+    roots = _vc_state_roots(day_path, state_path)
+    removed: list[dict[str, Any]] = []
+    files_scanned: list[str] = []
+    files_changed: list[str] = []
+    for rel_path, collections in VC_FORGET_STATE_TARGETS:
+        source = next((root / rel_path for root in roots if (root / rel_path).is_file()), None)
+        if source is None:
+            continue
+        try:
+            if source.is_symlink():
+                continue
+            document = json.loads(source.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        files_scanned.append(str(source))
+        changed = False
+        for collection_path in collections:
+            changed = _vc_prune_collection(document, collection_path, barrier, rel_path, removed) or changed
+        if not changed:
+            continue
+        files_changed.append(str(source))
+        if apply:
+            tmp_path = source.with_name(source.name + ".vc-forget-" + uuid.uuid4().hex + ".tmp")
+            try:
+                tmp_path.write_text(
+                    json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8",
+                )
+                os.replace(tmp_path, source)
+            except OSError:
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+                files_changed.pop()
+
+    return {
+        "status": "PURGED" if removed else "CLEAN",
+        "barrier_active": True,
+        "fail_closed": False,
+        "removed": removed,
+        "removed_count": len(removed),
+        "files_scanned": files_scanned,
+        "files_changed": files_changed,
+        "applied": bool(apply and removed),
+    }
+
+
+def restore_state_snapshot_with_vc_barrier(
+    day_root: Path | str,
+    rel_path: str,
+    backup_document: Mapping[str, Any],
+    *,
+    state_root: Path | str | None = None,
+    apply: bool = True,
+) -> dict[str, Any]:
+    """Filter one restored backup document, then write it only if it survives clean.
+
+    Used by backup/restore paths that would otherwise resurrect facts already in the
+    Forget tombstone/barrier ledger.  The whole document is dropped (never written) when
+    the barrier itself cannot be read or is fail-closed.
+    """
+
+    day_path = Path(day_root)
+    barrier = _load_vc_forget_barrier(day_path)
+    if barrier is None or barrier.get("fail_closed"):
+        return {"status": "RESTORE_BLOCKED_BY_BARRIER", "written": False,
+                "fail_closed": bool(barrier and barrier.get("fail_closed")), "removed": []}
+    document = json.loads(json.dumps(backup_document, ensure_ascii=False))
+    removed: list[dict[str, Any]] = []
+    changed = False
+    for target_rel, collections in VC_FORGET_STATE_TARGETS:
+        if target_rel != rel_path:
+            continue
+        for collection_path in collections:
+            changed = _vc_prune_collection(document, collection_path, barrier, rel_path, removed) or changed
+    base_root = Path(state_root) if state_root else day_path
+    destination = base_root / rel_path
+    written = False
+    if apply and (changed or not removed):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = destination.with_name(destination.name + ".vc-forget-" + uuid.uuid4().hex + ".tmp")
+        try:
+            tmp_path.write_text(
+                json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(tmp_path, destination)
+            written = True
+        except OSError:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+    return {
+        "status": "RESTORED_FILTERED" if removed else "RESTORED_CLEAN",
+        "written": written,
+        "barrier_active": bool(barrier.get("barrier_active")),
+        "removed": removed,
+        "removed_count": len(removed),
+        "path": str(destination),
+    }
 
 
 # --------------------------------------------------------------------------------------
@@ -904,8 +1185,53 @@ class ProductionLifeRuntime:
         )
         self.read_service = self.coordinator.read_service
         self.startup_reconciler_recovery = self.reconcile_canonical_wal_on_startup()
+        # A state root restored from an older backup may still carry facts that the
+        # Forget tombstone/barrier ledger already holds.  Re-check before serving.
+        self.vc_forget_startup_report = self.enforce_vc_forget_barrier_on_startup()
 
     # -- lifecycle ---------------------------------------------------------------------
+
+    def _resolve_vc_day_root(self) -> Path:
+        """Best-effort day root for the Forget barrier; never raises."""
+
+        try:
+            _repo_root = Path(__file__).resolve().parents[3]
+            _world_scripts = _repo_root / "components" / "world" / "scripts"
+            for _entry in (str(_repo_root), str(_world_scripts)):
+                if _entry not in sys.path:
+                    sys.path.insert(0, _entry)
+            try:
+                from components.world.scripts import instance_paths as _instance_paths
+            except ImportError:
+                import instance_paths as _instance_paths  # type: ignore[no-redef]
+            resolved = _instance_paths.resolve_instance_paths(self.state_root)
+            day_root = Path(getattr(resolved, "day_root", self.state_root))
+            if day_root.exists():
+                return day_root
+        except Exception:
+            pass
+        return self.state_root
+
+    def enforce_vc_forget_barrier_on_startup(self) -> dict[str, Any]:
+        """Purge backup-restored facts already held by the V-C Forget barrier.
+
+        Fail-safe by construction: any missing optional file, missing helper module or
+        fail-closed barrier returns a named report and leaves startup untouched.
+        """
+
+        try:
+            return purge_vc_forgotten_state(
+                self._resolve_vc_day_root(),
+                state_root=self.state_root,
+                apply=True,
+            )
+        except Exception as exc:  # pragma: no cover - defensive boundary
+            return {
+                "status": "STARTUP_CHECK_FAILED",
+                "error_class": type(exc).__name__,
+                "removed": [],
+                "applied": False,
+            }
 
     def reconcile_canonical_wal_on_startup(self) -> dict[str, Any]:
         """Recover any incomplete WAL / reconciler crash state under this same ``state_root`` or enclosing instance."""

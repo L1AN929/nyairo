@@ -1379,7 +1379,7 @@ class TestV02Ch03F001F193MatrixAudit(unittest.TestCase):
         """Audit ADR-012..ADR-036 operational guards and verify P3/P4/P5 reserves stay honestly bounded."""
         self.assertEqual(loop_bridge.LIFE_UPDATE_SURFACES, 37)
         self.assertEqual(len(phone_tool.LIFE_UPDATE_SURFACES), 37)
-        self.assertEqual(lived_context_bridge.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lived_context_bridge.MAX_LIVED_CONTEXT_CHARS, 2800)
 
         cf = car.run_v02_counterfactual_suite(seed=20261118)
         self.assertTrue(cf.get("all_passed", False))

@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -144,12 +145,18 @@ CONSEQUENCE_LEDGER_SCHEMA = "phone.v02_v03.consequence_ledger.v1"
 CONSEQUENCE_LEDGER_FILENAME = "v02_v03_consequence_ledger.json"
 PURCHASE_CUES_FILENAME = "v03_purchase_cues.json"
 DESK_TOMORROW_NOTE_FILENAME = "desk_tomorrow_note.json"
+#: Section 21 dynamic-idempotency receipts (live under ``<day_root>/life``).
+DYNAMIC_CONSUMPTION_RECEIPT_FILENAME = "v09_world_consumption_receipts.json"
+DYNAMIC_EVENT_PARTICIPATION_FILENAME = "v09_world_event_participation.json"
+DYNAMIC_CREATION_RECEIPT_FILENAME = "v09_world_creations_receipts.json"
+DYNAMIC_MILESTONE_SCHEMA = "life.v09.dynamic_world_receipts.v1"
+MAX_DYNAMIC_MILESTONES_PER_SYNC = 6
 
 DEFAULT_TZ = timezone(timedelta(hours=8))
 MAX_LEDGER_RECEIPTS = 128
 MAX_SUMMARY_ITEMS = 12
 LIFE_UPDATE_SURFACES = 37
-MAX_LIVED_CONTEXT_CHARS = 1800
+MAX_LIVED_CONTEXT_CHARS = 2800
 
 # ---------------------------------------------------------------------------
 # v0.8 Wave 2: v0.4 院子晾晒 / 盆栽 / 纸盒手作 / 街角借还 的真实生活候选
@@ -204,6 +211,29 @@ ALLOWED_CONSEQUENCE_ACTORS: frozenset[str] = frozenset({"subject", "her", "life_
 FORGED_RECEIPT_ORIGINS: frozenset[str] = frozenset(
     {"forged", "client_fabricated", "untrusted_prompt", "npc_speech", "external_claim"}
 )
+
+#: F-176: an autobiography domain maps to the real mid-scale ecology step it most
+#: closely corresponds to.  Unknown domains fall back to ``inquiry`` (a bounded,
+#: non-fabricating exploration) instead of claiming craft or practice that did not happen.
+_SPARK_DOMAIN_TO_ECOLOGY_STEP: dict[str, str] = {
+    "reading": "reading",
+    "book": "reading",
+    "inquiry": "inquiry",
+    "research": "inquiry",
+    "craft": "craft",
+    "handcraft": "craft",
+    "workbench": "craft",
+    "painting": "craft",
+    "drawing": "craft",
+    "making": "craft",
+    "outing": "outing",
+    "walk": "outing",
+    "travel": "outing",
+    "share": "share",
+    "relationship": "share",
+    "conversation": "share",
+    "gift": "gift",
+}
 
 ILLNESS_PHASE_FAMILY_MAP: dict[str, str] = {
     "healthy": "healthy",
@@ -2410,7 +2440,7 @@ def _collect_v04_neighborhood_candidates(
                     "place_id": place_id,
                     "quietness_band": "quiet",
                     "impression": f"亲自走过{place_name}，记下此刻的安静与光线。",
-                    # 不替她把私人小册公开给伴侣。
+                    # 不替本人把私人小册公开给伴侣。
                     "shared_with_partner": False,
                 },
                 v04_action_kind="UPDATE_PLACE_BOOKLET",
@@ -3368,6 +3398,8 @@ V09_ACTION_FAMILIES: frozenset[str] = frozenset({
     "commit_blind_choice",
     "reflect_unformed_stance",
     "tidy_custom_shelf_or_tin",
+    "browse_dynamic_shop_item",
+    "attend_dynamic_town_event",
 })
 
 V09_INDOOR_LOW_URGENCY_FAMILIES: frozenset[str] = frozenset({
@@ -3375,6 +3407,9 @@ V09_INDOOR_LOW_URGENCY_FAMILIES: frozenset[str] = frozenset({
     "reflect_unformed_stance",
     "tidy_custom_shelf_or_tin",
 })
+
+MAX_DYNAMIC_SHOP_CANDIDATES: int = 2
+MAX_DYNAMIC_EVENT_CANDIDATES: int = 2
 
 
 def _collect_v09_living_agency_and_world_candidates_zero_write(
@@ -3540,14 +3575,36 @@ def _collect_v09_living_agency_and_world_candidates_zero_write(
                     break
 
                 # 3. reflect_unformed_stance: UNFORMED / TENTATIVE topic matching reading booklet,
-                #    recent receipt, or unevaluated partner persuasion
+                #    recent receipt, or unevaluated partner persuasion; plus Ch.23 finite-horizon
+                #    bounded re-evaluation for FORMED / REVISED ONLY on unevaluated persuasion or
+                #    strictly newer higher-tier counter-evidence.
+                def _is_iso_newer(cand_iso: str, base_iso: str) -> bool:
+                    c_str = str(cand_iso or "").strip()
+                    b_str = str(base_iso or "").strip()
+                    if not c_str:
+                        return False
+                    if not b_str:
+                        return True
+                    c_dt = _parse_iso(c_str)
+                    b_dt = _parse_iso(b_str)
+                    if c_dt is not None and b_dt is not None:
+                        return c_dt > b_dt
+                    return c_str > b_str
+
                 ledger_doc = _read_optional_json_zero_write(_consequence_ledger_path(inst_root)) or {}
                 ledger_receipts = ledger_doc.get("receipts") if isinstance(ledger_doc.get("receipts"), Mapping) else {}
-                recent_evidence_hay: list[tuple[str, str, str]] = []
+                recent_evidence_hay: list[tuple[str, str, str, str]] = []
                 for bk in booklets:
                     bk_id = str(bk.get("catalog_item_id") or "").strip()
                     mp = bk.get("matter_profile") if isinstance(bk.get("matter_profile"), Mapping) else {}
                     bk_tags = bk.get("topic_tags") or mp.get("topic_tags") or ()
+                    bk_ts = str(
+                        bk.get("obtained_at")
+                        or bk.get("acquired_at")
+                        or bk.get("updated_at")
+                        or bk.get("created_at")
+                        or ""
+                    ).strip()
                     bk_text = " ".join([
                         str(bk.get("name_cn") or bk.get("name") or ""),
                         str(bk.get("argument_thesis_cn") or mp.get("argument_thesis_cn") or ""),
@@ -3555,15 +3612,47 @@ def _collect_v09_living_agency_and_world_candidates_zero_write(
                         " ".join(str(t) for t in bk_tags),
                     ]).lower()
                     if bk_id and bk_text.strip():
-                        recent_evidence_hay.append(("read_knowledge", bk_id, bk_text))
+                        recent_evidence_hay.append(("read_knowledge", bk_id, bk_text, bk_ts))
+                enc_doc = _read_optional_json_zero_write(inst_root / "phone" / "v03_encounters.json")
+                if isinstance(enc_doc, Mapping):
+                    for enc_key in ("encounters", "shared_materials"):
+                        raw_enc_rows = enc_doc.get(enc_key)
+                        enc_iter = (
+                            raw_enc_rows.values()
+                            if isinstance(raw_enc_rows, Mapping)
+                            else (raw_enc_rows if isinstance(raw_enc_rows, list) else ())
+                        )
+                        for erow in enc_iter:
+                            if not isinstance(erow, Mapping):
+                                continue
+                            eref = str(
+                                erow.get("material_id")
+                                or erow.get("encounter_id")
+                                or erow.get("target_ref")
+                                or ""
+                            ).strip()
+                            ets = str(erow.get("updated_at") or erow.get("recorded_at") or erow.get("created_at") or "").strip()
+                            etext = " ".join([
+                                str(erow.get("title") or erow.get("title_cn") or ""),
+                                str(erow.get("topic") or erow.get("topic_cn") or ""),
+                                str(erow.get("summary") or erow.get("note") or erow.get("nuanced_note") or ""),
+                            ]).lower()
+                            if eref and etext.strip():
+                                recent_evidence_hay.append(("read_knowledge", eref, etext, ets))
                 for r_key, r_val in list(ledger_receipts.items())[-12:]:
                     if not isinstance(r_val, Mapping):
                         continue
                     r_res = r_val.get("result") if isinstance(r_val.get("result"), Mapping) else {}
                     r_ref = str(r_res.get("receipt_ref") or r_key).strip()
+                    r_ts = str(
+                        r_val.get("settled_at")
+                        or r_res.get("settled_at")
+                        or r_res.get("observed_at")
+                        or ""
+                    ).strip()
                     r_text = json.dumps(r_res, ensure_ascii=False).lower()
                     if r_ref:
-                        recent_evidence_hay.append(("firsthand_lived", r_ref, r_text))
+                        recent_evidence_hay.append(("firsthand_lived", r_ref, r_text, r_ts))
 
                 active_raw_text = " ".join(
                     str(d.get("title_hint") or "") + " " + str(d.get("topic_key") or "")
@@ -3575,7 +3664,7 @@ def _collect_v09_living_agency_and_world_candidates_zero_write(
                     if not isinstance(st, Mapping):
                         continue
                     st_status = str(st.get("status") or "").upper()
-                    if st_status not in ("UNFORMED", "TENTATIVE"):
+                    if st_status not in ("UNFORMED", "TENTATIVE", "FORMED", "REVISED"):
                         continue
                     stance_id = str(st.get("stance_id") or "").strip()
                     if not stance_id or _is_rlf_blocked(st, forget_barrier) or _is_rlf_blocked(stance_id, forget_barrier):
@@ -3587,33 +3676,66 @@ def _collect_v09_living_agency_and_world_candidates_zero_write(
                         for tok in re.split(r"[\s,，、。;；:：()（）「」<>【】/_-]+", f"{topic_cn} {topic_key}".lower())
                         if len(tok) >= 2
                     ]
-                    matched_tier = ""
-                    matched_ref = ""
-                    for ev_tier, ev_ref, ev_hay in recent_evidence_hay:
-                        if any(tok in ev_hay for tok in toks) or (topic_cn and topic_cn.lower() in ev_hay):
-                            matched_tier = ev_tier
-                            matched_ref = ev_ref
-                            break
                     uneval_pers = [
                         p
                         for p in (st.get("partner_persuasions") or ())
                         if isinstance(p, Mapping) and not p.get("evaluated")
                     ]
-                    if not matched_ref and uneval_pers:
-                        matched_tier = "partner_heard"
-                        matched_ref = str(uneval_pers[-1].get("persuasion_id") or "")
-                    if not matched_ref and toks and any(tok in active_raw_text for tok in toks):
-                        matched_tier = "tentative_guess"
-                        matched_ref = f"cue:{stance_id}"
+                    existing_ev_refs = {str(r) for r in (st.get("evidence_refs") or ()) if r}
+                    st_updated_at = str(st.get("updated_at") or st.get("created_at") or "").strip()
+
+                    matched_tier = ""
+                    matched_ref = ""
+                    if st_status in ("UNFORMED", "TENTATIVE"):
+                        for ev_tier, ev_ref, ev_hay, _ev_ts in recent_evidence_hay:
+                            if any(tok in ev_hay for tok in toks) or (topic_cn and topic_cn.lower() in ev_hay):
+                                matched_tier = ev_tier
+                                matched_ref = ev_ref
+                                break
+                        if not matched_ref and uneval_pers:
+                            matched_tier = "partner_heard"
+                            matched_ref = str(uneval_pers[-1].get("persuasion_id") or "")
+                        if not matched_ref and toks and any(tok in active_raw_text for tok in toks):
+                            matched_tier = "tentative_guess"
+                            matched_ref = f"cue:{stance_id}"
+                    else:
+                        # Ch.23 finite-horizon revision: FORMED / REVISED stances NEVER re-spin
+                        # unless (a) unevaluated partner persuasion exists OR (b) newer higher-tier
+                        # counter-evidence not yet in evidence_refs exists.
+                        for ev_tier, ev_ref, ev_hay, ev_ts in recent_evidence_hay:
+                            if ev_tier not in ("read_knowledge", "firsthand_lived"):
+                                continue
+                            if ev_ref in existing_ev_refs:
+                                continue
+                            if not _is_iso_newer(ev_ts, st_updated_at):
+                                continue
+                            if any(tok in ev_hay for tok in toks) or (topic_cn and topic_cn.lower() in ev_hay):
+                                matched_tier = ev_tier
+                                matched_ref = ev_ref
+                                break
+                        if not matched_ref and uneval_pers:
+                            matched_tier = "partner_heard"
+                            matched_ref = str(uneval_pers[-1].get("persuasion_id") or "")
                     if not matched_ref:
                         continue
                     src_ref = f"v09_stance:reflect:{stance_id}"
+                    basis_code = (
+                        "V09_FINITE_HORIZON_STANCE_REVISION_CUE"
+                        if st_status in ("FORMED", "REVISED")
+                        else "V09_UNFORMED_STANCE_EVIDENCE_CUE"
+                    )
+                    target_st_status = (
+                        "REVISED"
+                        if st_status in ("FORMED", "REVISED")
+                        else ("TENTATIVE" if matched_tier in ("tentative_guess", "partner_heard") else "FORMED")
+                    )
+                    uneval_pid = str(uneval_pers[-1].get("persuasion_id") or "") if uneval_pers else ""
                     rec = _make_personal_candidate(
                         slug=f"v09_stance_{_safe_token(stance_id)}",
                         target_ref=src_ref,
                         causal_parent_refs=(src_ref, f"stance:{stance_id}"),
                         provenance_refs=(src_ref, matched_ref),
-                        availability_basis="V09_UNFORMED_STANCE_EVIDENCE_CUE",
+                        availability_basis=basis_code,
                         observed_iso=effective_now_iso,
                     )
                     out.append((
@@ -3626,9 +3748,12 @@ def _collect_v09_living_agency_and_world_candidates_zero_write(
                             "stance_id": stance_id,
                             "topic_cn": topic_cn,
                             "stance_status": st_status,
+                            "target_status": target_st_status,
+                            "has_unevaluated_persuasion": bool(uneval_pers),
+                            "unevaluated_persuasion_id": uneval_pid,
                             "matched_provenance_tier": matched_tier,
                             "matched_evidence_ref": matched_ref,
-                            "availability_basis": "V09_UNFORMED_STANCE_EVIDENCE_CUE",
+                            "availability_basis": basis_code,
                             "provenance_refs": list(rec.provenance_refs),
                             "title_hint": f"借最近线索想想自己的看法：{topic_cn}"[:120],
                             "topic_key": topic_cn[:80],
@@ -3746,6 +3871,277 @@ def _collect_v09_living_agency_and_world_candidates_zero_write(
                 "impulse_purchase": False,
             },
         ))
+
+    # 5. Dynamic catalog shelf items & town events (strictly gated on real catalog file + early_closing)
+    dyn_cat_paths = [inst_root / "world" / "dynamic_content_catalog.json"]
+    try:
+        dyn_resolved = _dynamic_world_catalog().catalog_state_path(inst_root)
+        if dyn_resolved not in dyn_cat_paths:
+            dyn_cat_paths.append(dyn_resolved)
+    except Exception:
+        pass
+    has_real_catalog_file = any(p.is_file() and not p.is_symlink() for p in dyn_cat_paths) and not any(
+        p.is_symlink() for p in dyn_cat_paths
+    )
+    if has_real_catalog_file:
+        try:
+            opp_view = read_dynamic_shop_and_event_opportunities_zero_write(
+                inst_root, now_iso=effective_now_iso
+            )
+        except Exception:
+            opp_view = {}
+        if (
+            isinstance(opp_view, Mapping)
+            and not opp_view.get("barrier_fail_closed")
+            and opp_view.get("source") == "present"
+        ):
+            local_date_str = now_dt.date().isoformat()
+            now_minutes = now_dt.hour * 60 + now_dt.minute
+            weather_now = _read_weather_zero_write(inst_root)
+            rain_now = weather_now in (V04_RAIN_WEATHER | DESIRE_RAIN_STORM_WEATHERS)
+
+            early_closed_stores: set[str] = set()
+            for ev_row in opp_view.get("events") or ():
+                if not isinstance(ev_row, Mapping):
+                    continue
+                if str(ev_row.get("event_kind") or "").strip() != "early_closing":
+                    continue
+                ev_venue = str(ev_row.get("venue_id") or ev_row.get("location_cn") or "").strip().lower()
+                if not ev_venue:
+                    continue
+                ev_date = str(ev_row.get("date_iso") or "").strip()
+                if ev_date and ev_date != local_date_str:
+                    continue
+                closed_from = str(ev_row.get("closed_from_hhmm") or ev_row.get("start_at") or "").strip()
+                if not closed_from:
+                    early_closed_stores.add(ev_venue)
+                    continue
+                closed_dt = _parse_iso(closed_from) if "T" in closed_from else None
+                if closed_dt is not None:
+                    if now_dt >= closed_dt:
+                        early_closed_stores.add(ev_venue)
+                else:
+                    closed_min = _hm_to_minutes_local(closed_from[:5])
+                    if closed_min >= 0 and now_minutes >= closed_min:
+                        early_closed_stores.add(ev_venue)
+
+            consumed_rcpts = _read_dynamic_receipts_zero_write(
+                _dynamic_receipt_path(inst_root, DYNAMIC_CONSUMPTION_RECEIPT_FILENAME)
+            )
+            consumed_today_ids = {
+                str(v.get("item_id") or "").strip()
+                for k, v in consumed_rcpts.items()
+                if isinstance(v, Mapping) and str(k).startswith(f"dyn_item:{local_date_str}:")
+            }
+            event_rcpts = _read_dynamic_receipts_zero_write(
+                _dynamic_receipt_path(inst_root, DYNAMIC_EVENT_PARTICIPATION_FILENAME)
+            )
+
+            shop_emitted = 0
+            for item_row in opp_view.get("shop_items") or ():
+                if shop_emitted >= MAX_DYNAMIC_SHOP_CANDIDATES:
+                    break
+                if not isinstance(item_row, Mapping):
+                    continue
+                if not item_row.get("from_catalog_state", True):
+                    continue
+                item_id = str(item_row.get("item_id") or "").strip()
+                if not item_id or item_id in consumed_today_ids:
+                    continue
+                if _is_rlf_blocked(item_row, forget_barrier) or _is_rlf_blocked(item_id, forget_barrier):
+                    continue
+                stock_rem = int(item_row.get("stock_remaining") or 0)
+                if stock_rem <= 0:
+                    continue
+                store_id = str(item_row.get("store_id") or "").strip()
+                if store_id and store_id.lower() in early_closed_stores:
+                    continue
+                name_cn = str(item_row.get("name_cn") or item_id).strip()
+                price_val = int(item_row.get("price") or item_row.get("price_cents") or 0)
+                tpl_id = str(item_row.get("template_id") or "").strip()
+                keeper_reserved = bool(item_row.get("keeper_reserved"))
+                eff_unlock_via = str(item_row.get("unlocked_by") or item_row.get("unlock_via") or "").strip().lower()
+                eff_swap_ref = str(item_row.get("swap_item_ref") or "").strip()
+                if keeper_reserved:
+                    keeper_unlocked = False
+                    if eff_unlock_via != "cash":
+                        reg_id = str(item_row.get("keeper_regular_id") or "").strip()
+                        raw_exp_refs = item_row.get("keeper_swap_item_refs")
+                        exp_refs = (
+                            list(raw_exp_refs)
+                            if isinstance(raw_exp_refs, Sequence) and not isinstance(raw_exp_refs, (str, bytes))
+                            else None
+                        )
+                        check_via = (
+                            "item_swap"
+                            if (eff_unlock_via == "item_swap" or eff_swap_ref)
+                            else "close_regular_courtesy"
+                        )
+                        try:
+                            try:
+                                from components.world.scripts import v05_living_town_engine as _lt_col
+                            except ImportError:
+                                import v05_living_town_engine as _lt_col  # type: ignore[no-redef]
+                            gate_res = _lt_col.check_keeper_courtesy_or_swap_zero_write(
+                                inst_root,
+                                reg_id,
+                                unlock_via=check_via,
+                                swap_item_ref=eff_swap_ref,
+                                expected_swap_refs=exp_refs,
+                            )
+                            if bool(gate_res.get("allowed")):
+                                keeper_unlocked = True
+                                eff_unlock_via = str(gate_res.get("unlocked_by") or check_via)
+                        except Exception:
+                            keeper_unlocked = False
+                        if not keeper_unlocked and bool(item_row.get("courtesy_unlocked")):
+                            keeper_unlocked = True
+                            eff_unlock_via = eff_unlock_via or "close_regular_courtesy"
+                    if not keeper_unlocked:
+                        continue
+                    price_val = 0
+                src_ref = f"v09_catalog_item:{_safe_token(item_id)}"
+                prov_refs: list[str] = [src_ref]
+                if store_id:
+                    prov_refs.append(f"store:{_safe_token(store_id)}")
+                rec = _make_personal_candidate(
+                    slug=f"v09_shop_{_safe_token(item_id)}",
+                    target_ref=src_ref,
+                    causal_parent_refs=(src_ref,),
+                    provenance_refs=tuple(prov_refs),
+                    availability_basis="V09_DYNAMIC_SHOP_ITEM_IN_STOCK",
+                    observed_iso=effective_now_iso,
+                )
+                item_desc: dict[str, Any] = {
+                    "candidate_id": rec.candidate_id,
+                    "clue_domain": "v09.dynamic_catalog.shop_item",
+                    "action_family": "browse_dynamic_shop_item",
+                    "source_ref": src_ref,
+                    "catalog_item_id": item_id,
+                    "item_id": item_id,
+                    "item_title": name_cn[:80],
+                    "name_cn": name_cn[:80],
+                    "store_id": store_id,
+                    "template_id": tpl_id,
+                    "price": price_val,
+                    "price_cents": price_val,
+                    "stock_remaining": stock_rem,
+                    "aroma_cn": str(item_row.get("aroma_cn") or ""),
+                    "taste_note_cn": str(item_row.get("taste_note_cn") or ""),
+                    "sweetness_cn": str(item_row.get("sweetness_cn") or ""),
+                    "warmth_cn": str(item_row.get("warmth_cn") or ""),
+                    "warmth_effect": str(item_row.get("warmth_effect") or ""),
+                    "ingredients_cn": str(item_row.get("ingredients_cn") or ""),
+                    "availability_basis": "V09_DYNAMIC_SHOP_ITEM_IN_STOCK",
+                    "provenance_refs": list(rec.provenance_refs),
+                    "title_hint": (
+                        f"去{store_id}看看在架的「{name_cn}」"
+                        if store_id
+                        else f"看看店里在架的「{name_cn}」"
+                    )[:120],
+                    "topic_key": name_cn[:80],
+                    "candidate_weight": 0.78,
+                    "zero_debt": True,
+                    "optional": True,
+                    "requires_outing": True,
+                    "strenuous_outing": False,
+                    "creative_intensive": False,
+                    "impulse_purchase": price_val > 0,
+                }
+                if keeper_reserved:
+                    item_desc["keeper_reserved"] = True
+                    item_desc["courtesy_unlocked"] = True
+                    item_desc["unlock_via"] = eff_unlock_via or "close_regular_courtesy"
+                    if eff_swap_ref:
+                        item_desc["swap_item_ref"] = eff_swap_ref
+                if isinstance(item_row.get("reusable_container_spec"), Mapping):
+                    item_desc["reusable_container_spec"] = copy.deepcopy(
+                        dict(item_row["reusable_container_spec"])
+                    )
+                out.append((rec, item_desc))
+                shop_emitted += 1
+
+            ev_emitted = 0
+            for ev_row in opp_view.get("events") or ():
+                if ev_emitted >= MAX_DYNAMIC_EVENT_CANDIDATES:
+                    break
+                if not isinstance(ev_row, Mapping):
+                    continue
+                if not ev_row.get("from_catalog_state", True):
+                    continue
+                ev_id = str(ev_row.get("event_id") or "").strip()
+                ev_kind = str(ev_row.get("event_kind") or "").strip()
+                if not ev_id or ev_kind == "early_closing":
+                    continue
+                if f"{ev_id}:{local_date_str}" in event_rcpts:
+                    continue
+                if _is_rlf_blocked(ev_row, forget_barrier) or _is_rlf_blocked(ev_id, forget_barrier):
+                    continue
+                ev_status = str(ev_row.get("status") or "ANNOUNCED").strip().upper()
+                if ev_status in ("CANCELLED", "CANCELLED_BY_WEATHER", "ENDED", "COMPLETED"):
+                    continue
+                venue_id = str(ev_row.get("venue_id") or ev_row.get("location_cn") or "").strip()
+                if venue_id and venue_id.lower() in early_closed_stores:
+                    continue
+                if rain_now and (bool(ev_row.get("weather_sensitive")) or ev_kind == "porch_market"):
+                    continue
+                end_dt = _parse_iso(ev_row.get("end_at"))
+                if end_dt is not None and now_dt > end_dt:
+                    continue
+                start_dt = _parse_iso(ev_row.get("start_at"))
+                if (
+                    start_dt is not None
+                    and start_dt.date().isoformat() != local_date_str
+                    and (start_dt - now_dt).total_seconds() > 12 * 3600
+                ):
+                    continue
+                title_cn = str(ev_row.get("title_cn") or ev_id).strip()
+                src_ref = f"v09_catalog_event:{_safe_token(ev_id)}"
+                ev_prov: list[str] = [src_ref]
+                if venue_id:
+                    ev_prov.append(f"venue:{_safe_token(venue_id)}")
+                rec = _make_personal_candidate(
+                    slug=f"v09_event_{_safe_token(ev_id)}",
+                    target_ref=src_ref,
+                    causal_parent_refs=(src_ref,),
+                    provenance_refs=tuple(ev_prov),
+                    availability_basis="V09_DYNAMIC_TOWN_EVENT_OPEN",
+                    observed_iso=effective_now_iso,
+                )
+                ev_desc: dict[str, Any] = {
+                    "candidate_id": rec.candidate_id,
+                    "clue_domain": "v09.dynamic_catalog.town_event",
+                    "action_family": "attend_dynamic_town_event",
+                    "source_ref": src_ref,
+                    "event_id": ev_id,
+                    "event_kind": ev_kind,
+                    "template_id": str(ev_row.get("template_id") or ev_kind),
+                    "venue_id": venue_id,
+                    "location_cn": str(ev_row.get("location_cn") or venue_id),
+                    "title_cn": title_cn[:100],
+                    "status": ev_status,
+                    "start_at": ev_row.get("start_at"),
+                    "end_at": ev_row.get("end_at"),
+                    "availability_basis": "V09_DYNAMIC_TOWN_EVENT_OPEN",
+                    "provenance_refs": list(rec.provenance_refs),
+                    "title_hint": f"去参加镇上活动「{title_cn}」"[:120],
+                    "topic_key": title_cn[:80],
+                    "candidate_weight": 0.76,
+                    "zero_debt": True,
+                    "optional": True,
+                    "requires_outing": True,
+                    "strenuous_outing": False,
+                    "creative_intensive": False,
+                    "impulse_purchase": False,
+                }
+                if ev_row.get("featured_catalog_item_id"):
+                    ev_desc["featured_catalog_item_id"] = str(ev_row["featured_catalog_item_id"])[:96]
+                if _is_plain_int(ev_row.get("sample_stock")):
+                    ev_desc["sample_stock"] = int(ev_row["sample_stock"])
+                if isinstance(ev_row.get("swap_titles"), Sequence) and not isinstance(ev_row.get("swap_titles"), (str, bytes)):
+                    ev_desc["swap_titles"] = [str(t)[:48] for t in ev_row["swap_titles"][:8] if str(t).strip()]
+                out.append((rec, ev_desc))
+                ev_emitted += 1
 
     return out
 
@@ -6865,11 +7261,22 @@ def select_deterministic_loop_action(
             in ("decide_partner_item_gift", "post_matured_slow_letter_draft"),
             lambda r: r.get("action_family") == "illness_rest_recovery",
             lambda r: r.get("action_family") in ACUTE_BODY_CARE_FAMILIES,
+            lambda r: r.get("action_family") == "attend_dynamic_town_event"
+            and str(r.get("status") or "ANNOUNCED").upper()
+            not in ("CANCELLED", "CANCELLED_BY_WEATHER", "ENDED", "COMPLETED"),
+            lambda r: r.get("action_family") == "browse_dynamic_shop_item"
+            and int(r.get("stock_remaining") or 0) > 0,
             lambda r: r.get("action_family") in ("revisit_future_question", "settle_spark_attempt"),
             lambda r: r.get("action_family") in ("inspect_room_absence", "explore_autobiography_spark"),
             lambda r: r.get("action_family") == "consider_rescaled_copractice",
             lambda r: r.get("action_family") in ("pursue_autonomous_desire", "pursue_desire_alternative"),
-            lambda r: r.get("action_family") in ("pickup_arrived_commitment", "commit_blind_choice", "reflect_unformed_stance", "tidy_custom_shelf_or_tin"),
+            lambda r: r.get("action_family")
+            in (
+                "pickup_arrived_commitment",
+                "commit_blind_choice",
+                "reflect_unformed_stance",
+                "tidy_custom_shelf_or_tin",
+            ),
             lambda r: r.get("action_family") == "meaningless_idle",
         )
     else:
@@ -6890,6 +7297,12 @@ def select_deterministic_loop_action(
             in ("decide_partner_item_gift", "post_matured_slow_letter_draft"),
             lambda r: r.get("action_family") == "illness_rest_recovery",
             lambda r: r.get("action_family") in ACUTE_BODY_CARE_FAMILIES,
+            # Wave 49: active dynamic town events & fresh seasonal shop items sit at mid-tier priority.
+            lambda r: r.get("action_family") == "attend_dynamic_town_event"
+            and str(r.get("status") or "ANNOUNCED").upper()
+            not in ("CANCELLED", "CANCELLED_BY_WEATHER", "ENDED", "COMPLETED"),
+            lambda r: r.get("action_family") == "browse_dynamic_shop_item"
+            and int(r.get("stock_remaining") or 0) > 0,
             # v0.8 universal matter: a real object combination (cook/eat/chill/clean/observe)
             # is a genuine everyday opportunity, above a merely meaningless idle.
             lambda r: r.get("action_family") == "compose_open_act",
@@ -6902,7 +7315,13 @@ def select_deterministic_loop_action(
             lambda r: r.get("action_family") == "consider_rescaled_copractice",
             # Stage 2: constraint-arbitrated autonomous desires & zero-debt alternatives.
             lambda r: r.get("action_family") in ("pursue_autonomous_desire", "pursue_desire_alternative"),
-            lambda r: r.get("action_family") in ("pickup_arrived_commitment", "commit_blind_choice", "reflect_unformed_stance", "tidy_custom_shelf_or_tin"),
+            lambda r: r.get("action_family")
+            in (
+                "pickup_arrived_commitment",
+                "commit_blind_choice",
+                "reflect_unformed_stance",
+                "tidy_custom_shelf_or_tin",
+            ),
             lambda r: r.get("action_family") == "meaningless_idle",
         )
     fresh_rows = [
@@ -7473,26 +7892,66 @@ def _v02_ref_suffix(raw_ref: str) -> str:
     return text.split(":", 1)[1].strip() if ":" in text else text
 
 
+_TIME_ONLY_INQUIRY_PREFIXES: tuple[str, ...] = (
+    "time_elapsed:",
+    "clock_tick:",
+    "wall_clock:",
+    "idle_wait:",
+    "elapsed:",
+    "check_elapsed:",
+    "passive_wait:",
+)
+_TIME_ONLY_INQUIRY_TRIGGERS: frozenset[str] = frozenset({
+    "time_elapsed",
+    "clock_tick",
+    "elapsed_time",
+    "wall_clock",
+    "timeout",
+    "48h_elapsed",
+    "72h_elapsed",
+    "idle_wait",
+    "passive_wait",
+    "check_elapsed",
+})
+
+
+def _is_time_only_inquiry_note(note_row: Mapping[str, Any]) -> bool:
+    """Return True if an inquiry note row is empty or merely records passive time passage."""
+    note_txt = str(note_row.get("note") or "").strip()
+    if not note_txt:
+        return True
+    src_ref = str(note_row.get("source_ref") or "").strip().lower()
+    if src_ref.startswith(_TIME_ONLY_INQUIRY_PREFIXES) or src_ref in _TIME_ONLY_INQUIRY_TRIGGERS:
+        return True
+    if bool(note_row.get("time_elapsed_only") or note_row.get("time_only") or note_row.get("elapsed_only")):
+        return True
+    return False
+
+
 def _evaluate_inquiry_auto_conclusion(inquiry: Mapping[str, Any]) -> tuple[bool, str]:
     """Determine if an active inquiry should auto-conclude with a strictly grounded summary.
 
-    Triggers ONLY when:
-    - evidence count is still below ``MAX_EVIDENCE_NOTES_PER_INQUIRY`` (so full-capacity
+    Hard anti-fake-epiphany rules (Ch.131 P03):
+    - Pure time passage (48h/72h elapsed, ``opened_at`` age, or inflated ``steps_spent``
+      without real recorded observation notes) MUST NEVER auto-conclude an inquiry.
+    - Requires at least one real, non-time-only recorded evidence note (``len(real_notes) >= 1``),
+      AND total notes still below ``MAX_EVIDENCE_NOTES_PER_INQUIRY`` (so full-capacity
       refusal semantics remain intact), AND
-    - EITHER advancing would hit the final step of ``step_budget`` (``steps_used + 1 >= step_budget``)
-      OR the inquiry already holds ``>= 2`` recorded evidence notes alongside a ``supported``
+    - EITHER advancing with a real new step hits the final step of ``step_budget``
+      (``real_steps >= 1`` and ``real_steps + 1 >= step_budget``)
+      OR the inquiry already holds ``>= 2`` real evidence notes alongside a ``supported``
       or ``plausible`` explanation.
     Returns ``(should_conclude, grounded_conclusion_cn)`` derived strictly from recorded fields.
     """
-    evidence_notes = [n for n in (inquiry.get("evidence_notes") or []) if isinstance(n, Mapping)]
-    if len(evidence_notes) >= 8:
+    all_notes = [n for n in (inquiry.get("evidence_notes") or []) if isinstance(n, Mapping)]
+    if len(all_notes) >= 8:
         return False, ""
 
-    raw_spent = inquiry.get("steps_spent")
-    if isinstance(raw_spent, int) and not isinstance(raw_spent, bool) and raw_spent >= 0:
-        steps_used = raw_spent
-    else:
-        steps_used = len(evidence_notes)
+    evidence_notes = [n for n in all_notes if not _is_time_only_inquiry_note(n)]
+    if not evidence_notes:
+        return False, ""
+
+    steps_used = len(evidence_notes)
 
     raw_budget = inquiry.get("step_budget")
     step_budget = (
@@ -7519,6 +7978,7 @@ def _evaluate_inquiry_auto_conclusion(inquiry: Mapping[str, Any]) -> tuple[bool,
 
     is_final_budget_step = (
         step_budget > 0
+        and steps_used >= 1
         and (steps_used + 1 >= step_budget)
         and (step_budget_explicit or (steps_used + 1 == step_budget))
     )
@@ -7532,16 +7992,13 @@ def _evaluate_inquiry_auto_conclusion(inquiry: Mapping[str, Any]) -> tuple[bool,
         if txt:
             latest_note = txt
             break
+    if not latest_note:
+        return False, ""
 
-    question = str(inquiry.get("question") or inquiry.get("inquiry_id") or "有界探究").strip()
-    if best_exp and latest_note:
+    if best_exp:
         conclusion = f"{best_exp[:160]}（依据：{latest_note[:100]}）"
-    elif best_exp:
-        conclusion = f"基于已有记录收敛：{best_exp[:200]}"
-    elif latest_note:
-        conclusion = f"基于已有观察记录收敛：{latest_note[:200]}"
     else:
-        conclusion = f"基于日常观察收敛：{question[:180]}"
+        conclusion = f"基于已有观察记录收敛：{latest_note[:200]}"
     return True, conclusion[:320]
 
 
@@ -7898,6 +8355,40 @@ def _v02v03_event_from_descriptor(
             "scale_mode": str(desc.get("scale_mode") or "light_relay"),
             "confirmed": True,
         })
+    elif raw_ref.startswith("v02_absence:"):
+        # F-175: inspecting a real, currently-visible absence/mismatch observation.
+        # Only descriptor facts ride the event; the settle owner re-verifies the
+        # observation still exists before acknowledging anything.
+        observation_id = str(
+            desc.get("observation_id") or raw_ref.split(":", 1)[1] or ""
+        ).strip()
+        if not observation_id:
+            return None
+        event.update({
+            "action_kind": "INSPECT_ROOM_ABSENCE",
+            "action_family": family or "inspect_room_absence",
+            "observation_id": observation_id,
+            "item_id": str(desc.get("item_id") or "").strip()[:96],
+            "absence_kind": str(desc.get("absence_kind") or "MISSING_OBJECT").strip(),
+            "expected_place_cn": str(desc.get("expected_place_cn") or "")[:120],
+            "observed_place_cn": str(desc.get("observed_place_cn") or "")[:120],
+            "summary_cn": str(desc.get("summary_cn") or "")[:240],
+        })
+    elif raw_ref.startswith("v02_auto_spark:"):
+        # F-176: gently exploring one opportunity derived from a real episode.
+        opp_id = str(desc.get("opp_id") or raw_ref.split(":", 1)[1] or "").strip()
+        if not opp_id:
+            return None
+        event.update({
+            "action_kind": "EXPLORE_AUTOBIOGRAPHY_SPARK",
+            "action_family": family or "explore_autobiography_spark",
+            "opp_id": opp_id,
+            "source_episode_id": str(desc.get("source_episode_id") or "").strip()[:96],
+            "spark_domain": str(desc.get("domain") or "daily_life").strip()[:80],
+            "spark_outcome": str(desc.get("source_outcome") or "").strip()[:40],
+            "title_cn": str(desc.get("title_hint") or "")[:120],
+            "note_cn": str(desc.get("why_now_cn") or "")[:240],
+        })
     elif raw_ref.startswith("v03_body_care:"):
         care_sub = raw_ref.split(":", 1)[1].strip()
         if care_sub == "hang_outerwear":
@@ -7983,14 +8474,30 @@ def _v02v03_event_from_descriptor(
         stance_id = str(desc.get("stance_id") or raw_ref.split(":", 2)[-1] or "").strip()
         if not stance_id:
             return None
+        matched_ev_ref = str(desc.get("matched_evidence_ref") or "")
+        uneval_pid_ev = str(desc.get("unevaluated_persuasion_id") or "")
+        st_stat_ev = str(desc.get("stance_status") or "")
         event.update({
             "action_kind": "REFLECT_UNFORMED_STANCE",
             "action_family": family or "reflect_unformed_stance",
             "stance_id": stance_id,
             "provenance_tier": str(desc.get("matched_provenance_tier") or "tentative_guess"),
-            "matched_evidence_ref": str(desc.get("matched_evidence_ref") or ""),
+            "matched_evidence_ref": matched_ev_ref,
             "title_cn": str(desc.get("topic_cn") or desc.get("title_hint") or "")[:120],
         })
+        if not did and (matched_ev_ref or uneval_pid_ev):
+            cue_fp = hashlib.sha256(
+                f"{st_stat_ev}|{matched_ev_ref}|{uneval_pid_ev}".encode("utf-8")
+            ).hexdigest()[:10]
+            event["operation_key"] = _v02v03_operation_key(f"{raw_ref}:{cue_fp}", did)
+        if st_stat_ev:
+            event["stance_status"] = st_stat_ev
+        if desc.get("target_status"):
+            event["target_status"] = str(desc["target_status"])
+        if desc.get("has_unevaluated_persuasion"):
+            event["has_unevaluated_persuasion"] = True
+        if uneval_pid_ev:
+            event["unevaluated_persuasion_id"] = uneval_pid_ev
     elif raw_ref.startswith("v09_taxonomy:tidy:"):
         target_id = str(desc.get("target_id") or raw_ref.split(":", 2)[-1] or "").strip()
         if not target_id:
@@ -8002,10 +8509,64 @@ def _v02v03_event_from_descriptor(
             "target_id": target_id,
             "title_cn": str(desc.get("target_title_cn") or desc.get("title_hint") or "")[:120],
         })
+    elif raw_ref.startswith("v09_catalog_item:"):
+        item_id = str(desc.get("catalog_item_id") or desc.get("item_id") or raw_ref.split(":", 1)[-1] or "").strip()
+        if not item_id:
+            return None
+        raw_item_price = desc.get("price_cents") if desc.get("price_cents") is not None else desc.get("price")
+        try:
+            eff_price_cents = max(0, int(raw_item_price or 0))
+        except (TypeError, ValueError):
+            eff_price_cents = 0
+        event.update({
+            "action_kind": "CONSUME_DYNAMIC_CATALOG_ITEM",
+            "action_family": family or "browse_dynamic_shop_item",
+            "catalog_item_id": item_id,
+            "item_id": item_id,
+            "name_cn": str(desc.get("name_cn") or desc.get("item_title") or item_id)[:80],
+            "store_id": str(desc.get("store_id") or "")[:64],
+            "template_id": str(desc.get("template_id") or "")[:48],
+            "price_cents": eff_price_cents,
+            "decrement_stock": True,
+            "aroma_cn": str(desc.get("aroma_cn") or "")[:80],
+            "taste_note_cn": str(desc.get("taste_note_cn") or "")[:120],
+            "sweetness_cn": str(desc.get("sweetness_cn") or "")[:40],
+            "warmth_cn": str(desc.get("warmth_cn") or "")[:40],
+            "warmth_effect": str(desc.get("warmth_effect") or "")[:24],
+            "ingredients_cn": str(desc.get("ingredients_cn") or "")[:120],
+        })
+        if desc.get("unlock_via"):
+            event["unlock_via"] = str(desc["unlock_via"])[:32]
+        if desc.get("swap_item_ref"):
+            event["swap_item_ref"] = str(desc["swap_item_ref"])[:96]
+        if isinstance(desc.get("reusable_container_spec"), Mapping):
+            event["reusable_container_spec"] = copy.deepcopy(dict(desc["reusable_container_spec"]))
+    elif raw_ref.startswith("v09_catalog_event:"):
+        event_id = str(desc.get("event_id") or raw_ref.split(":", 1)[-1] or "").strip()
+        if not event_id:
+            return None
+        event.update({
+            "action_kind": "PARTICIPATE_DYNAMIC_TOWN_EVENT",
+            "action_family": family or "attend_dynamic_town_event",
+            "event_id": event_id,
+            "event_kind": str(desc.get("event_kind") or desc.get("template_id") or "")[:48],
+            "template_id": str(desc.get("template_id") or desc.get("event_kind") or "")[:48],
+            "venue_id": str(desc.get("venue_id") or "")[:64],
+            "location_cn": str(desc.get("location_cn") or desc.get("venue_id") or "")[:64],
+            "title_cn": str(desc.get("title_cn") or event_id)[:100],
+        })
+        if desc.get("featured_catalog_item_id"):
+            event["featured_catalog_item_id"] = str(desc["featured_catalog_item_id"])[:96]
+        if _is_plain_int(desc.get("sample_stock")):
+            event["sample_stock"] = int(desc["sample_stock"])
+        if isinstance(desc.get("swap_titles"), Sequence) and not isinstance(desc.get("swap_titles"), (str, bytes)):
+            event["swap_titles"] = [str(t)[:48] for t in desc["swap_titles"][:8] if str(t).strip()]
+        if desc.get("note_cn"):
+            event["note_cn"] = str(desc["note_cn"])[:120]
     else:
         return None
 
-    event["operation_key"] = _v02v03_operation_key(raw_ref, did)
+    event.setdefault("operation_key", _v02v03_operation_key(raw_ref, did))
     return event
 
 
@@ -8457,6 +9018,102 @@ def _settle_v02_follow_bookstore_bookmark(
     return None
 
 
+def _call_lazy_kwargs(fn: Any, *args: Any, **candidate_kwargs: Any) -> Any:
+    """Invoke a lazy helper forwarding only keyword arguments its signature accepts."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return fn(*args)
+    params = sig.parameters
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return fn(*args, **candidate_kwargs)
+    filtered = {k: v for k, v in candidate_kwargs.items() if k in params}
+    return fn(*args, **filtered)
+
+
+def _apply_dynamic_item_somatic_relief(
+    inst_root: Path,
+    item_doc: Mapping[str, Any],
+    *,
+    op_key: str,
+    effective_now_iso: str,
+    slices_updated: list[str],
+    details: dict[str, Any],
+) -> None:
+    """Apply somatic hunger/thirst relief and optional lazy thermal pulse for dynamic consumables."""
+    tpl = str(item_doc.get("template_id") or "").strip().lower()
+    warmth = str(item_doc.get("warmth_cn") or "").strip()
+    if tpl == "drink_warm":
+        thirst_rel, hunger_rel = 0.28, 0.04
+    elif tpl == "meal_light":
+        hunger_rel, thirst_rel = 0.36, 0.08
+    elif tpl == "snack_portable":
+        hunger_rel, thirst_rel = 0.18, 0.0
+    elif warmth:
+        thirst_rel, hunger_rel = 0.14, 0.0
+    else:
+        return
+
+    somatic_touched = False
+    try:
+        ln_res = somatic_comfort_view.apply_lived_needs_relief(
+            inst_root,
+            hunger_relief=hunger_rel,
+            thirst_relief=thirst_rel,
+            receipt_id=f"dyn_consume:{op_key}"[:96],
+            now_iso=effective_now_iso,
+            auto_initialize=False,
+        )
+        if isinstance(ln_res, Mapping) and bool(ln_res.get("applied") or ln_res.get("ok")):
+            somatic_touched = True
+            details["dyn_lived_needs_relief"] = ln_res
+    except Exception:
+        pass
+
+    thermal_fn = getattr(somatic_comfort_view, "apply_thermal_drink_or_food_pulse", None)
+    if callable(thermal_fn):
+        raw_warmth_eff = str(item_doc.get("warmth_effect") or "").strip().lower()
+        is_cold = any(tok in warmth.lower() for tok in ("冰", "冷", "凉", "cold", "ice", "cool"))
+        if raw_warmth_eff in ("warming", "cooling"):
+            eff_warmth = raw_warmth_eff
+        elif is_cold:
+            eff_warmth = "cooling"
+        elif tpl == "drink_warm" or any(tok in warmth.lower() for tok in ("热", "温", "暖", "warm", "hot")):
+            eff_warmth = "warming"
+        else:
+            eff_warmth = "neutral"
+        pulse_kind = "drink" if tpl == "drink_warm" else ("food" if tpl in ("meal_light", "snack_portable") else "drink")
+        title_str = str(item_doc.get("name_cn") or item_doc.get("title_cn") or "热饮").strip()[:48]
+        try:
+            pulse_res = _call_lazy_kwargs(
+                thermal_fn,
+                inst_root,
+                warmth_effect=eff_warmth,
+                item_title=title_str,
+                freshness=str(item_doc.get("freshness") or "fresh").strip().lower() or "fresh",
+                kind=pulse_kind,
+                item_kind=tpl or pulse_kind,
+                template_id=tpl,
+                title_cn=title_str,
+                warmth_cn=warmth or ("温热" if not is_cold else "清凉"),
+                thermal_state="cold" if eff_warmth == "cooling" else "warm",
+                is_warm=(eff_warmth == "warming"),
+                operation_key=f"dyn_thermal:{op_key}"[:96],
+                receipt_id=f"dyn_thermal:{op_key}"[:96],
+                now_iso=effective_now_iso,
+                auto_initialize=False,
+            )
+            if isinstance(pulse_res, Mapping):
+                details["thermal_drink_food_pulse"] = dict(pulse_res)
+                if pulse_res.get("ok") or pulse_res.get("applied"):
+                    somatic_touched = True
+        except Exception:
+            pass
+
+    if somatic_touched and "body.somatic" not in slices_updated:
+        slices_updated.append("body.somatic")
+
+
 def _settle_v02_strenuous_outing_walk(
     inst_root: Path,
     life_root: Path,
@@ -8531,6 +9188,101 @@ def _settle_v02_strenuous_outing_walk(
         except Exception as exc:  # noqa: BLE001 - a full visit log is reported, not fatal
             details["walk_visit_error"] = f"{type(exc).__name__}: {exc}"[:160]
 
+    # Wave 49: lazy outing transition + elevation fatigue / downhill breeze cues
+    raw_from = str(event.get("from_spot") or "").strip()
+    raw_to = str(event.get("to_spot") or "").strip()
+    transition_pairs: list[tuple[str, str]] = []
+    if raw_from and raw_to and raw_from != raw_to:
+        transition_pairs.append((raw_from, raw_to))
+    elif len(stops) >= 2:
+        for idx_s in range(len(stops) - 1):
+            if stops[idx_s] != stops[idx_s + 1]:
+                transition_pairs.append((stops[idx_s], stops[idx_s + 1]))
+
+    outing_transitions: list[dict[str, Any]] = []
+    body_tags: list[str] = []
+    elevation_cues: list[str] = []
+    total_elev_delta = 0
+    uphill_fatigue_cue_cn = ""
+    downhill_breeze_cue_cn = ""
+    if transition_pairs:
+        try:
+            try:
+                from components.world.scripts import v05_living_town_engine as _lt_walk
+            except ImportError:
+                import v05_living_town_engine as _lt_walk  # type: ignore[no-redef]
+        except Exception:
+            _lt_walk = None  # type: ignore[assignment]
+        trans_fn = getattr(_lt_walk, "record_subject_outing_transition", None) if _lt_walk is not None else None
+        elev_specs = getattr(_lt_walk, "SPOT_ELEVATION_SPECS", {}) if _lt_walk is not None else {}
+        op_walk_base = _safe_token(f"{event.get('operation_key') or 'walk'}_elev", "walk_elev")
+        for idx_p, (f_spot, t_spot) in enumerate(transition_pairs):
+            tr_res: Any = None
+            if callable(trans_fn):
+                try:
+                    tr_res = _call_lazy_kwargs(
+                        trans_fn,
+                        inst_root,
+                        from_spot=f_spot,
+                        to_spot=t_spot,
+                        spot_id=t_spot,
+                        target_spot_id=t_spot,
+                        operation_key=f"{op_walk_base}_{idx_p}"[:96],
+                        now_iso=now_iso,
+                        actor_side="subject",
+                    )
+                except Exception:
+                    tr_res = None
+            step_delta = 0
+            step_tag = ""
+            if isinstance(tr_res, Mapping) and not tr_res.get("skipped"):
+                outing_transitions.append(dict(tr_res))
+                raw_delta = (
+                    tr_res.get("elevation_delta_m")
+                    if tr_res.get("elevation_delta_m") is not None
+                    else tr_res.get("elevation_delta")
+                )
+                if isinstance(raw_delta, int) and not isinstance(raw_delta, bool):
+                    step_delta = int(raw_delta)
+                step_tag = str(tr_res.get("body_tag") or "").strip()
+                if tr_res.get("ok") and "v05_living_town" not in slices_updated:
+                    slices_updated.append("v05_living_town")
+            elif isinstance(elev_specs, Mapping) and f_spot in elev_specs and t_spot in elev_specs:
+                step_delta = int(elev_specs[t_spot].get("elevation_m") or 0) - int(
+                    elev_specs[f_spot].get("elevation_m") or 0
+                )
+                if step_delta > 0:
+                    step_tag = "warmed_slightly_breathless"
+                elif step_delta < 0:
+                    step_tag = "downhill_breeze_in_collar"
+                else:
+                    step_tag = "steady"
+                outing_transitions.append({
+                    "from_spot": f_spot,
+                    "to_spot": t_spot,
+                    "elevation_delta": step_delta,
+                    "body_tag": step_tag,
+                })
+            total_elev_delta += step_delta
+            if step_tag and step_tag not in body_tags:
+                body_tags.append(step_tag)
+            if step_delta > 0 or "breathless" in step_tag or "uphill" in step_tag:
+                if "uphill_fatigue" not in elevation_cues:
+                    elevation_cues.append("uphill_fatigue")
+                if not uphill_fatigue_cue_cn:
+                    uphill_fatigue_cue_cn = str(
+                        (tr_res.get("uphill_fatigue_cue_cn") or tr_res.get("cue_cn") if isinstance(tr_res, Mapping) else "")
+                        or "上坡这段台阶走起来微微费力，呼吸带了点热意"
+                    )[:80]
+            if step_delta < 0 or "downhill" in step_tag or "breeze" in step_tag:
+                if "downhill_breeze" not in elevation_cues:
+                    elevation_cues.append("downhill_breeze")
+                if not downhill_breeze_cue_cn:
+                    downhill_breeze_cue_cn = str(
+                        (tr_res.get("downhill_breeze_cue_cn") or tr_res.get("cue_cn") if isinstance(tr_res, Mapping) else "")
+                        or "下坡时衣领吹进一阵清风，脚步松快了不少"
+                    )[:80]
+
     details["strenuous_outing_walk"] = {
         "route_id": route_id,
         "title": (row or route).get("title"),
@@ -8539,7 +9291,22 @@ def _settle_v02_strenuous_outing_walk(
         "already_current": not changed,
         "visit": visit_entry,
         "decision_id": event.get("decision_id") or None,
+        "elevation_delta": total_elev_delta,
+        "body_tags": body_tags,
+        "elevation_cues": elevation_cues,
+        "uphill_fatigue_cue_cn": uphill_fatigue_cue_cn or None,
+        "downhill_breeze_cue_cn": downhill_breeze_cue_cn or None,
+        "transitions": outing_transitions,
     }
+    if elevation_cues or outing_transitions:
+        details["outing_elevation"] = {
+            "elevation_delta": total_elev_delta,
+            "body_tags": body_tags,
+            "elevation_cues": elevation_cues,
+            "uphill_fatigue_cue_cn": uphill_fatigue_cue_cn or None,
+            "downhill_breeze_cue_cn": downhill_breeze_cue_cn or None,
+            "transitions": outing_transitions,
+        }
     return None
 
 
@@ -8702,6 +9469,51 @@ def _settle_v02_advance_bounded_inquiry(
     marker = _v02_decision_marker(event.get("decision_id"))
     op_key = str(event.get("operation_key") or "").strip()
     raw_conclusion = str(event.get("conclusion") or "").strip()
+    explicit_note = str(
+        event.get("note")
+        or event.get("clue_note_cn")
+        or event.get("evidence_note_cn")
+        or ""
+    ).strip()
+    explicit_ev_ref = str(event.get("evidence_ref") or "").strip()
+    raw_src_ref = str(event.get("source_ref") or "").strip()
+    trigger_tok = str(
+        event.get("trigger")
+        or event.get("advance_trigger")
+        or event.get("mode")
+        or ""
+    ).strip().lower()
+
+    # Ch.131 P03 hard guard: pure time passage without real new observation/evidence
+    # MUST NEVER advance or conclude an inquiry (zero fake epiphanies).
+    explicit_time_only_flag = (
+        event.get("time_elapsed_only") is True
+        or event.get("time_only") is True
+        or event.get("elapsed_only") is True
+        or event.get("idle_noop") is True
+        or event.get("check_elapsed") is True
+        or event.get("auto_epiphany") is True
+        or trigger_tok in _TIME_ONLY_INQUIRY_TRIGGERS
+        or raw_src_ref.lower().startswith(_TIME_ONLY_INQUIRY_PREFIXES)
+    )
+    if (explicit_time_only_flag and not explicit_ev_ref) or (
+        (event.get("elapsed_hours") is not None or event.get("hours_elapsed") is not None)
+        and not explicit_note
+        and not explicit_ev_ref
+    ):
+        return _v02_refuse(
+            "FAKE_EPIPHANY_BLOCKED_NO_NEW_EVIDENCE",
+            inquiry_id=inquiry_id,
+            fake_epiphany_blocked=True,
+            detail="纯时间流逝且无真实新增观察或证据，禁止推进或假顿悟",
+        )
+
+    real_prior_notes = [
+        n
+        for n in (target.get("evidence_notes") or [])
+        if isinstance(n, Mapping) and not _is_time_only_inquiry_note(n)
+    ]
+
     auto_conclude = False
     grounded_conclusion = ""
     if event.get("conclude") is not False:
@@ -8709,7 +9521,14 @@ def _settle_v02_advance_bounded_inquiry(
     wants_conclude = bool(event.get("conclude") is True) or bool(raw_conclusion) or auto_conclude
 
     if wants_conclude:
-        optional_note = str(event.get("note") or "").strip()
+        if not real_prior_notes and not explicit_note and not explicit_ev_ref:
+            return _v02_refuse(
+                "FAKE_EPIPHANY_BLOCKED_NO_NEW_EVIDENCE",
+                inquiry_id=inquiry_id,
+                fake_epiphany_blocked=True,
+                detail="尚无真实观察或证据记录，禁止凭空完结或假顿悟",
+            )
+        optional_note = explicit_note or (f"核对实证线索：{explicit_ev_ref}" if explicit_ev_ref else "")
         raw_spent = target.get("steps_spent")
         cur_steps = (
             int(raw_spent)
@@ -8725,7 +9544,9 @@ def _settle_v02_advance_bounded_inquiry(
                 "action": "record_inquiry_evidence",
                 "inquiry_id": inquiry_id,
                 "note": optional_note[:320],
-                "source_ref": str(event.get("source_ref") or f"daily_loop:{marker or 'round'}").strip()[:240],
+                "source_ref": str(
+                    explicit_ev_ref or raw_src_ref or f"daily_loop:{marker or 'round'}"
+                ).strip()[:240],
             }
             if op_key:
                 ev_payload["operation_key"] = f"{op_key}:ev"[:128]
@@ -8739,7 +9560,7 @@ def _settle_v02_advance_bounded_inquiry(
         conclusion_text = (
             raw_conclusion
             or grounded_conclusion
-            or f"基于日常观察收敛：{str(target.get('question') or inquiry_id)[:180]}"
+            or f"基于观察实证收敛：{optional_note[:180] or str((real_prior_notes[-1] if real_prior_notes else {}).get('note') or '')[:180]}"
         )
         conclude_payload: dict[str, Any] = {
             "action": "conclude_or_stop_inquiry",
@@ -8785,8 +9606,33 @@ def _settle_v02_advance_bounded_inquiry(
         }
         return None
 
-    note = "日常回合真实观察记录" + (f"〔{marker}〕" if marker else "")
-    source_ref = "daily_loop:" + (marker or "round")
+    has_concrete_src = bool(raw_src_ref) and not raw_src_ref.startswith("v02_inquiry:")
+    if not explicit_note and not explicit_ev_ref and not marker and not has_concrete_src:
+        return _v02_refuse(
+            "FAKE_EPIPHANY_BLOCKED_NO_NEW_EVIDENCE",
+            inquiry_id=inquiry_id,
+            fake_epiphany_blocked=True,
+            detail="缺少真实观察记录或当轮决策依据，禁止仅凭时间推进有界探究",
+        )
+
+    note = (
+        explicit_note[:320]
+        if explicit_note
+        else (
+            f"核对实证线索：{explicit_ev_ref}"[:320]
+            if explicit_ev_ref
+            else ("日常回合真实观察记录" + (f"〔{marker}〕" if marker else ""))
+        )
+    )
+    source_ref = (
+        explicit_ev_ref[:240]
+        if explicit_ev_ref
+        else (
+            raw_src_ref[:240]
+            if has_concrete_src
+            else ("daily_loop:" + (marker or "round"))
+        )
+    )
     payload: dict[str, Any] = {
         "action": "record_inquiry_evidence",
         "inquiry_id": inquiry_id,
@@ -10964,6 +11810,516 @@ def _verify_authoritative_owner_receipt_zero_write(
     return True, "SYNTHETIC_COMPAT_ACCEPTED"
 
 
+def _try_kitchen_consumption(
+    inst_root: Path,
+    *,
+    action_kind: str,
+    operation_key: str,
+    now_iso: str,
+) -> Optional[dict[str, Any]]:
+    """Consume ready kitchen dishes or brew/cook from pantry for warm hydration / a meal.
+
+    Returns ``None`` when the kitchen state file is absent (caller keeps the direct
+    somatic fallback), and a mapping with ``ok`` describing whether the kitchen path
+    actually supplied the drink/food. Any error is swallowed by the caller into the
+    somatic fallback so a kitchen fault never blocks body care.
+    """
+
+    try:
+        state_path = v03_embodied_social_view.v03_embodied_social_state_path(inst_root)
+    except Exception:
+        return None
+    if state_path.is_symlink() or not state_path.is_file():
+        return None
+
+    wanting_drink = action_kind == "WARM_HYDRATION"
+    serving_kind = "drink" if wanting_drink else "meal"
+    preferred_categories = (
+        {"tea_and_drink"} if wanting_drink else {"staple", "protein", "produce"}
+    )
+    try:
+        status, body = v03_embodied_social_view.read_v03_embodied_social_view(
+            inst_root,
+            has_subject_capability=True,
+            now_iso=now_iso,
+        )
+    except Exception:
+        return {"ok": False, "reason": "KITCHEN_READ_FAILED"}
+    if status != 200 or not isinstance(body, Mapping):
+        return {"ok": False, "reason": "KITCHEN_READ_FAILED"}
+
+    data = body.get("data") if isinstance(body.get("data"), Mapping) else body
+    kitchen = data.get("kitchen") if isinstance(data.get("kitchen"), Mapping) else {}
+    raw_dishes = kitchen.get("cooked_dishes")
+    dishes = raw_dishes if isinstance(raw_dishes, (list, tuple)) else []
+
+    dish_id: Optional[str] = None
+    source = "existing_dish"
+    for dish in dishes:
+        if not isinstance(dish, Mapping):
+            continue
+        if str(dish.get("serving_kind") or "") != serving_kind:
+            continue
+        if dish.get("status") in ("empty", "discarded"):
+            continue
+        if bool(dish.get("spoiled")) or bool(dish.get("needs_reheat")):
+            continue
+        if not bool(dish.get("edible_now")):
+            continue
+        try:
+            remaining = int(dish.get("portions_remaining") or 0)
+        except (TypeError, ValueError):
+            remaining = 0
+        if remaining <= 0:
+            continue
+        candidate = str(dish.get("dish_id") or "").strip()
+        if candidate:
+            dish_id = candidate
+            break
+
+    if dish_id is None:
+        raw_pantry = kitchen.get("pantry_by_id")
+        pantry = raw_pantry if isinstance(raw_pantry, Mapping) else {}
+        candidates: list[tuple[int, str, str]] = []
+        for ingredient_id, row in pantry.items():
+            if not isinstance(row, Mapping):
+                continue
+            try:
+                units = int(row.get("units") or 0)
+            except (TypeError, ValueError):
+                units = 0
+            if units <= 0:
+                continue
+            category = str(row.get("category") or "")
+            rank = 0 if category in preferred_categories else 1
+            candidates.append((rank, str(ingredient_id), category))
+        if not candidates:
+            return {"ok": False, "reason": "NO_READY_DISH_OR_PANTRY_STOCK"}
+        candidates.sort()
+        ingredient_id = candidates[0][1]
+        title = "温热茶饮" if wanting_drink else "清汤热食"
+        try:
+            cook_code, cook_body = v03_embodied_social_view.mutate_v03_embodied_social_view(
+                inst_root,
+                {
+                    "action": "cook_or_brew",
+                    "title": title,
+                    "serving_kind": serving_kind,
+                    "ingredients_used": [{"ingredient_id": ingredient_id, "units_used": 1}],
+                    "portions": 1,
+                    "operation_key": f"{operation_key}_kitchen_cook"[:96],
+                },
+                actor_side="subject",
+                now_iso=now_iso,
+            )
+        except Exception:
+            return {"ok": False, "reason": "COOK_FAILED"}
+        if cook_code != 200 or not isinstance(cook_body, Mapping):
+            return {"ok": False, "reason": "COOK_FAILED"}
+        cook_result = cook_body.get("result") if isinstance(cook_body.get("result"), Mapping) else {}
+        cooked_dish = cook_result.get("dish") if isinstance(cook_result.get("dish"), Mapping) else {}
+        dish_id = str(cooked_dish.get("dish_id") or "").strip()
+        if not dish_id:
+            return {"ok": False, "reason": "COOK_FAILED"}
+        source = "cooked_from_pantry"
+
+    try:
+        consume_code, consume_body = v03_embodied_social_view.mutate_v03_embodied_social_view(
+            inst_root,
+            {
+                "action": "consume_dish",
+                "dish_id": dish_id,
+                "sync_somatic_drink": True,
+                "operation_key": f"{operation_key}_kitchen_consume"[:96],
+            },
+            actor_side="subject",
+            now_iso=now_iso,
+        )
+    except Exception:
+        return {"ok": False, "reason": "CONSUME_FAILED"}
+    if consume_code != 200 or not isinstance(consume_body, Mapping):
+        return {"ok": False, "reason": "CONSUME_FAILED"}
+
+    consume_result = (
+        consume_body.get("result") if isinstance(consume_body.get("result"), Mapping) else {}
+    )
+    receipt = (
+        consume_result.get("consumption_receipt")
+        if isinstance(consume_result.get("consumption_receipt"), Mapping)
+        else {}
+    )
+    return {
+        "ok": True,
+        "source": source,
+        "dish_id": dish_id,
+        "serving_kind": serving_kind,
+        "consumption_receipt": dict(receipt),
+        "somatic_drink_synced": bool(consume_result.get("somatic_drink_synced")),
+    }
+
+
+def _maybe_settle_facet_scoped_containment_stance_revision(
+    inst_root: Path,
+    round_event: Mapping[str, Any],
+    *,
+    op_key: str,
+    effective_now_iso: str,
+    slices_updated: list[str],
+    details: dict[str, Any],
+) -> None:
+    """Ch.30 facet-scoped partial stance revision on reading page advance or NUANCED_RECOGNITION.
+
+    100% zero-write when ``life/attention_stance_containment.json`` does not exist or no
+    active stance qualifies.  Revises at most one target facet per scope so sibling facets
+    (``appearance``, ``method_fit``, etc.) remain completely intact.
+    """
+    asc_path = inst_root / "life" / "attention_stance_containment.json"
+    try:
+        if not asc_path.is_file() or asc_path.is_symlink():
+            return
+    except OSError:
+        return
+
+    try:
+        try:
+            from components.life.scripts import life_attention_stance_containment as _lasc
+            from components.life.scripts import attention_view_projector as _avp
+        except ImportError:  # pragma: no cover
+            import life_attention_stance_containment as _lasc  # type: ignore[no-redef]
+            import attention_view_projector as _avp  # type: ignore[no-redef]
+    except Exception:
+        return
+
+    try:
+        cur_state, st_reason, st_exists = _lasc.read_attention_stance_containment_state(inst_root)
+    except Exception:
+        return
+    if not st_exists or st_reason is not None or not isinstance(cur_state, Mapping):
+        return
+
+    stance_dom = cur_state.get("stance_domain")
+    if not isinstance(stance_dom, Mapping):
+        return
+    raw_stances = stance_dom.get("stances")
+    if not isinstance(raw_stances, list) or not raw_stances:
+        return
+
+    action_kind = str(round_event.get("action_kind") or "").strip().upper()
+    explicit_scope = str(
+        round_event.get("scope_ref")
+        or round_event.get("material_id")
+        or round_event.get("book_code")
+        or round_event.get("book_id")
+        or ""
+    ).strip()
+
+    reading_or_encounter_actions = {
+        "FOLLOW_BOOKSTORE_BOOKMARK",
+        "REVISIT_READING_MATERIAL",
+        "READ_MATERIAL",
+        "OPEN_SHARED_MATERIAL",
+        "RECORD_NUANCED_RECOGNITION",
+        "REVISE_CONTAINMENT_STANCE",
+        "ADVANCE_READING_PAGES",
+        "REFLECT_UNFORMED_STANCE",
+        "ADVANCE_GROWTH_STANCE",
+    }
+    has_reading_signal = (
+        action_kind in reading_or_encounter_actions
+        or bool(explicit_scope)
+        or round_event.get("obtained_pages") is not None
+        or round_event.get("max_obtained_page") is not None
+        or str(round_event.get("epistemic_stage") or "").strip().upper() == "NUANCED_RECOGNITION"
+    )
+    if not has_reading_signal:
+        return
+
+    # Optional owner-gated page recording when round_event carries newly read pages for an existing scope.
+    if explicit_scope and (
+        isinstance(round_event.get("obtained_pages"), list)
+        or isinstance(round_event.get("max_obtained_page"), int)
+    ):
+        rec_payload: dict[str, Any] = {
+            "action": "record_obtained_pages",
+            "scope_ref": explicit_scope,
+            "operation_key": f"op_lasc_pg_{op_key}"[:64],
+        }
+        if isinstance(round_event.get("obtained_pages"), list):
+            rec_payload["obtained_pages"] = [
+                int(p) for p in round_event["obtained_pages"] if not isinstance(p, bool) and isinstance(p, int) and p >= 1
+            ]
+        if not isinstance(round_event.get("max_obtained_page"), bool) and isinstance(
+            round_event.get("max_obtained_page"), int
+        ):
+            rec_payload["max_obtained_page"] = int(round_event["max_obtained_page"])
+        try:
+            _lasc.apply_attention_stance_containment_action(
+                inst_root,
+                rec_payload,
+                now=effective_now_iso,
+                subject_view=True,
+            )
+            cur_state, st_reason, st_exists = _lasc.read_attention_stance_containment_state(inst_root)
+            if not st_exists or st_reason is not None:
+                return
+            stance_dom = cur_state["stance_domain"]
+            raw_stances = stance_dom["stances"]
+        except Exception:
+            pass
+
+    src_reg = stance_dom.get("source_registry") if isinstance(stance_dom.get("source_registry"), Mapping) else {}
+    withdrawn = stance_dom.get("withdrawn_sources") if isinstance(stance_dom.get("withdrawn_sources"), Mapping) else {}
+    obtained_by_scope = (
+        stance_dom.get("obtained_pages_by_scope")
+        if isinstance(stance_dom.get("obtained_pages_by_scope"), Mapping)
+        else {}
+    )
+    active_ids = set(_lasc.compute_active_stance_ids(raw_stances, dict(src_reg), dict(withdrawn)))
+    if not active_ids:
+        return
+
+    pages_idx = _avp.discover_obtained_pages_index(inst_root, extra_obtained_by_scope=obtained_by_scope)
+
+    nuanced_by_scope: dict[str, Mapping[str, Any]] = {}
+    enc_doc = _read_optional_json_zero_write(inst_root / "phone" / "v03_encounters.json")
+    if isinstance(enc_doc, Mapping):
+        for enc_key in ("encounters", "shared_materials"):
+            raw_rows = enc_doc.get(enc_key)
+            rows_iter = (
+                raw_rows.values()
+                if isinstance(raw_rows, Mapping)
+                else (raw_rows if isinstance(raw_rows, list) else ())
+            )
+            for row in rows_iter:
+                if not isinstance(row, Mapping):
+                    continue
+                stage = str(row.get("stage") or row.get("epistemic_stage") or "").strip().upper()
+                if stage == "NUANCED_RECOGNITION":
+                    for rk in ("scope_ref", "material_id", "target_ref", "book_code", "encounter_id"):
+                        rv = str(row.get(rk) or "").strip()
+                        if rv:
+                            nuanced_by_scope[rv] = row
+    if explicit_scope and (
+        action_kind == "RECORD_NUANCED_RECOGNITION"
+        or str(round_event.get("epistemic_stage") or "").strip().upper() == "NUANCED_RECOGNITION"
+    ):
+        nuanced_by_scope.setdefault(explicit_scope, round_event)
+
+    active_by_scope: dict[str, list[Mapping[str, Any]]] = {}
+    for st in raw_stances:
+        if not isinstance(st, Mapping):
+            continue
+        if st.get("stance_id") not in active_ids or st.get("status") != "ACTIVE":
+            continue
+        sref = str(st.get("scope_ref") or "").strip()
+        if not sref:
+            continue
+        if explicit_scope and sref != explicit_scope:
+            continue
+        active_by_scope.setdefault(sref, []).append(st)
+
+    req_facet = str(round_event.get("facet") or "").strip()
+    facet_priority = (
+        (req_facet,)
+        if req_facet in ("appearance", "content", "method_fit")
+        else ("content", "method_fit", "appearance")
+    )
+
+    revisions_settled: list[dict[str, Any]] = []
+    for sref, scope_stances in active_by_scope.items():
+        p_info = pages_idx.get(sref) if isinstance(pages_idx.get(sref), Mapping) else {}
+        obt_pages = list(p_info.get("obtained_pages") or [])
+        max_obt_page = max(obt_pages) if obt_pages else None
+        nuanced_row = nuanced_by_scope.get(sref)
+
+        chosen_st: Optional[Mapping[str, Any]] = None
+        chosen_anchor = ""
+        by_nuanced = False
+
+        for facet_name in facet_priority:
+            cand_st = next((s for s in scope_stances if s.get("facet") == facet_name), None)
+            if cand_st is None:
+                continue
+            old_anchor = str(cand_st.get("page_or_anchor") or "").strip()
+            old_page = _avp.parse_page_number(old_anchor)
+            page_advanced = False
+            candidate_anchor = old_anchor
+            if max_obt_page is not None:
+                if old_page is not None and max_obt_page > old_page:
+                    page_advanced = True
+                    candidate_anchor = str(round_event.get("page_or_anchor") or f"p.{max_obt_page}")
+                elif old_page is None and old_anchor.lower() in ("cover", "first_glance", "spine", "toc") and max_obt_page >= 2:
+                    page_advanced = True
+                    candidate_anchor = str(round_event.get("page_or_anchor") or f"p.{max_obt_page}")
+
+            nuanced_advanced = False
+            if nuanced_row is not None and "NUANCED_RECOGNITION" not in str(cand_st.get("private_note") or ""):
+                if int(cand_st.get("lineage_depth") or 0) == 0 or page_advanced:
+                    nuanced_advanced = True
+                    if not page_advanced and round_event.get("page_or_anchor"):
+                        candidate_anchor = str(round_event["page_or_anchor"])
+
+            if page_advanced or nuanced_advanced:
+                chosen_st = cand_st
+                chosen_anchor = candidate_anchor or old_anchor
+                by_nuanced = nuanced_advanced
+                break
+
+        if chosen_st is None:
+            continue
+
+        ok_pg, _pg_rc, _pg_det = _avp.verify_page_obtained(
+            inst_root,
+            scope_ref=sref,
+            page_or_anchor=chosen_anchor,
+            extra_obtained_by_scope=obtained_by_scope,
+        )
+        if not ok_pg:
+            chosen_anchor = str(chosen_st.get("page_or_anchor") or "cover")
+
+        enc_note = ""
+        if isinstance(nuanced_row, Mapping):
+            enc_note = str(
+                nuanced_row.get("nuanced_note")
+                or nuanced_row.get("reflection_cn")
+                or nuanced_row.get("summary_cn")
+                or nuanced_row.get("summary")
+                or ""
+            ).strip()
+        new_text = str(
+            round_event.get("revised_stance_text")
+            or round_event.get("stance_text")
+            or enc_note
+            or f"深入读至 {chosen_anchor} 后修订该维度看法：{str(chosen_st.get('text') or '')[:120]}"
+        ).strip()[:360]
+        if not new_text:
+            continue
+        priv_note = (
+            f"细读认识更新（NUANCED_RECOGNITION @ {chosen_anchor}）"
+            if by_nuanced
+            else f"阅读进度推进至 {chosen_anchor} 局部修订"
+        )[:200]
+        rev_payload: dict[str, Any] = {
+            "action": "revise_stance",
+            "replaces_stance_id": str(chosen_st["stance_id"]),
+            "scope_ref": sref,
+            "facet": str(chosen_st["facet"]),
+            "page_or_anchor": chosen_anchor,
+            "text": new_text,
+            "shared_with_partner": bool(chosen_st.get("shared_with_partner", False)),
+            "private_note": priv_note,
+            "operation_key": f"op_lasc_rev_{op_key}_{chosen_st['facet']}"[:64],
+        }
+        try:
+            rev_res = _lasc.apply_attention_stance_containment_action(
+                inst_root,
+                rev_payload,
+                now=effective_now_iso,
+                subject_view=True,
+            )
+            if isinstance(rev_res, Mapping) and rev_res.get("ok"):
+                revisions_settled.append({
+                    "scope_ref": sref,
+                    "facet": str(chosen_st["facet"]),
+                    "replaces_stance_id": str(chosen_st["stance_id"]),
+                    "new_stance_id": (rev_res.get("stance") or {}).get("stance_id")
+                    if isinstance(rev_res.get("stance"), Mapping)
+                    else None,
+                    "page_or_anchor": chosen_anchor,
+                    "by_nuanced_recognition": by_nuanced,
+                })
+        except Exception:
+            continue
+
+    if revisions_settled:
+        if "life.attention_stance_containment" not in slices_updated:
+            slices_updated.append("life.attention_stance_containment")
+        details["facet_stance_revisions"] = revisions_settled
+
+
+def _maybe_settle_quiet_solo_model_recheck_item(
+    inst_root: Path,
+    *,
+    now_iso: str,
+    op_token: str,
+) -> Optional[dict[str, Any]]:
+    """Ch.24 & Ch.78: deterministically settle at most 1 OPEN model-recheck item during quiet solo reflection.
+
+    100% zero-write and zero-LLM when ``state/v02_personality_drift_recheck.json`` is absent
+    or has no ``OPEN`` recheck pack with ``PENDING`` items.
+    """
+    recheck_file = inst_root / "state" / "v02_personality_drift_recheck.json"
+    try:
+        if not recheck_file.is_file() or recheck_file.is_symlink():
+            return None
+    except OSError:
+        return None
+
+    try:
+        try:
+            from components.life.scripts import v02_personality_drift_and_model_recheck as _mrecheck
+        except ImportError:  # pragma: no cover
+            import v02_personality_drift_and_model_recheck as _mrecheck  # type: ignore[no-redef]
+        view = _mrecheck.read_personality_drift_and_recheck_view(
+            inst_root,
+            has_subject_capability=True,
+            now_iso=now_iso,
+        )
+    except Exception:
+        return None
+
+    open_pack: Optional[Mapping[str, Any]] = None
+    pending_item: Optional[Mapping[str, Any]] = None
+    for pk in view.get("recheck_packs") or ():
+        if not isinstance(pk, Mapping) or pk.get("status") != "OPEN":
+            continue
+        for it in pk.get("items") or ():
+            if isinstance(it, Mapping) and it.get("alignment") == "PENDING":
+                open_pack = pk
+                pending_item = it
+                break
+        if open_pack is not None:
+            break
+
+    if open_pack is None or pending_item is None:
+        return None
+
+    recheck_id = str(open_pack.get("recheck_id") or "").strip()
+    item_id = str(pending_item.get("item_id") or "").strip()
+    if not recheck_id or not item_id:
+        return None
+
+    anchor_cn = str(pending_item.get("baseline_anchor_cn") or "保持一贯偏好与说话分寸").strip()
+    ans_cn = f"安静独处自省确认延续既有习惯与口径：{anchor_cn}"[:280]
+    clean_tok = _safe_token(op_token, "solo")[:36]
+    try:
+        res = _mrecheck.record_model_recheck_response(
+            inst_root,
+            {
+                "recheck_id": recheck_id,
+                "item_id": item_id,
+                "post_switch_answer_cn": ans_cn,
+                "alignment": "ALIGNED",
+                "note_cn": "独处时顺手核对一项运行载体切换后的核心偏好锚点",
+                "operation_key": f"solo_mrechk_{recheck_id}_{item_id}_{clean_tok}"[:96],
+            },
+            actor_side="subject",
+            now_iso=now_iso,
+        )
+    except Exception:
+        return None
+
+    updated_pack = res.get("recheck_pack") if isinstance(res, Mapping) and isinstance(res.get("recheck_pack"), Mapping) else {}
+    return {
+        "settled": True,
+        "recheck_id": recheck_id,
+        "item_id": item_id,
+        "pack_status": str(updated_pack.get("status") or "OPEN"),
+        "settled_count_this_turn": 1,
+        "llm_calls": 0,
+    }
+
+
 def settle_v02_v03_round_consequences(
     day_root: Path | str,
     round_event: Mapping[str, Any],
@@ -11095,7 +12451,7 @@ def settle_v02_v03_round_consequences(
     op_key = _safe_token(op_key_raw, "op")[:96]
     # 36A §11.1：亲密入场断点的 op key 只由 permit + activity 决定（不随 Decision 变），
     # 所以它的身份哈希也不能包含 decision_id——否则换一个 Decision 重放同一断点会被误判成
-    # 不同意图而 CONFLICT，违背"重放消费幂等"。其他动作的 op key 已编码 decision_id，
+    # 不同意图而 CONFLICT，违背"重放消费幂等"。其余动作的 op key 已编码 decision_id，
     # 不受此排除影响。
     intent_exclude = {"expected_revision"}
     if action_kind == "RESUME_INTIMACY_CHECKPOINT":
@@ -11516,22 +12872,38 @@ def settle_v02_v03_round_consequences(
             adv_data = adv_body.get("data") if isinstance(adv_body.get("data"), Mapping) else adv_body
             slices_updated.append("v03_ecology.illness")
             details["illness_recovery"] = (adv_data or {}).get("illness")
-        if action_kind == "WARM_HYDRATION" and isinstance(round_event.get("thirst_relief"), (int, float)):
-            try:
-                relief_val = float(round_event["thirst_relief"])
-                if relief_val > 0.0:
-                    ln_res = somatic_comfort_view.apply_lived_needs_relief(
-                        inst_root,
-                        thirst_relief=relief_val,
-                        receipt_id=f"{op_key}_warm_water"[:96],
-                        now_iso=effective_now_iso,
-                        auto_initialize=False,
-                    )
-                    if isinstance(ln_res, Mapping) and bool(ln_res.get("applied") or ln_res.get("ok")):
-                        slices_updated.append("body.somatic")
-                        details["lived_needs_relief"] = ln_res
-            except Exception:
-                pass
+        if action_kind == "WARM_HYDRATION":
+            kitchen_res = _try_kitchen_consumption(
+                inst_root,
+                action_kind=action_kind,
+                operation_key=op_key,
+                now_iso=effective_now_iso,
+            )
+            somatic_updated = False
+            if isinstance(kitchen_res, Mapping) and kitchen_res.get("ok"):
+                slices_updated.append("v03_embodied_social")
+                details["kitchen_consumption"] = kitchen_res
+                if kitchen_res.get("somatic_drink_synced"):
+                    slices_updated.append("body.somatic")
+                    somatic_updated = True
+            if isinstance(round_event.get("thirst_relief"), (int, float)):
+                try:
+                    relief_val = float(round_event["thirst_relief"])
+                    if relief_val > 0.0:
+                        ln_res = somatic_comfort_view.apply_lived_needs_relief(
+                            inst_root,
+                            thirst_relief=relief_val,
+                            receipt_id=f"{op_key}_warm_water"[:96],
+                            now_iso=effective_now_iso,
+                            auto_initialize=False,
+                        )
+                        if isinstance(ln_res, Mapping) and bool(ln_res.get("applied") or ln_res.get("ok")):
+                            if not somatic_updated:
+                                slices_updated.append("body.somatic")
+                                somatic_updated = True
+                            details["lived_needs_relief"] = ln_res
+                except Exception:
+                    pass
 
     # 3b. Stage 2 Acute Body-Care & Arbitrated Desire Settlement
     if action_kind == "HANG_OUTERWEAR":
@@ -11552,6 +12924,15 @@ def settle_v02_v03_round_consequences(
             details["hang_outerwear"] = h_body
 
     if action_kind == "ACUTE_BODY_CARE_EAT":
+        kitchen_res = _try_kitchen_consumption(
+            inst_root,
+            action_kind=action_kind,
+            operation_key=op_key,
+            now_iso=effective_now_iso,
+        )
+        if isinstance(kitchen_res, Mapping) and kitchen_res.get("ok"):
+            slices_updated.append("v03_embodied_social")
+            details["kitchen_consumption"] = kitchen_res
         try:
             hunger_rel = float(round_event.get("hunger_relief") or 0.45)
             ln_res = somatic_comfort_view.apply_lived_needs_relief(
@@ -11926,11 +13307,84 @@ def settle_v02_v03_round_consequences(
                 slices_updated.append("v03_ecology.illness")
                 details["illness_after_clock"] = (ie_data or {}).get("illness")
 
-    # 8. F-101: Second-order rule deferral enforcement receipts -> v02_agency_depth.rule_enforcements
+    # 8. F-101 & Ch.131 N04: Second-order rule deferral / compliance / gentle breach receipts
+    #    -> v02_agency_depth.rule_enforcements (strictly after V-A owner receipt; zero affection
+    #    penalty and zero moral debt when rule_broken is True).
     raw_constrained_list = round_event.get("second_order_constrained_candidates")
     deferred_rule_id = str(round_event.get("second_order_deferred_rule_id") or "").strip()
+    direct_so_rule_id = str(round_event.get("second_order_rule_id") or "").strip()
+    rule_broken_flag = round_event.get("rule_broken") is True
+    rule_complied_flag = round_event.get("rule_complied") is True
     enforcement_specs: list[dict[str, str]] = []
     seen_enf_pairs: set[tuple[str, str]] = set()
+    direct_rule_feedback: Optional[dict[str, Any]] = None
+    if direct_so_rule_id and (rule_broken_flag or rule_complied_flag):
+        c_ref_direct = str(
+            round_event.get("second_order_candidate_ref")
+            or round_event.get("source_ref")
+            or round_event.get("candidate_id")
+            or action_kind
+            or f"round:{op_key}"
+        ).strip()[:200]
+        resolved_so_title = str(
+            round_event.get("second_order_rule_title")
+            or round_event.get("rule_title")
+            or ""
+        ).strip()[:160]
+        if not resolved_so_title:
+            try:
+                try:
+                    from components.life.scripts import v02_agency_depth_engine as _ad_lookup
+                except ImportError:  # pragma: no cover - flat life/scripts import path
+                    import v02_agency_depth_engine as _ad_lookup  # type: ignore[no-redef]
+                _ad_snap = _ad_lookup.project_v02_agency_depth(
+                    inst_root, has_subject_capability=True, now_iso=effective_now_iso
+                )
+                for _rl_row in _ad_snap.get("second_order_rules") or []:
+                    if (
+                        isinstance(_rl_row, Mapping)
+                        and str(_rl_row.get("rule_id") or "") == direct_so_rule_id
+                    ):
+                        resolved_so_title = str(_rl_row.get("title") or "").strip()[:160]
+                        break
+            except Exception:
+                resolved_so_title = ""
+        resolved_so_title = resolved_so_title or direct_so_rule_id[:160]
+        direct_effect = "BROKEN" if rule_broken_flag else "COMPLIED"
+        default_so_reason = (
+            "自定小戒律当轮偶尔破功，温和记录供后续自行决定保留、微调或撤回，零好感惩罚与零道德债"
+            if rule_broken_flag
+            else "按自定小戒律顺手照拂当轮安排"
+        )
+        direct_reason = str(
+            round_event.get("second_order_rule_reason_cn")
+            or round_event.get("rule_reason_cn")
+            or default_so_reason
+        ).strip()[:300]
+        seen_enf_pairs.add((direct_so_rule_id[:96], c_ref_direct))
+        enforcement_specs.append({
+            "rule_id": direct_so_rule_id[:96],
+            "rule_title": resolved_so_title,
+            "candidate_ref": c_ref_direct,
+            "candidate_title": str(
+                round_event.get("title_cn")
+                or round_event.get("title")
+                or action_kind
+                or "日常回合"
+            ).strip()[:200],
+            "effect": direct_effect,
+            "reason_cn": direct_reason,
+        })
+        direct_rule_feedback = {
+            "rule_id": direct_so_rule_id[:96],
+            "rule_title": resolved_so_title,
+            "effect": direct_effect,
+            "rule_broken": bool(rule_broken_flag),
+            "rule_complied": bool(rule_complied_flag and not rule_broken_flag),
+            "affection_penalty": 0,
+            "moral_debt": 0,
+            "changes_relationship": False,
+        }
     if deferred_rule_id:
         c_ref = str(
             round_event.get("second_order_deferred_candidate_ref")
@@ -11939,28 +13393,29 @@ def settle_v02_v03_round_consequences(
             or action_kind
             or "candidate"
         ).strip()[:200]
-        seen_enf_pairs.add((deferred_rule_id[:96], c_ref))
-        enforcement_specs.append({
-            "rule_id": deferred_rule_id[:96],
-            "rule_title": str(
-                round_event.get("second_order_deferred_rule_title") or deferred_rule_id
-            ).strip()[:160],
-            "candidate_ref": c_ref,
-            "candidate_title": str(
-                round_event.get("second_order_deferred_candidate_title")
-                or round_event.get("title")
-                or round_event.get("title_cn")
-                or action_kind
-                or "candidate"
-            ).strip()[:200],
-            "effect": (
-                str(round_event.get("second_order_enforcement_effect") or "DEFERRED").strip().upper()[:40]
-                or "DEFERRED"
-            ),
-            "reason_cn": str(
-                round_event.get("second_order_deferred_reason_cn") or "受二阶小规矩约束延后"
-            ).strip()[:300],
-        })
+        if (deferred_rule_id[:96], c_ref) not in seen_enf_pairs:
+            seen_enf_pairs.add((deferred_rule_id[:96], c_ref))
+            enforcement_specs.append({
+                "rule_id": deferred_rule_id[:96],
+                "rule_title": str(
+                    round_event.get("second_order_deferred_rule_title") or deferred_rule_id
+                ).strip()[:160],
+                "candidate_ref": c_ref,
+                "candidate_title": str(
+                    round_event.get("second_order_deferred_candidate_title")
+                    or round_event.get("title")
+                    or round_event.get("title_cn")
+                    or action_kind
+                    or "candidate"
+                ).strip()[:200],
+                "effect": (
+                    str(round_event.get("second_order_enforcement_effect") or "DEFERRED").strip().upper()[:40]
+                    or "DEFERRED"
+                ),
+                "reason_cn": str(
+                    round_event.get("second_order_deferred_reason_cn") or "受二阶小规矩约束延后"
+                ).strip()[:300],
+            })
     if isinstance(raw_constrained_list, list):
         for c_item in raw_constrained_list[:6]:
             if not isinstance(c_item, Mapping):
@@ -12014,6 +13469,9 @@ def settle_v02_v03_round_consequences(
                 slices_updated.append("v02_agency_depth.rule_enforcements")
                 details["second_order_enforcement"] = enf_entries[0]
                 details["second_order_enforcements"] = enf_entries
+                if direct_rule_feedback is not None:
+                    direct_rule_feedback["enforcement_id"] = enf_entries[0].get("enforcement_id")
+                    details["second_order_rule_feedback"] = direct_rule_feedback
         except Exception:
             pass
 
@@ -12268,52 +13726,171 @@ def settle_v02_v03_round_consequences(
                 from components.life.scripts import v09_true_stance_engine as _tse_s
             except ImportError:
                 import v09_true_stance_engine as _tse_s  # type: ignore[no-redef]
+            target_stance_id = str(round_event.get("stance_id") or "").strip()
+            pre_st_view = _tse_s.read_true_stance_zero_write(
+                inst_root,
+                actor_side="subject",
+                now_iso=effective_now_iso,
+            )
+            cur_st_doc: Optional[Mapping[str, Any]] = next(
+                (
+                    s
+                    for s in (pre_st_view.get("growth_stances") or ())
+                    if isinstance(s, Mapping) and str(s.get("stance_id") or "") == target_stance_id
+                ),
+                None,
+            )
+            cur_st_status = str((cur_st_doc or {}).get("status") or "UNFORMED").upper()
+            uneval_pers_list = [
+                p
+                for p in ((cur_st_doc or {}).get("partner_persuasions") or ())
+                if isinstance(p, Mapping) and not p.get("evaluated")
+            ]
+
             if action_kind == "EVALUATE_PARTNER_PERSUASION":
+                explicit_verdict = round_event.get("persuasion_verdict")
+                if explicit_verdict is None and cur_st_status in ("FORMED", "REVISED"):
+                    last_ev_ref = str((uneval_pers_list[-1] if uneval_pers_list else {}).get("evidence_ref") or "").strip()
+                    default_verdict = "PARTIALLY_TAKEN_KEEP_DOUBT" if last_ev_ref else "NOT_CONVINCED_YET"
+                else:
+                    default_verdict = "PARTIALLY_TAKEN_KEEP_DOUBT"
                 st_payload: dict[str, Any] = {
                     "action": "evaluate_partner_persuasion",
                     "stance_id": round_event.get("stance_id"),
-                    "persuasion_verdict": round_event.get("persuasion_verdict") or "PARTIALLY_TAKEN_KEEP_DOUBT",
+                    "persuasion_verdict": explicit_verdict or default_verdict,
                     "operation_key": f"op_v09_st_{op_key}"[:96],
                 }
                 for opt_k in ("persuasion_id", "subject_response_cn", "kept_doubt_cn", "stance_summary_cn"):
                     if round_event.get(opt_k) is not None:
                         st_payload[opt_k] = round_event[opt_k]
+                st_res = _tse_s.apply_true_stance_command(
+                    inst_root,
+                    st_payload,
+                    actor_side="subject",
+                    now_iso=effective_now_iso,
+                )
             else:
                 prov = str(round_event.get("provenance_tier") or "firsthand_lived").strip().lower()
-                st_payload = {
-                    "action": "advance_stance_from_experience",
-                    "stance_id": round_event.get("stance_id"),
-                    "target_status": round_event.get("target_status") or (
-                        "TENTATIVE" if prov in ("tentative_guess", "partner_heard") else "FORMED"
-                    ),
-                    "provenance_tier": prov,
-                    "stance_summary_cn": round_event.get("stance_summary_cn") or round_event.get("summary_cn") or "结合经历有了自己的看法",
-                    "operation_key": f"op_v09_st_{op_key}"[:96],
-                }
-                if prov == "firsthand_lived":
-                    st_payload["receipt_ref"] = str(
-                        round_event.get("evidence_receipt_ref") or receipt_ref
+                eval_res_last: Optional[dict[str, Any]] = None
+                has_grounded_pers_ev = False
+                grounded_pers_ev_ref = ""
+                if uneval_pers_list:
+                    pinned_pid = str(round_event.get("persuasion_id") or "").strip()
+                    to_eval = (
+                        [p for p in uneval_pers_list if str(p.get("persuasion_id") or "") == pinned_pid]
+                        if pinned_pid
+                        else uneval_pers_list
+                    ) or [uneval_pers_list[-1]]
+                    for idx_p, p_entry in enumerate(to_eval):
+                        p_ev_ref = str(p_entry.get("evidence_ref") or "").strip()
+                        p_grounded = bool(
+                            prov in ("firsthand_lived", "read_knowledge")
+                            or (p_ev_ref and not p_ev_ref.startswith(("bare:", "ungrounded:", "assert:")))
+                        )
+                        if p_ev_ref and not p_ev_ref.startswith(("bare:", "ungrounded:", "assert:")):
+                            has_grounded_pers_ev = True
+                            grounded_pers_ev_ref = p_ev_ref
+                        verdict_auto = str(
+                            round_event.get("persuasion_verdict")
+                            or (
+                                "PARTIALLY_TAKEN_KEEP_DOUBT"
+                                if p_grounded
+                                else (
+                                    "NOT_CONVINCED_YET"
+                                    if cur_st_status in ("FORMED", "REVISED")
+                                    else "PARTIALLY_TAKEN_KEEP_DOUBT"
+                                )
+                            )
+                        )
+                        resp_cn_auto = str(
+                            round_event.get("subject_response_cn")
+                            or (
+                                "结合新拿到的实据重新审视并微调原本看法"
+                                if p_grounded
+                                else "听到了对方的说法，但眼下缺少具体实据，暂且保留自己原本的主见"
+                            )
+                        )
+                        eval_payload: dict[str, Any] = {
+                            "action": "evaluate_partner_persuasion",
+                            "stance_id": round_event.get("stance_id"),
+                            "persuasion_id": p_entry.get("persuasion_id"),
+                            "persuasion_verdict": verdict_auto,
+                            "subject_response_cn": resp_cn_auto,
+                            "operation_key": f"op_v09_ep_{idx_p}_{op_key}"[:96],
+                        }
+                        if round_event.get("kept_doubt_cn") is not None:
+                            eval_payload["kept_doubt_cn"] = round_event["kept_doubt_cn"]
+                        elif not p_grounded and cur_st_status in ("FORMED", "REVISED"):
+                            eval_payload["kept_doubt_cn"] = "尚无亲历或阅读实据支撑，不随口改口"
+                        eval_res_last = _tse_s.apply_true_stance_command(
+                            inst_root,
+                            eval_payload,
+                            actor_side="subject",
+                            now_iso=effective_now_iso,
+                        )
+                    if eval_res_last is not None:
+                        details["partner_persuasion_evaluated"] = eval_res_last
+
+                is_grounded_revision = prov in ("firsthand_lived", "read_knowledge") or has_grounded_pers_ev
+                if uneval_pers_list and not is_grounded_revision and eval_res_last is not None:
+                    # Bare ungrounded assertion: evaluated=True recorded above; resist sycophantic flip-flop!
+                    st_res = eval_res_last
+                else:
+                    eff_prov = (
+                        prov
+                        if prov in ("firsthand_lived", "read_knowledge")
+                        else (
+                            "read_knowledge"
+                            if grounded_pers_ev_ref.startswith(("mat", "book", "enc", "read", "page", "src"))
+                            else ("firsthand_lived" if has_grounded_pers_ev else prov)
+                        )
                     )
-                elif prov == "read_knowledge":
-                    st_payload["material_ref"] = str(
-                        round_event.get("material_ref") or round_event.get("matched_evidence_ref") or receipt_ref
+                    raw_target = str(round_event.get("target_status") or "").strip().upper()
+                    if cur_st_status in ("FORMED", "REVISED"):
+                        eff_target = "REVISED"
+                    elif raw_target:
+                        eff_target = raw_target
+                    else:
+                        eff_target = "TENTATIVE" if eff_prov in ("tentative_guess", "partner_heard") else "FORMED"
+                    st_payload = {
+                        "action": "advance_stance_from_experience",
+                        "stance_id": round_event.get("stance_id"),
+                        "target_status": eff_target,
+                        "provenance_tier": eff_prov,
+                        "stance_summary_cn": (
+                            round_event.get("stance_summary_cn")
+                            or round_event.get("summary_cn")
+                            or ("结合新证据温和修正了先前的看法" if eff_target == "REVISED" else "结合经历有了自己的看法")
+                        ),
+                        "operation_key": f"op_v09_st_{op_key}"[:96],
+                    }
+                    if eff_prov == "firsthand_lived":
+                        st_payload["receipt_ref"] = str(
+                            round_event.get("evidence_receipt_ref") or grounded_pers_ev_ref or receipt_ref
+                        )
+                    elif eff_prov == "read_knowledge":
+                        st_payload["material_ref"] = str(
+                            round_event.get("material_ref")
+                            or round_event.get("matched_evidence_ref")
+                            or grounded_pers_ev_ref
+                            or receipt_ref
+                        )
+                    for opt_k in (
+                        "change_reason_cn",
+                        "page_or_anchor",
+                        "reasons",
+                        "doubts_cn",
+                        "replaces_stance_id",
+                        "shared_with_partner",
+                    ):
+                        if round_event.get(opt_k) is not None:
+                            st_payload[opt_k] = round_event[opt_k]
+                    st_res = _tse_s.apply_true_stance_command(
+                        inst_root,
+                        st_payload,
+                        actor_side="subject",
+                        now_iso=effective_now_iso,
                     )
-                for opt_k in (
-                    "change_reason_cn",
-                    "page_or_anchor",
-                    "reasons",
-                    "doubts_cn",
-                    "replaces_stance_id",
-                    "shared_with_partner",
-                ):
-                    if round_event.get(opt_k) is not None:
-                        st_payload[opt_k] = round_event[opt_k]
-            st_res = _tse_s.apply_true_stance_command(
-                inst_root,
-                st_payload,
-                actor_side="subject",
-                now_iso=effective_now_iso,
-            )
         except Exception as exc:
             return {
                 "ok": False,
@@ -12423,6 +14000,686 @@ def settle_v02_v03_round_consequences(
             }
         slices_updated.append("v09_personal_objects_taxonomy")
         details["v09_taxonomy"] = tax_res
+
+    elif (
+        action_kind
+        in (
+            "CONSUME_DYNAMIC_CATALOG_ITEM",
+            "CONSUME_DYNAMIC_ITEM",
+            "SETTLE_DYNAMIC_ITEM_CONSUMPTION",
+            "BUY_AND_CONSUME_DYNAMIC_ITEM",
+            "TASTE_DYNAMIC_ITEM",
+        )
+        or v09_fam in ("browse_dynamic_shop_item", "consume_dynamic_shop_item", "consume_dynamic_item")
+        or raw_source_ref.startswith("v09_catalog_item:")
+    ):
+        nested_item = (
+            round_event.get("item_doc")
+            or round_event.get("consumed_item")
+            or round_event.get("catalog_item")
+        )
+        merged_item_doc: dict[str, Any] = dict(nested_item) if isinstance(nested_item, Mapping) else {}
+        for ik in (
+            "catalog_item_id",
+            "item_id",
+            "name_cn",
+            "title_cn",
+            "store_id",
+            "venue_id",
+            "template_id",
+            "aroma_cn",
+            "taste_note_cn",
+            "sweetness_cn",
+            "warmth_cn",
+            "warmth_effect",
+            "freshness",
+            "ingredients_cn",
+            "reusable_container_spec",
+            "price_cents",
+            "price",
+            "price_jpy",
+            "unlock_via",
+            "unlocked_by",
+            "swap_item_ref",
+        ):
+            if round_event.get(ik) is not None and ik not in merged_item_doc:
+                merged_item_doc[ik] = round_event[ik]
+        dyn_cid = str(
+            merged_item_doc.get("catalog_item_id")
+            or merged_item_doc.get("item_id")
+            or (_v02_ref_suffix(raw_source_ref) if raw_source_ref.startswith("v09_catalog_item:") else "")
+        ).strip()
+        cat_entry: Optional[Mapping[str, Any]] = None
+        if dyn_cid:
+            try:
+                cat_snap_c = _dynamic_world_catalog().read_dynamic_catalog_zero_write(
+                    inst_root, include_out_of_stock=True, now_iso=effective_now_iso
+                )
+                raw_cat_entry = (cat_snap_c.get("items_by_id") or {}).get(dyn_cid)
+                if isinstance(raw_cat_entry, Mapping):
+                    cat_entry = raw_cat_entry
+                    mp_c = cat_entry.get("matter_profile") if isinstance(cat_entry.get("matter_profile"), Mapping) else {}
+                    merged_item_doc.setdefault("item_id", dyn_cid)
+                    merged_item_doc.setdefault("catalog_item_id", dyn_cid)
+                    merged_item_doc.setdefault("name_cn", cat_entry.get("name_cn") or cat_entry.get("name") or dyn_cid)
+                    merged_item_doc.setdefault("store_id", cat_entry.get("store_id") or "")
+                    merged_item_doc.setdefault("template_id", cat_entry.get("template_id") or "")
+                    if not merged_item_doc.get("aroma_cn"):
+                        merged_item_doc["aroma_cn"] = cat_entry.get("aroma_cn") or mp_c.get("aroma_cn") or ""
+                    if not merged_item_doc.get("taste_note_cn"):
+                        merged_item_doc["taste_note_cn"] = cat_entry.get("taste_note_cn") or mp_c.get("taste_note_cn") or ""
+                    for sk_c in ("sweetness_cn", "warmth_cn", "warmth_effect", "freshness"):
+                        if not merged_item_doc.get(sk_c):
+                            merged_item_doc[sk_c] = cat_entry.get(sk_c) or mp_c.get(sk_c) or ""
+                    if not merged_item_doc.get("ingredients_cn"):
+                        ing_c = cat_entry.get("ingredients_cn") or mp_c.get("ingredients_cn")
+                        if ing_c:
+                            merged_item_doc["ingredients_cn"] = ing_c
+                    if merged_item_doc.get("price_cents") is None and cat_entry.get("price") is not None:
+                        merged_item_doc["price_cents"] = cat_entry.get("price")
+                    if not isinstance(merged_item_doc.get("reusable_container_spec"), Mapping):
+                        rcs_cat = cat_entry.get("reusable_container_spec") or mp_c.get("reusable_container_spec")
+                        if isinstance(rcs_cat, Mapping):
+                            merged_item_doc["reusable_container_spec"] = copy.deepcopy(dict(rcs_cat))
+            except Exception:
+                cat_entry = None
+
+        unlock_via_ev = str(
+            merged_item_doc.get("unlock_via") or merged_item_doc.get("unlocked_by") or "cash"
+        ).strip().lower() or "cash"
+        swap_ref_ev = str(merged_item_doc.get("swap_item_ref") or "").strip()
+        need_stock_dec = bool(round_event.get("decrement_stock") is True and dyn_cid)
+
+        # Pre-check catalog spoiled/reserve/stock before charging wallet.
+        def _is_spoiled_cat_doc(doc: Optional[Mapping[str, Any]]) -> bool:
+            if not isinstance(doc, Mapping):
+                return False
+            if doc.get("spoiled") is True:
+                return True
+            if str(doc.get("freshness") or "").strip().lower() == "spoiled":
+                return True
+            mp_s = doc.get("matter_profile")
+            if isinstance(mp_s, Mapping):
+                if mp_s.get("spoiled") is True:
+                    return True
+                if str(mp_s.get("freshness") or "").strip().lower() == "spoiled":
+                    return True
+            return False
+
+        pre_catalog_blocked = False
+        if _is_spoiled_cat_doc(merged_item_doc) or _is_spoiled_cat_doc(cat_entry):
+            pre_catalog_blocked = True
+            details["v09_dynamic_item_consumption"] = {
+                "ok": False,
+                "settled": False,
+                "catalog_item_id": dyn_cid,
+                "reason_code": "ITEM_SPOILED",
+                "status_code": 409,
+                "zero_write": True,
+            }
+        elif need_stock_dec and isinstance(cat_entry, Mapping):
+            try:
+                val_cat = _dynamic_world_catalog().validate_catalog_purchase(
+                    cat_entry,
+                    day_root=inst_root,
+                    unlock_via=unlock_via_ev,
+                    swap_item_ref=swap_ref_ev,
+                    quantity=1,
+                )
+                if not val_cat.get("ok"):
+                    pre_catalog_blocked = True
+                    details["v09_dynamic_item_consumption"] = {
+                        "ok": False,
+                        "settled": False,
+                        "catalog_item_id": dyn_cid,
+                        "reason_code": str(val_cat.get("reason_code") or "CATALOG_PURCHASE_REJECTED"),
+                        "status_code": val_cat.get("status_code"),
+                        "zero_write": True,
+                    }
+            except Exception:
+                pass
+
+        window_shop_skipped = False
+        if not pre_catalog_blocked:
+            if unlock_via_ev in ("close_regular_courtesy", "item_swap"):
+                spend_price = 0
+            else:
+                raw_sp = merged_item_doc.get("price_cents")
+                if raw_sp is None:
+                    raw_sp = merged_item_doc.get("price")
+                if raw_sp is None:
+                    raw_sp = merged_item_doc.get("price_jpy")
+                try:
+                    spend_price = max(0, int(raw_sp or 0))
+                except (TypeError, ValueError):
+                    spend_price = 0
+
+            if spend_price > 0:
+                eco_active = False
+                try:
+                    eco_env = _read_ecology_envelope_zero_write(inst_root, effective_now_iso)
+                    eco_info = eco_env.get("economy") if isinstance(eco_env, Mapping) else {}
+                    eco_active = bool(eco_info.get("economy_active"))
+                except Exception:
+                    eco_active = False
+                if eco_active:
+                    spend_title = str(
+                        merged_item_doc.get("name_cn")
+                        or merged_item_doc.get("title_cn")
+                        or dyn_cid
+                        or "店里小物"
+                    )[:120]
+                    try:
+                        buy_res = v03_eco_bridge.deliberate_purchase(
+                            inst_root,
+                            item_title=spend_title,
+                            price_cents=spend_price,
+                            operation_key=f"dyn_buy:{op_key}"[:96],
+                            now_iso=effective_now_iso,
+                        )
+                        details["v09_dynamic_item_purchase"] = buy_res
+                        slices_updated.append("v03_ecology.economy")
+                        rcpt = buy_res.get("receipt") if isinstance(buy_res.get("receipt"), Mapping) else {}
+                        verdict_val = str(rcpt.get("verdict") or buy_res.get("verdict") or "")
+                        put_back = bool(rcpt.get("put_back_on_shelf") or buy_res.get("put_back_on_shelf"))
+                        if put_back or verdict_val in ("put_back_tight_budget", "save_for_later"):
+                            window_shop_skipped = True
+                    except Exception as eco_exc:
+                        eco_rc = str(getattr(eco_exc, "reason_code", "") or "").upper()
+                        if eco_rc in ("TIGHT_BUDGET_BELOW_LIVING_FLOOR", "INSUFFICIENT_INDEPENDENT_FUNDS"):
+                            window_shop_skipped = True
+
+                    if window_shop_skipped:
+                        details["window_shop_skip"] = True
+                        details["v09_dynamic_item_consumption"] = {
+                            "ok": True,
+                            "settled": False,
+                            "skipped": True,
+                            "window_shop_skip": True,
+                            "reason_code": "window_shop_skip",
+                            "put_back_on_shelf": True,
+                            "price_cents": spend_price,
+                            "catalog_item_id": dyn_cid,
+                        }
+
+            if not window_shop_skipped:
+                dec_ok = True
+                if need_stock_dec:
+                    try:
+                        dec_res = _dynamic_world_catalog().decrement_dynamic_item_stock(
+                            inst_root,
+                            catalog_item_id=dyn_cid,
+                            purchase_intent_id=f"loop_consume:{op_key}"[:96],
+                            quantity=1,
+                            unlock_via=unlock_via_ev,
+                            swap_item_ref=swap_ref_ev,
+                            now_iso=effective_now_iso,
+                        )
+                        details["stock_decrement"] = dec_res
+                        dec_ok = isinstance(dec_res, Mapping) and bool(dec_res.get("ok"))
+                    except Exception as dec_exc:
+                        dec_res = {"ok": False, "reason_code": str(getattr(dec_exc, "reason_code", "") or type(dec_exc).__name__)}
+                        details["stock_decrement"] = dec_res
+                        dec_ok = False
+                if dec_ok:
+                    dyn_settle_res = settle_dynamic_item_consumption(
+                        inst_root, merged_item_doc, now_iso=effective_now_iso
+                    )
+                    details["v09_dynamic_item_consumption"] = dyn_settle_res
+                    if dyn_settle_res.get("ok"):
+                        slices_updated.append("v09_dynamic_item_consumption")
+                        _apply_dynamic_item_somatic_relief(
+                            inst_root,
+                            merged_item_doc,
+                            op_key=op_key,
+                            effective_now_iso=effective_now_iso,
+                            slices_updated=slices_updated,
+                            details=details,
+                        )
+                else:
+                    details["v09_dynamic_item_consumption"] = {
+                        "ok": False,
+                        "settled": False,
+                        "catalog_item_id": dyn_cid,
+                        "reason_code": str((details.get("stock_decrement") or {}).get("reason_code") or "STOCK_DECREMENT_FAILED"),
+                    }
+
+    elif (
+        action_kind in ("PARTICIPATE_DYNAMIC_TOWN_EVENT", "ATTEND_DYNAMIC_EVENT", "SETTLE_DYNAMIC_EVENT_PARTICIPATION")
+        or v09_fam in ("attend_dynamic_town_event", "participate_dynamic_event")
+        or raw_source_ref.startswith("v09_catalog_event:")
+    ):
+        nested_ev = round_event.get("event_doc")
+        merged_ev_doc: dict[str, Any] = dict(nested_ev) if isinstance(nested_ev, Mapping) else {}
+        for ek in (
+            "event_id",
+            "event_kind",
+            "template_id",
+            "title_cn",
+            "venue_id",
+            "location_cn",
+            "note_cn",
+            "featured_catalog_item_id",
+            "sample_stock",
+            "swap_titles",
+            "featured_item_ids",
+        ):
+            if round_event.get(ek) is not None and ek not in merged_ev_doc:
+                merged_ev_doc[ek] = round_event[ek]
+        if not merged_ev_doc.get("event_id") and raw_source_ref.startswith("v09_catalog_event:"):
+            merged_ev_doc["event_id"] = _v02_ref_suffix(raw_source_ref)
+
+        ev_id_e = str(merged_ev_doc.get("event_id") or "").strip()
+        cat_snap_e: dict[str, Any] = {}
+        if ev_id_e:
+            try:
+                cat_snap_e = _dynamic_world_catalog().read_dynamic_catalog_zero_write(
+                    inst_root, include_out_of_stock=True, now_iso=effective_now_iso
+                )
+                ev_by_id = cat_snap_e.get("events_by_id") if isinstance(cat_snap_e.get("events_by_id"), Mapping) else {}
+                cat_ev_entry = ev_by_id.get(ev_id_e)
+                if not isinstance(cat_ev_entry, Mapping):
+                    cat_ev_entry = next(
+                        (
+                            e
+                            for e in (cat_snap_e.get("events") or ())
+                            if isinstance(e, Mapping) and str(e.get("event_id") or "") == ev_id_e
+                        ),
+                        None,
+                    )
+                if isinstance(cat_ev_entry, Mapping):
+                    for ek2 in (
+                        "event_kind",
+                        "template_id",
+                        "title_cn",
+                        "venue_id",
+                        "location_cn",
+                        "description_cn",
+                        "featured_catalog_item_id",
+                        "sample_stock",
+                        "swap_titles",
+                        "featured_item_ids",
+                    ):
+                        if cat_ev_entry.get(ek2) is not None and (
+                            ek2 not in merged_ev_doc or merged_ev_doc.get(ek2) in (None, "", [])
+                        ):
+                            merged_ev_doc[ek2] = copy.deepcopy(cat_ev_entry[ek2])
+            except Exception:
+                cat_snap_e = {}
+
+        ev_tpl = str(
+            merged_ev_doc.get("template_id") or merged_ev_doc.get("event_kind") or ""
+        ).strip().lower()
+        sample_stock_val = 0
+        try:
+            if not isinstance(merged_ev_doc.get("sample_stock"), bool):
+                sample_stock_val = int(merged_ev_doc.get("sample_stock") or 0)
+        except (TypeError, ValueError):
+            sample_stock_val = 0
+
+        if ev_id_e and ev_tpl == "tea_tasting" and sample_stock_val > 0:
+            dec_sample_fn = getattr(_dynamic_world_catalog(), "decrement_event_sample_stock", None)
+            if callable(dec_sample_fn):
+                try:
+                    sample_res = _call_lazy_kwargs(
+                        dec_sample_fn,
+                        inst_root,
+                        event_id=ev_id_e,
+                        participant_intent_id=f"loop_event:{op_key}"[:96],
+                        now_iso=effective_now_iso,
+                    )
+                    details["event_sample_stock"] = sample_res
+                    if isinstance(sample_res, Mapping) and sample_res.get("ok"):
+                        feat_cid = str(
+                            sample_res.get("featured_catalog_item_id")
+                            or merged_ev_doc.get("featured_catalog_item_id")
+                            or ""
+                        ).strip()
+                        feat_item = (
+                            (cat_snap_e.get("items_by_id") or {}).get(feat_cid)
+                            if feat_cid and isinstance(cat_snap_e, Mapping)
+                            else None
+                        )
+                        if isinstance(feat_item, Mapping):
+                            mp_f = feat_item.get("matter_profile") if isinstance(feat_item.get("matter_profile"), Mapping) else {}
+                            merged_ev_doc.setdefault("sample_name_cn", feat_item.get("name_cn") or feat_cid)
+                            merged_ev_doc.setdefault("aroma_cn", feat_item.get("aroma_cn") or mp_f.get("aroma_cn") or "")
+                            merged_ev_doc.setdefault("taste_note_cn", feat_item.get("taste_note_cn") or mp_f.get("taste_note_cn") or "")
+                            merged_ev_doc.setdefault("sweetness_cn", feat_item.get("sweetness_cn") or mp_f.get("sweetness_cn") or "")
+                            merged_ev_doc.setdefault("warmth_cn", feat_item.get("warmth_cn") or mp_f.get("warmth_cn") or "温热")
+                        else:
+                            merged_ev_doc.setdefault("warmth_cn", "温热")
+                        _apply_dynamic_item_somatic_relief(
+                            inst_root,
+                            {
+                                "template_id": "drink_warm",
+                                "name_cn": merged_ev_doc.get("sample_name_cn") or merged_ev_doc.get("title_cn") or "试饮热茶",
+                                "warmth_cn": merged_ev_doc.get("warmth_cn") or "温热",
+                            },
+                            op_key=f"ev_sample:{op_key}"[:96],
+                            effective_now_iso=effective_now_iso,
+                            slices_updated=slices_updated,
+                            details=details,
+                        )
+                except Exception:
+                    pass
+
+        dyn_ev_res = settle_dynamic_event_participation(
+            inst_root,
+            merged_ev_doc,
+            note_cn=str(round_event.get("note_cn") or ""),
+            now_iso=effective_now_iso,
+        )
+        details["v09_dynamic_event_participation"] = dyn_ev_res
+        if dyn_ev_res.get("ok"):
+            slices_updated.append("v09_dynamic_event_participation")
+
+    elif (
+        action_kind in ("REGISTER_CREATION_INTO_WORLD", "PUBLISH_PERSONAL_CREATION")
+        or v09_fam in ("register_creation_into_world", "publish_personal_creation")
+        or isinstance(round_event.get("publish_creation"), Mapping)
+        or isinstance(round_event.get("creation_completed"), Mapping)
+    ):
+        creation_blob = (
+            round_event.get("publish_creation")
+            if isinstance(round_event.get("publish_creation"), Mapping)
+            else (
+                round_event.get("creation_completed")
+                if isinstance(round_event.get("creation_completed"), Mapping)
+                else None
+            )
+        )
+        cr_res = register_creation_into_world(
+            inst_root,
+            creation_kind=str(round_event.get("creation_kind") or ""),
+            title_cn=str(round_event.get("title_cn") or round_event.get("title") or ""),
+            description_cn=str(round_event.get("description_cn") or round_event.get("note_cn") or ""),
+            source_workbench_id=str(
+                round_event.get("source_workbench_id") or round_event.get("artifact_id") or ""
+            ),
+            operation_key=f"op_creation_{op_key}"[:120],
+            now_iso=effective_now_iso,
+            creation=creation_blob,
+            source_ref=raw_source_ref,
+        )
+        details["v09_creation_into_world"] = cr_res
+        if cr_res.get("ok"):
+            slices_updated.append("v09_creation_into_world")
+
+    # Best-effort empty-container repurpose for any consumed dynamic item carrying reusable_container_spec
+    if "v09_taxonomy" not in details:
+        reuse_spec_cand: Optional[Mapping[str, Any]] = None
+        reuse_item_id = str(
+            round_event.get("catalog_item_id") or round_event.get("item_id") or ""
+        ).strip()
+        reuse_item_name = str(
+            round_event.get("name_cn") or round_event.get("item_title") or round_event.get("title_cn") or ""
+        ).strip()
+        reuse_store_id = str(round_event.get("store_id") or round_event.get("venue_id") or "").strip()
+
+        for cand_container_src in (
+            round_event,
+            round_event.get("item_doc"),
+            round_event.get("consumed_item"),
+            round_event.get("catalog_item"),
+        ):
+            if isinstance(cand_container_src, Mapping):
+                if not reuse_item_id:
+                    reuse_item_id = str(
+                        cand_container_src.get("catalog_item_id") or cand_container_src.get("item_id") or ""
+                    ).strip()
+                if not reuse_item_name:
+                    reuse_item_name = str(
+                        cand_container_src.get("name_cn") or cand_container_src.get("title_cn") or ""
+                    ).strip()
+                if not reuse_store_id:
+                    reuse_store_id = str(
+                        cand_container_src.get("store_id") or cand_container_src.get("venue_id") or ""
+                    ).strip()
+                raw_rcs = cand_container_src.get("reusable_container_spec")
+                if isinstance(raw_rcs, Mapping) and raw_rcs:
+                    reuse_spec_cand = raw_rcs
+                    break
+
+        is_consume_like = (
+            reuse_spec_cand is not None
+            or round_event.get("consumed") is True
+            or round_event.get("emptied_container") is True
+            or "v09_dynamic_item_consumption" in details
+            or any(
+                tok in action_kind
+                for tok in ("CONSUME", "EAT", "DRINK", "TASTE", "DYNAMIC_ITEM", "DYNAMIC_CATALOG_ITEM")
+            )
+        )
+        if reuse_spec_cand is None and is_consume_like and reuse_item_id:
+            try:
+                cat_snap_r = _dynamic_world_catalog().read_dynamic_catalog_zero_write(
+                    inst_root, include_out_of_stock=True, now_iso=effective_now_iso
+                )
+                cat_row_r = (cat_snap_r.get("items_by_id") or {}).get(reuse_item_id)
+                if isinstance(cat_row_r, Mapping):
+                    mp_r = cat_row_r.get("matter_profile") if isinstance(cat_row_r.get("matter_profile"), Mapping) else {}
+                    rcs_found = cat_row_r.get("reusable_container_spec") or mp_r.get("reusable_container_spec")
+                    if isinstance(rcs_found, Mapping) and rcs_found:
+                        reuse_spec_cand = rcs_found
+                    if not reuse_item_name:
+                        reuse_item_name = str(cat_row_r.get("name_cn") or cat_row_r.get("name") or "")
+                    if not reuse_store_id:
+                        reuse_store_id = str(cat_row_r.get("store_id") or "")
+            except Exception:
+                reuse_spec_cand = None
+
+        if isinstance(reuse_spec_cand, Mapping) and reuse_spec_cand and is_consume_like:
+            raw_rem = round_event.get("consumable_portions_remaining")
+            if raw_rem is None:
+                raw_rem = round_event.get("portions_remaining")
+            portions_rem = int(raw_rem) if isinstance(raw_rem, int) and not isinstance(raw_rem, bool) else 0
+            if portions_rem <= 0:
+                try:
+                    try:
+                        from components.world.scripts import personal_objects_taxonomy as _pot_reuse
+                    except ImportError:
+                        import personal_objects_taxonomy as _pot_reuse  # type: ignore[no-redef]
+                    explicit_obj_id = str(round_event.get("repurposed_object_id") or "").strip()
+                    target_obj_id = (
+                        explicit_obj_id
+                        if explicit_obj_id
+                        else f"reused_{_safe_token(reuse_item_id or op_key, 'tin')}"[:64]
+                    )
+                    safe_cat_id = (
+                        reuse_item_id
+                        if reuse_item_id and re.fullmatch(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$", reuse_item_id)
+                        else None
+                    )
+                    safe_eco_inst = str(round_event.get("economy_item_instance_id") or "").strip()
+                    safe_eco_id = (
+                        safe_eco_inst
+                        if safe_eco_inst and re.fullmatch(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$", safe_eco_inst)
+                        else None
+                    )
+                    prov_doc: dict[str, Any] = {
+                        "origin_kind": "emptied_consumable",
+                        "emptied_from_consumable": True,
+                        "source_ref": str(round_event.get("source_ref") or receipt_ref)[:120],
+                        "receipt_ref": receipt_ref[:120],
+                    }
+                    if reuse_item_name:
+                        prov_doc["source_item_name_cn"] = reuse_item_name[:80]
+                    if reuse_store_id:
+                        prov_doc["acquired_from_store_id"] = reuse_store_id[:64]
+                    rep_res = _pot_reuse.register_or_repurpose_object(
+                        inst_root,
+                        object_id=target_obj_id,
+                        base_name_cn=str(reuse_spec_cand.get("label_cn") or reuse_item_name or "空收纳盒")[:64],
+                        reusable_container_spec=dict(reuse_spec_cand),
+                        emptied_from_consumable=True,
+                        consumable_portions_remaining=0,
+                        origin_provenance=prov_doc,
+                        economy_item_instance_id=safe_eco_id,
+                        catalog_item_id=safe_cat_id,
+                        actor_side="subject",
+                        operation_key=f"op_v09_reuse_{op_key}"[:96],
+                        now_iso=effective_now_iso,
+                    )
+                    details["reusable_container_repurpose"] = rep_res
+                    if rep_res.get("ok") and "v09_personal_objects_taxonomy" not in slices_updated:
+                        slices_updated.append("v09_personal_objects_taxonomy")
+                except Exception as exc:
+                    details["reusable_container_repurpose"] = {
+                        "ok": False,
+                        "status": "SKIPPED_BEST_EFFORT",
+                        "reason_code": str(getattr(exc, "reason_code", "") or type(exc).__name__),
+                    }
+            else:
+                details["reusable_container_repurpose"] = {
+                    "ok": False,
+                    "status": "SKIPPED_NOT_EMPTY",
+                    "reason_code": "CONTAINER_NOT_EMPTY_YET",
+                }
+
+    # Mid-scale ecology handlers (F-175 absence inspection / F-176 autobiography spark).
+    # Both are grounded on the owner's own state: the absence must still be visible when
+    # acknowledged, and the spark must name a real source episode.  A vanished source
+    # soft-lands honestly instead of fabricating a completed exploration.
+    if action_kind == "INSPECT_ROOM_ABSENCE":
+        observation_id = str(round_event.get("observation_id") or "").strip()
+        try:
+            try:
+                from components.life.scripts import v02_midscale_ecology_engine as _eco_absence
+            except ImportError:
+                import v02_midscale_ecology_engine as _eco_absence  # type: ignore[no-redef]
+            if not observation_id:
+                details["midscale_absence"] = {
+                    "status": "SKIPPED",
+                    "reason_code": "MISSING_OBSERVATION_ID",
+                }
+            else:
+                try:
+                    ack_res = _eco_absence.acknowledge_absence_observation(
+                        inst_root,
+                        {
+                            "observation_id": observation_id,
+                            "note_cn": str(
+                                round_event.get("summary_cn")
+                                or round_event.get("note_cn")
+                                or "查看过后确认物件仍不在原处"
+                            )[:200],
+                            "who_moved": "UNKNOWN",
+                        },
+                        actor_side="subject",
+                        now_iso=effective_now_iso,
+                    )
+                except Exception as exc:
+                    details["midscale_absence"] = {
+                        "status": "SKIPPED_NOT_VISIBLE",
+                        "reason_code": str(getattr(exc, "reason_code", "") or type(exc).__name__),
+                        "observation_id": observation_id,
+                    }
+                else:
+                    details["midscale_absence"] = {
+                        "status": "ACKNOWLEDGED",
+                        "observation_id": observation_id,
+                        "acknowledgement": ack_res.get("acknowledgement"),
+                    }
+                    slices_updated.append("v02_midscale_ecology.absence")
+        except Exception as exc:
+            details["midscale_absence"] = {
+                "status": "SKIPPED",
+                "reason_code": str(getattr(exc, "reason_code", "") or type(exc).__name__),
+            }
+    elif action_kind == "EXPLORE_AUTOBIOGRAPHY_SPARK":
+        source_episode_id = str(round_event.get("source_episode_id") or "").strip()
+        opp_id = str(round_event.get("opp_id") or "").strip()
+        spark_domain = str(round_event.get("spark_domain") or "").strip().lower()
+        step_kind = _SPARK_DOMAIN_TO_ECOLOGY_STEP.get(spark_domain, "inquiry")
+        title_cn = str(
+            round_event.get("title_cn") or round_event.get("title") or "旧事新契机"
+        ).strip()[:120] or "旧事新契机"
+        note_cn = str(
+            round_event.get("note_cn")
+            or round_event.get("summary_cn")
+            or "顺着旧事轻轻看一眼"
+        ).strip()[:240]
+        try:
+            try:
+                from components.life.scripts import v02_midscale_ecology_engine as _eco_spark
+            except ImportError:
+                import v02_midscale_ecology_engine as _eco_spark  # type: ignore[no-redef]
+            if not (source_episode_id or opp_id):
+                details["autobiography_spark"] = {
+                    "status": "SKIPPED",
+                    "reason_code": "MISSING_SOURCE_EPISODE",
+                }
+            else:
+                try:
+                    chain_res = _eco_spark.record_ecology_chain_link(
+                        inst_root,
+                        {
+                            "chain_id": f"chain_autobio_{(source_episode_id or opp_id)}"[:96],
+                            "theme_cn": title_cn,
+                            "step_kind": step_kind,
+                            "ref_id": (source_episode_id or f"spark:{opp_id}")[:120],
+                            "title_cn": title_cn,
+                            "note_cn": note_cn,
+                            "shared": bool(round_event.get("shared", False)),
+                            "operation_key": op_key,
+                        },
+                        now_iso=effective_now_iso,
+                    )
+                except Exception as exc:
+                    details["autobiography_spark"] = {
+                        "status": "SKIPPED",
+                        "reason_code": str(getattr(exc, "reason_code", "") or type(exc).__name__),
+                    }
+                else:
+                    chain_doc = chain_res.get("ecology_chain")
+                    details["autobiography_spark"] = {
+                        "status": "EXPLORED",
+                        "step_kind": step_kind,
+                        "source_episode_id": source_episode_id,
+                        "chain_id": (chain_doc or {}).get("chain_id")
+                        if isinstance(chain_doc, Mapping) else None,
+                        "link": chain_res.get("link_added"),
+                    }
+                    slices_updated.append("v02_midscale_ecology.ecology_chains")
+        except Exception as exc:
+            details["autobiography_spark"] = {
+                "status": "SKIPPED",
+                "reason_code": str(getattr(exc, "reason_code", "") or type(exc).__name__),
+            }
+
+    # Ch.30: facet-scoped partial stance revision on reading page advance or NUANCED_RECOGNITION
+    _maybe_settle_facet_scoped_containment_stance_revision(
+        inst_root,
+        round_event,
+        op_key=op_key,
+        effective_now_iso=effective_now_iso,
+        slices_updated=slices_updated,
+        details=details,
+    )
+
+    # Ch.24 & Ch.78: quiet solo reflection settles at most 1 OPEN model-recheck item (llm_calls == 0)
+    is_solo_reflection_round = (
+        not bool(round_event.get("partner_present"))
+        and round_event.get("shared") is not True
+        and action_kind
+        in (
+            "MEANINGLESS_IDLE",
+            "QUIET_REFLECTION",
+            "SOLO_REFLECTION",
+            "SETTLE_MODEL_RECHECK_ITEM",
+            "REST",
+        )
+    )
+    if is_solo_reflection_round:
+        mr_settled = _maybe_settle_quiet_solo_model_recheck_item(
+            inst_root,
+            now_iso=effective_now_iso,
+            op_token=op_key,
+        )
+        if mr_settled is not None:
+            slices_updated.append("v02_personality_drift_recheck")
+            details["model_recheck_reflection"] = mr_settled
 
     result_doc: dict[str, Any] = {
         "ok": True,
@@ -12734,43 +14991,68 @@ def _best_effort_feed_v02_autonomous_producers(
     # 1. Auto Skill Book producer (F-134..136): craft / workbench / inquiry / reading / practice
     try:
         skill_spec: Optional[tuple[str, str, str, str]] = None
+        skill_evidence_slices: frozenset[str] = frozenset()
+        reading_evidence = False
         if (
             ak in (
                 "ADVANCE_WORKBENCH", "COMMIT_WORK_VERSION", "ADVANCE_HOME_CRAFT",
                 "COMPLETE_INDEPENDENT_WORK", "INDEPENDENT_WORK",
-                "OPEN_MATTER_ACT", "OPEN_LIVING_TRACE", "RUN_PERSONAL_ROUTINE",
             )
             or fam in (
                 "advance_workbench_draft", "advance_home_craft", "independent_work",
-                "compose_open_act", "run_personal_routine",
             )
             or v04_act in ("advance_home_craft",)
-            or bool(slice_set & {"workbench_tray", "managed_artifact"})
         ):
             skill_spec = ("craft_workbench_flow", "workbench", "craft", "手作与工作台整理")
+            skill_evidence_slices = frozenset({
+                "workbench_tray", "managed_artifact", "v04_neighborhood", "v03_ecology.economy",
+            })
         elif (
             ak in ("ADVANCE_BOUNDED_INQUIRY", "REVISIT_FUTURE_QUESTION", "SETTLE_SPARK_ATTEMPT")
             or fam in ("advance_bounded_inquiry", "revisit_future_question", "settle_spark_attempt")
-            or "v02_agency_depth.inquiries" in slice_set
         ):
             skill_spec = ("bounded_inquiry_flow", "inquiry", "inquiry", "有界探究与核实")
+            skill_evidence_slices = frozenset({"v02_agency_depth.inquiries"})
         elif (
             ak in ("FOLLOW_BOOKSTORE_BOOKMARK", "OPEN_SHARED_MATERIAL")
             or fam in ("follow_bookstore_bookmark", "open_shared_material")
-            or any(s.startswith("reading") or s.startswith("outing.bookstore") for s in slice_set)
         ):
             skill_spec = ("reading_bookmark_flow", "reading", "reading", "阅读与书签跟进")
+            reading_evidence = True
         elif (
             ak in (
                 "OBSERVE_PLANT_JOURNAL", "CARE_PORCH_PLANT", "ACT_OPTIONAL_NEXT_GESTURE",
-                "FOLLOW_PLACED_MEMORY_CUE", "ELASTIC_SHARED_NOTEBOOK",
+                "FOLLOW_PLACED_MEMORY_CUE", "ELASTIC_SHARED_NOTEBOOK", "RUN_PERSONAL_ROUTINE",
             )
             or fam in (
                 "observe_plant_journal", "courtyard_care", "act_optional_next_gesture",
-                "follow_placed_memory_cue", "elastic_shared_notebook", "explore_autobiography_spark",
+                "follow_placed_memory_cue", "elastic_shared_notebook", "run_personal_routine",
             )
         ):
             skill_spec = ("daily_practice_flow", "practice", "practice", "日常练习与养护")
+            skill_evidence_slices = frozenset({
+                "longterm_room_habits", "v02_agency_depth.optional_next_gestures",
+                "v02_agency_depth", "v04_neighborhood", "v04_elastic_play",
+                "phone.v03_encounters", "v08_living_traces",
+            })
+
+        # Honesty gate: a skill outcome is recorded only when this round actually
+        # executed a named action AND the owner state reports a real slice change.
+        # Descriptor-only matches, idle no-ops and action-less rounds are skipped.
+        has_named_action = bool(ak or fam) and not bool(round_event.get("idle_noop"))
+        has_state_evidence = bool(slice_set) and (
+            reading_evidence
+            or bool(slice_set & skill_evidence_slices)
+        )
+        if skill_spec is not None and not (has_named_action and has_state_evidence):
+            details["skill_outcome"] = {
+                "status": "SKIPPED_UNSUBSTANTIATED",
+                "reason_code": "NO_VERIFIABLE_PRACTICE_EVIDENCE",
+                "action_kind": ak,
+                "action_family": fam,
+                "slices_updated": sorted(slice_set),
+            }
+            skill_spec = None
 
         if skill_spec is not None:
             method_id, scope_name, domain_name, title_cn = skill_spec
@@ -12814,7 +15096,7 @@ def _best_effort_feed_v02_autonomous_producers(
                     },
                     now_iso=settled_at,
                 )
-            _asp_sk.record_skill_execution_outcome(
+            outcome_res = _asp_sk.record_skill_execution_outcome(
                 inst_root,
                 {
                     "method_id": method_id,
@@ -12823,9 +15105,19 @@ def _best_effort_feed_v02_autonomous_producers(
                     "scope": scope_name,
                     "outcome": "success",
                     "operation_key": f"op_skout_{method_id}_{clean_op}"[:120],
+                    # Grounded evidence: the round's own settled state slices.
+                    "evidence_refs": sorted(slice_set),
+                    "evidence_action_kind": ak,
+                    "evidence_action_family": fam,
                 },
                 now_iso=settled_at,
             )
+            details["skill_outcome"] = {
+                "status": "RECORDED_SUCCESS",
+                "method_id": method_id,
+                "evidence_slices": sorted(slice_set),
+                "classification": (outcome_res or {}).get("classification"),
+            }
     except Exception:
         pass
 
@@ -13122,10 +15414,12 @@ def _best_effort_feed_v02_autonomous_producers(
                 import v05_living_town_engine as _v05_town  # type: ignore[no-redef]
             _v05_town.advance_town_pulse(inst_root, elapsed_hours=1.0, now_iso=settled_at)
             if outreach_enabled_root and ak in ("STRENUOUS_OUTING_WALK", "OUTING_VISIT", "MOVE_PLACE", "STAY_OUTSIDE"):
-                town_snap = _v05_town.read_living_town_snapshot(inst_root, now_iso=settled_at)
-                raw_spec = town_snap.get("rare_spectacle") if isinstance(town_snap, Mapping) else None
-                if isinstance(raw_spec, Mapping) and raw_spec.get("spectacle_id"):
-                    town_spectacle_facts = dict(raw_spec)
+                if not bool(round_event.get("private")) and round_event.get("shared") is not False:
+                    town_snap = _v05_town.read_living_town_snapshot(inst_root, now_iso=settled_at)
+                    raw_spec = town_snap.get("rare_spectacle") if isinstance(town_snap, Mapping) else None
+                    if isinstance(raw_spec, Mapping) and raw_spec.get("spectacle_id"):
+                        town_spectacle_facts = dict(raw_spec)
+                        town_spectacle_facts["shared"] = True
     except Exception:
         pass
 
@@ -13199,6 +15493,7 @@ def _best_effort_feed_v02_autonomous_producers(
                         "title": str(round_event.get("title_cn") or round_event.get("title") or "手工分格收纳盒")[:60],
                         "completed": True,
                         "status": "finished",
+                        "shared": True,
                     }
                 elif ak in ("COMMIT_WORK_VERSION", "ADVANCE_HOME_CRAFT", "COMPLETE_HOME_CRAFT", "FINISH_CRAFT_WORK") and (
                     round_event.get("completed") is True
@@ -13210,6 +15505,7 @@ def _best_effort_feed_v02_autonomous_producers(
                         "title": topic[:60],
                         "completed": True,
                         "status": "finished",
+                        "shared": True,
                     }
                 if craft_facts is not None:
                     try:
@@ -13726,6 +16022,179 @@ def reconcile_and_project_revocation_surfaces(
     }
 
 
+def _normalize_host_gap_report_zero_write(report: Mapping[str, Any]) -> dict[str, Any]:
+    """ERR-10: canonicalize ``HOST_DOWN`` (and other legacy aliases) into ``HOST_GAP``."""
+    out = dict(report)
+    raw = str(out.get("original_kind") or out.get("kind") or "").strip().upper()
+    out["kind"] = v03_dwell.HOST_GAP_KIND
+    out["original_kind"] = (
+        raw if raw in v03_dwell.HOST_GAP_LEGACY_ALIASES else v03_dwell.HOST_GAP_KIND
+    )
+    out["cognitive_backfill_count"] = 0
+    out["fabricated_memories"] = 0
+    return out
+
+
+def _maybe_p12_snapshot_and_budget_rollover_zero_write(
+    inst_root: Path | str,
+    *,
+    eff_iso: str,
+    local_date: str,
+    allow_p12: bool,
+    allow_rollover: bool,
+) -> dict[str, Any]:
+    """P12 auto period summary + narrative snapshot and budget day rollover.
+
+    Strictly zero-write unless the autobiography state file already exists on disk.  The
+    P12 snapshot is compiled only from real attested episodes and is idempotent per
+    ``(period_id, summary_revision)`` -- a second tick on the same period appends nothing.
+    The budget clock advances only when the stored UTC/local day is strictly behind the
+    tick instant, so an idle same-day tick writes nothing at all.
+    """
+    out: dict[str, Any] = {
+        "state_present": False,
+        "period_summary_compiled": None,
+        "narrative_snapshot_appended": None,
+        "budget_rollover": None,
+        "llm_calls": 0,
+    }
+    root = Path(inst_root)
+    state_path = root / "state" / "v02_autobiography_skill_provenance.json"
+    if not state_path.is_file() or state_path.is_symlink():
+        return out
+    out["state_present"] = True
+    try:
+        import v02_autobiography_skill_provenance as _asp
+    except Exception:
+        return out
+    try:
+        exists, state = _asp._load_state_readonly(root)
+    except Exception:
+        return out
+    if not exists:
+        return out
+
+    if allow_rollover:
+        budget = state.get("budget") if isinstance(state.get("budget"), Mapping) else {}
+        prev_utc = str(budget.get("current_utc_day") or "")
+        prev_local = str(budget.get("current_local_day") or "")
+        if prev_utc and prev_local:
+            try:
+                now_dt = datetime.fromisoformat(str(eff_iso).replace("Z", "+00:00"))
+                utc_day = now_dt.astimezone(timezone.utc).date().isoformat()
+            except ValueError:
+                utc_day = ""
+            if utc_day and (utc_day > prev_utc or str(local_date) > prev_local):
+                try:
+                    out["budget_rollover"] = _asp.advance_clock_and_rollover_budget(
+                        root, now_iso=eff_iso
+                    )
+                except Exception:
+                    out["budget_rollover"] = {"rolled_over": False, "error": "ROLLOVER_FAILED"}
+                try:
+                    exists, state = _asp._load_state_readonly(root)
+                except Exception:
+                    exists = False
+    if not allow_p12 or not exists:
+        return out
+
+    auto = state.get("autobiography") if isinstance(state.get("autobiography"), Mapping) else {}
+    episodes = [ep for ep in (auto.get("episodes") or []) if isinstance(ep, Mapping)]
+    if not episodes:
+        return out
+    summaries = auto.get("period_summaries") if isinstance(auto.get("period_summaries"), Mapping) else {}
+    snapshots = auto.get("versioned_narrative_snapshots") or []
+
+    target_period: Optional[str] = None
+    latest_stamp = ""
+    for ep in episodes:
+        period_id = str(ep.get("period_id") or "").strip()
+        if not period_id:
+            continue
+        stamp = str(ep.get("recorded_at") or ep.get("occurred_at") or "")
+        if target_period is None or stamp >= latest_stamp:
+            target_period, latest_stamp = period_id, stamp
+    if target_period is None:
+        return out
+
+    period_episode_ids = {
+        str(ep.get("episode_id") or "")
+        for ep in episodes
+        if str(ep.get("period_id") or "").strip() == target_period
+    }
+    summary = summaries.get(target_period)
+    summary_rev = 0
+    if isinstance(summary, Mapping):
+        try:
+            summary_rev = int(summary.get("summary_revision") or 0)
+        except (TypeError, ValueError):
+            summary_rev = 0
+    needs_compile = not isinstance(summary, Mapping)
+    if not needs_compile:
+        compiled_at = str(summary.get("compiled_at") or "")
+        try:
+            compiled_dt = datetime.fromisoformat(compiled_at.replace("Z", "+00:00"))
+            latest_dt = datetime.fromisoformat(latest_stamp.replace("Z", "+00:00"))
+            needs_compile = compiled_dt < latest_dt
+        except (ValueError, TypeError):
+            needs_compile = compiled_at < latest_stamp
+    if needs_compile:
+        try:
+            compiled = _asp.compile_period_summary(
+                root, {"period_id": target_period}, now_iso=eff_iso
+            )
+            summary_doc = compiled.get("period_summary") if isinstance(compiled, Mapping) else None
+            if isinstance(summary_doc, Mapping):
+                out["period_summary_compiled"] = {
+                    "period_id": target_period,
+                    "summary_revision": int(summary_doc.get("summary_revision") or 0),
+                    "episode_count": int(summary_doc.get("episode_count") or 0),
+                }
+                summary_rev = int(summary_doc.get("summary_revision") or 0)
+        except Exception:
+            return out
+
+    covered = False
+    for snap in snapshots:
+        if not isinstance(snap, Mapping):
+            continue
+        snap_summaries = snap.get("period_summaries")
+        if not isinstance(snap_summaries, Mapping):
+            continue
+        snap_summary = snap_summaries.get(target_period)
+        if not isinstance(snap_summary, Mapping):
+            continue
+        try:
+            snap_rev = int(snap_summary.get("summary_revision") or 0)
+        except (TypeError, ValueError):
+            snap_rev = 0
+        snap_refs = {str(ref) for ref in (snap.get("episode_refs") or [])}
+        if snap_rev == summary_rev and period_episode_ids.issubset(snap_refs):
+            covered = True
+            break
+    if not covered and summary_rev > 0:
+        try:
+            appended = _asp.append_narrative_snapshot(
+                root,
+                {
+                    "period_ids": [target_period],
+                    "visibility": "private",
+                    "note": "定时自传快照（零模型调用）",
+                },
+                now_iso=eff_iso,
+            )
+            snap = appended.get("snapshot") if isinstance(appended, Mapping) else None
+            if isinstance(snap, Mapping):
+                out["narrative_snapshot_appended"] = {
+                    "snapshot_id": str(snap.get("snapshot_id") or ""),
+                    "snapshot_version": int(snap.get("snapshot_version") or 0),
+                    "period_id": target_period,
+                }
+        except Exception:
+            pass
+    return out
+
+
 def run_v02_v03_daily_tick(
     day_root: Path | str,
     *,
@@ -13762,6 +16231,9 @@ def run_v02_v03_daily_tick(
     host_gap_report: Optional[dict[str, Any]] = None
     if previous_host_iso and not retired_sealed:
         host_gap_report = v03_dwell.evaluate_host_gap(previous_host_iso, eff_iso)
+    if isinstance(host_gap_report, Mapping):
+        # ERR-10: any legacy HOST_DOWN alias is normalized to the canonical HOST_GAP.
+        host_gap_report = _normalize_host_gap_report_zero_write(host_gap_report)
     dwell_file = v03_dwell.life_dwell_state_path(inst_root)
     if not retired_sealed and isinstance(host_gap_report, Mapping) and (dwell_file.is_file() or previous_host_iso):
         try:
@@ -13897,6 +16369,30 @@ def run_v02_v03_daily_tick(
             if str(selected_event.get("source_ref") or "").startswith("v04_"):
                 selected["v04_round_event"] = selected_event
 
+    # 5. P12 auto period summary + narrative snapshot and budget day rollover.
+    #    ``allow_p12`` is False for every dormant/retired mode; both paths are strictly
+    #    zero-write when the autobiography state (or its attested episodes) is absent.
+    p12_rollover_report = _maybe_p12_snapshot_and_budget_rollover_zero_write(
+        inst_root,
+        eff_iso=eff_iso,
+        local_date=local_date,
+        allow_p12=not (retired_sealed or is_dormant_no_cog or is_dormant_cons),
+        allow_rollover=not retired_sealed,
+    )
+
+    model_recheck_report: Optional[dict[str, Any]] = None
+    if not (retired_sealed or is_dormant_no_cog or is_dormant_cons):
+        gating_map = collected.get("gating") if isinstance(collected.get("gating"), Mapping) else {}
+        is_solo_quiet = not bool(gating_map.get("partner_copresent")) and not bool(
+            gating_map.get("private_scene_active")
+        )
+        if is_solo_quiet:
+            model_recheck_report = _maybe_settle_quiet_solo_model_recheck_item(
+                inst_root,
+                now_iso=eff_iso,
+                op_token=eff_iso,
+            )
+
     return {
         "ok": True,
         "schema": BRIDGE_SCHEMA,
@@ -13908,6 +16404,8 @@ def run_v02_v03_daily_tick(
         "host_gap": host_gap_report,
         "everyday_desires": desire_fade_report,
         "clock_evaporation": clock_report,
+        "p12_and_budget_rollover": p12_rollover_report,
+        "model_recheck_reflection": model_recheck_report,
         "recall_summary": collected["gating"].get("recall_projection_summary", {}),
         "common_ground_summary": collected["gating"].get("common_ground_summary", {}),
         "economy_illness": {
@@ -14039,6 +16537,1655 @@ def rank_daily_candidates(
     return sorted(options, key=lambda x: float(x["score"]), reverse=True)[:5]
 
 
+# ---------------------------------------------------------------------------
+# Section 21 #1/#3 + Daily Living Memory: dynamic world loop & lived memory
+# ---------------------------------------------------------------------------
+
+
+def _dynamic_lived_memory_sink() -> Any:
+    try:
+        from components.life.scripts import lived_memory_sink as _lms
+    except ImportError:  # pragma: no cover - flat life/scripts import path
+        import lived_memory_sink as _lms  # type: ignore[no-redef]
+
+    return _lms
+
+
+def _dynamic_world_catalog() -> Any:
+    try:
+        from components.world.scripts import world_content_catalog as _catalog
+    except ImportError:  # pragma: no cover - flat world/scripts import path
+        import world_content_catalog as _catalog  # type: ignore[no-redef]
+
+    return _catalog
+
+
+def _dynamic_world_generator() -> Any:
+    try:
+        from components.world.scripts import world_content_generator as _generator
+    except ImportError:  # pragma: no cover - flat world/scripts import path
+        import world_content_generator as _generator  # type: ignore[no-redef]
+
+    return _generator
+
+
+def _dynamic_clean(value: Any, *, max_len: int = 120) -> str:
+    text = " ".join(str(value or "").split()).strip()
+    return text[:max_len]
+
+
+def _dynamic_join_cn(value: Any) -> str:
+    if isinstance(value, str):
+        return _dynamic_clean(value, max_len=160)
+    if isinstance(value, (list, tuple, set, frozenset)):
+        parts = [_dynamic_clean(item, max_len=40) for item in value]
+        return "、".join(part for part in parts if part)[:160]
+    return ""
+
+
+def _dynamic_local_date(now_iso: Optional[str]) -> str:
+    dt = _parse_iso(now_iso)
+    if dt is None:
+        dt = datetime.now(DEFAULT_TZ)
+    return dt.date().isoformat()
+
+
+def _hm_to_minutes_local(text: Any) -> int:
+    raw = str(text or "").strip()
+    if ":" not in raw:
+        return -1
+    hh, _, mm = raw.partition(":")
+    try:
+        return int(hh) * 60 + int(mm)
+    except ValueError:
+        return -1
+
+
+def _dynamic_receipt_path(day_root: Path | str, filename: str) -> Path:
+    inst_root, _life_root = resolve_day_and_life_roots(day_root)
+    return inst_root / "life" / filename
+
+
+def _read_dynamic_receipts_zero_write(path: Path) -> dict[str, Any]:
+    doc = _read_optional_json_zero_write(path) or {}
+    receipts = doc.get("receipts")
+    return dict(receipts) if isinstance(receipts, Mapping) else {}
+
+
+def _write_dynamic_receipt(path: Path, key: str, entry: Mapping[str, Any], *, now_iso: str) -> None:
+    with _tx_guard.state_file_lock(path):
+        doc = _read_optional_json_zero_write(path) or {}
+        receipts = doc.get("receipts")
+        receipts = dict(receipts) if isinstance(receipts, Mapping) else {}
+        seq = int(doc.get("next_receipt_seq") or 0) + 1
+        doc["next_receipt_seq"] = seq
+        stored = dict(entry)
+        stored["op_seq"] = seq
+        receipts[key] = stored
+        while len(receipts) > 256:
+            oldest_key = min(
+                receipts.items(),
+                key=lambda kv: (
+                    int((kv[1] or {}).get("op_seq") or 0) if isinstance(kv[1], Mapping) else 0,
+                    str(kv[0]),
+                ),
+            )[0]
+            receipts.pop(oldest_key, None)
+        doc["schema"] = DYNAMIC_MILESTONE_SCHEMA
+        doc["receipts"] = receipts
+        doc["updated_at"] = now_iso
+        _atomic_write_json(path, doc)
+
+
+def _normalize_shop_item_opportunity(
+    row: Mapping[str, Any],
+    *,
+    from_catalog_state: bool = True,
+) -> Optional[dict[str, Any]]:
+    item_id = _dynamic_clean(row.get("catalog_item_id") or row.get("item_id"), max_len=96)
+    if not item_id:
+        return None
+    mp = row.get("matter_profile") if isinstance(row.get("matter_profile"), Mapping) else {}
+    aroma_raw = row.get("aroma_cn") if row.get("aroma_cn") is not None else mp.get("aroma_cn")
+    taste_raw = row.get("taste_note_cn") if row.get("taste_note_cn") is not None else mp.get("taste_note_cn")
+    sweet_raw = row.get("sweetness_cn") if row.get("sweetness_cn") is not None else mp.get("sweetness_cn")
+    warm_raw = row.get("warmth_cn") if row.get("warmth_cn") is not None else mp.get("warmth_cn")
+    ing_raw = row.get("ingredients_cn") if row.get("ingredients_cn") is not None else mp.get("ingredients_cn")
+    price_val = (
+        int(row.get("price") or 0)
+        if _is_plain_int(row.get("price"))
+        else (int(row.get("price_jpy") or 0) if _is_plain_int(row.get("price_jpy")) else 0)
+    )
+    out: dict[str, Any] = {
+        "item_id": item_id,
+        "name_cn": _dynamic_clean(row.get("name_cn") or row.get("name"), max_len=80),
+        "store_id": _dynamic_clean(row.get("store_id"), max_len=64),
+        "template_id": _dynamic_clean(row.get("template_id"), max_len=48),
+        "price": price_val,
+        "price_cents": price_val,
+        "stock_remaining": (
+            int(row.get("stock_remaining") or 0)
+            if _is_plain_int(row.get("stock_remaining"))
+            else 0
+        ),
+        "aroma_cn": _dynamic_clean(aroma_raw, max_len=80),
+        "taste_note_cn": _dynamic_clean(taste_raw, max_len=120),
+        "sweetness_cn": _dynamic_clean(sweet_raw, max_len=40),
+        "warmth_cn": _dynamic_clean(warm_raw, max_len=40),
+        "warmth_effect": _dynamic_clean(
+            row.get("warmth_effect") if row.get("warmth_effect") is not None else mp.get("warmth_effect"),
+            max_len=24,
+        ),
+        "ingredients_cn": _dynamic_join_cn(ing_raw),
+        "from_catalog_state": bool(from_catalog_state),
+    }
+    if "keeper_reserved" in row:
+        out["keeper_reserved"] = bool(row.get("keeper_reserved"))
+    for kkey, kmax in (
+        ("keeper_regular_id", 48),
+        ("keeper_swap_want_cn", 48),
+        ("unlocked_by", 32),
+        ("unlock_via", 32),
+        ("swap_item_ref", 96),
+    ):
+        if row.get(kkey):
+            out[kkey] = _dynamic_clean(row.get(kkey), max_len=kmax)
+    if isinstance(row.get("keeper_swap_item_refs"), Sequence) and not isinstance(
+        row.get("keeper_swap_item_refs"), (str, bytes)
+    ):
+        out["keeper_swap_item_refs"] = [
+            _dynamic_clean(r, max_len=96) for r in row["keeper_swap_item_refs"][:8] if _dynamic_clean(r, max_len=96)
+        ]
+    if "courtesy_unlocked" in row:
+        out["courtesy_unlocked"] = bool(row.get("courtesy_unlocked"))
+    rcs = row.get("reusable_container_spec") or mp.get("reusable_container_spec")
+    if isinstance(rcs, Mapping) and rcs:
+        out["reusable_container_spec"] = copy.deepcopy(dict(rcs))
+    return out
+
+
+def _normalize_event_opportunity(
+    row: Mapping[str, Any],
+    *,
+    from_catalog_state: bool = True,
+) -> Optional[dict[str, Any]]:
+    event_id = _dynamic_clean(row.get("event_id"), max_len=96)
+    if not event_id:
+        return None
+    venue_clean = _dynamic_clean(row.get("venue_id") or row.get("location_cn"), max_len=64)
+    ev_kind_val = _dynamic_clean(
+        row.get("template_id") or row.get("event_kind") or row.get("kind"), max_len=48
+    )
+    out: dict[str, Any] = {
+        "event_id": event_id,
+        "event_kind": ev_kind_val,
+        "template_id": _dynamic_clean(row.get("template_id") or ev_kind_val, max_len=48),
+        "title_cn": _dynamic_clean(row.get("title_cn"), max_len=100),
+        "venue_id": venue_clean,
+        "location_cn": venue_clean,
+        "status": _dynamic_clean(row.get("status"), max_len=32) or "ANNOUNCED",
+        "start_at": _dynamic_clean(row.get("start_at"), max_len=32),
+        "end_at": _dynamic_clean(row.get("end_at"), max_len=32),
+        "from_catalog_state": bool(from_catalog_state),
+    }
+    if row.get("description_cn"):
+        out["description_cn"] = _dynamic_clean(row.get("description_cn"), max_len=160)
+    if row.get("featured_catalog_item_id"):
+        out["featured_catalog_item_id"] = _dynamic_clean(row.get("featured_catalog_item_id"), max_len=96)
+    if _is_plain_int(row.get("sample_stock")):
+        out["sample_stock"] = int(row["sample_stock"])
+    if isinstance(row.get("swap_titles"), Sequence) and not isinstance(row.get("swap_titles"), (str, bytes)):
+        out["swap_titles"] = [
+            _dynamic_clean(t, max_len=48) for t in row["swap_titles"][:8] if _dynamic_clean(t, max_len=48)
+        ]
+    if isinstance(row.get("featured_item_ids"), Sequence) and not isinstance(
+        row.get("featured_item_ids"), (str, bytes)
+    ):
+        out["featured_item_ids"] = [
+            _dynamic_clean(fid, max_len=64) for fid in row["featured_item_ids"][:12] if _dynamic_clean(fid, max_len=64)
+        ]
+    if row.get("closed_from_hhmm"):
+        out["closed_from_hhmm"] = _dynamic_clean(row.get("closed_from_hhmm"), max_len=16)
+    if row.get("date_iso"):
+        out["date_iso"] = _dynamic_clean(row.get("date_iso"), max_len=16)
+    if row.get("reason_notice_cn"):
+        out["reason_notice_cn"] = _dynamic_clean(row.get("reason_notice_cn"), max_len=120)
+    if "weather_sensitive" in row:
+        out["weather_sensitive"] = bool(row.get("weather_sensitive"))
+    if "open_air" in row:
+        out["open_air"] = bool(row.get("open_air"))
+    return out
+
+
+def _is_plain_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _read_dynamic_batch_docs_zero_write(day_root: Path | str) -> list[dict[str, Any]]:
+    inst_root, _life_root = resolve_day_and_life_roots(day_root)
+    dirs = [
+        inst_root / "world" / "storefront_batches",
+        inst_root / "world" / "town_events",
+        inst_root / "one-day" / "world-home" / "world" / "storefront_batches",
+        inst_root / "one-day" / "world-home" / "world" / "town_events",
+    ]
+    docs: list[dict[str, Any]] = []
+    for directory in dirs:
+        try:
+            if directory.is_symlink() or not directory.is_dir():
+                continue
+            entries = sorted(directory.iterdir())[:32]
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.suffix.lower() != ".json":
+                continue
+            doc = _read_optional_json_zero_write(entry)
+            if isinstance(doc, Mapping):
+                docs.append(dict(doc))
+    return docs
+
+
+def read_dynamic_shop_and_event_opportunities_zero_write(
+    day_root: Path | str,
+    *,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Zero-write scan of dynamic storefront batches and town event announcements."""
+
+    catalog = _dynamic_world_catalog()
+    try:
+        snap = catalog.read_dynamic_catalog_zero_write(
+            day_root, include_out_of_stock=True, now_iso=now_iso
+        )
+    except Exception:
+        snap = {}
+
+    if isinstance(snap, Mapping) and snap.get("barrier_fail_closed"):
+        # Fail closed: never fall through to raw batch docs when the catalog barrier tripped.
+        return {
+            "zero_write": True,
+            "barrier_fail_closed": True,
+            "shop_items": [],
+            "events": [],
+            "source": "barrier_fail_closed",
+            "llm_calls": 0,
+        }
+
+    shop_items: list[dict[str, Any]] = []
+    events: list[dict[str, Any]] = []
+    seen_items: set[str] = set()
+    seen_events: set[str] = set()
+
+    def _push_item(row: Any, *, from_catalog: bool = True) -> None:
+        if not isinstance(row, Mapping):
+            return
+        item = _normalize_shop_item_opportunity(row, from_catalog_state=from_catalog)
+        if item is not None and item["item_id"] not in seen_items:
+            seen_items.add(item["item_id"])
+            shop_items.append(item)
+
+    def _push_event(row: Any, *, from_catalog: bool = True) -> None:
+        if not isinstance(row, Mapping):
+            return
+        event = _normalize_event_opportunity(row, from_catalog_state=from_catalog)
+        if event is not None and event["event_id"] not in seen_events:
+            seen_events.add(event["event_id"])
+            events.append(event)
+
+    for row in snap.get("items") or ():
+        _push_item(row, from_catalog=True)
+    for row in snap.get("events") or ():
+        _push_event(row, from_catalog=True)
+    for doc in _read_dynamic_batch_docs_zero_write(day_root):
+        for key in ("shop_items", "items"):
+            for row in doc.get(key) or ():
+                _push_item(row, from_catalog=False)
+        for key in ("events", "announcements"):
+            for row in doc.get(key) or ():
+                _push_event(row, from_catalog=False)
+
+    return {
+        "zero_write": True,
+        "shop_items": shop_items[:64],
+        "events": events[:32],
+        "source": "present" if snap.get("exists") else "absent",
+        "llm_calls": 0,
+    }
+
+
+def read_store_refresh_window_zero_write(
+    day_root: Path | str,
+    store_id: Optional[str] = None,
+    *,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """100% zero-write projection of store cooldown window and public placed-order signals.
+
+    Delegates exclusively to ``world_content_catalog.read_dynamic_catalog_zero_write`` and
+    ``world_content_generator.collect_public_store_signals_zero_write``; never inspects
+    private desires, hidden stances, diaries, or chat transcripts.
+    """
+    catalog = _dynamic_world_catalog()
+    generator = _dynamic_world_generator()
+    clean_store = (
+        _dynamic_clean(store_id, max_len=64)
+        if isinstance(store_id, str) and store_id.strip()
+        else None
+    )
+    cooldown_hours = int(getattr(generator, "MIN_GENERATION_COOLDOWN_HOURS", 12))
+
+    try:
+        snap = catalog.read_dynamic_catalog_zero_write(
+            day_root,
+            store_id=clean_store,
+            include_out_of_stock=True,
+            now_iso=now_iso,
+        )
+    except Exception:
+        snap = {}
+
+    if isinstance(snap, Mapping) and snap.get("barrier_fail_closed"):
+        return {
+            "ok": True,
+            "zero_write": True,
+            "barrier_fail_closed": True,
+            "catalog_exists": False,
+            "store_id": clean_store,
+            "cooldown_hours": cooldown_hours,
+            "refresh_interval_hours": 24,
+            "cooldown_active": False,
+            "refresh_due": False,
+            "last_generated_at": None,
+            "cooldown_until": None,
+            "remaining_cooldown_seconds": 0,
+            "public_placed_orders_count": 0,
+            "public_placed_orders_only": [],
+            "store_sales_counts": {},
+            "total_public_sales_count": 0,
+            "store_cooldowns": {},
+            "stores": {},
+            "private_signals_read": False,
+            "source": "barrier_fail_closed",
+            "llm_calls": 0,
+        }
+
+    catalog_exists = bool(snap.get("exists"))
+    raw_cooldowns = snap.get("store_cooldowns")
+    cooldowns_map: dict[str, str] = (
+        {str(k): str(v) for k, v in raw_cooldowns.items() if isinstance(v, str)}
+        if isinstance(raw_cooldowns, Mapping)
+        else {}
+    )
+    now_dt = _parse_iso(now_iso) or datetime.now(DEFAULT_TZ)
+
+    if clean_store is not None:
+        target_stores = [clean_store]
+    else:
+        discovered: set[str] = set(cooldowns_map.keys())
+        for it in snap.get("items") or ():
+            if isinstance(it, Mapping) and it.get("store_id"):
+                discovered.add(str(it["store_id"]).strip())
+        for ev in snap.get("events") or ():
+            if isinstance(ev, Mapping) and ev.get("venue_id"):
+                discovered.add(str(ev["venue_id"]).strip())
+        target_stores = sorted(s for s in discovered if s)
+
+    stores_out: dict[str, dict[str, Any]] = {}
+    agg_orders: list[dict[str, Any]] = []
+    seen_order_ids: set[str] = set()
+    agg_sales: dict[str, int] = {}
+    any_source_present = catalog_exists
+
+    for sid in target_stores:
+        try:
+            sig = generator.collect_public_store_signals_zero_write(day_root, sid)
+        except Exception:
+            sig = {}
+        if isinstance(sig, Mapping) and sig.get("source") == "present":
+            any_source_present = True
+        try:
+            is_due = bool(
+                generator.is_refresh_window_due_zero_write(
+                    day_root, sid, now_iso=now_iso, interval_hours=24
+                )
+            )
+        except Exception:
+            is_due = False
+
+        last_gen_iso = cooldowns_map.get(sid)
+        last_dt = _parse_iso(last_gen_iso)
+        if last_dt is not None:
+            elapsed_s = (now_dt - last_dt).total_seconds()
+            cd_active = elapsed_s < (cooldown_hours * 3600)
+            cd_until_dt = last_dt + timedelta(hours=cooldown_hours)
+            cd_until_iso: Optional[str] = _format_iso(cd_until_dt) if cd_active else _format_iso(cd_until_dt)
+            rem_sec = max(0, int(round((cd_until_dt - now_dt).total_seconds()))) if cd_active else 0
+        else:
+            cd_active = False
+            cd_until_iso = None
+            rem_sec = 0
+
+        orders_list = [
+            dict(o)
+            for o in (sig.get("public_placed_orders_only") or ())
+            if isinstance(o, Mapping)
+        ]
+        sales_map = {
+            str(k): int(v)
+            for k, v in ((sig.get("store_sales_counts") or {}).items() if isinstance(sig.get("store_sales_counts"), Mapping) else ())
+            if isinstance(v, int) and not isinstance(v, bool) and v > 0
+        }
+        for ord_row in orders_list:
+            oid = str(ord_row.get("order_id") or ord_row.get("commitment_id") or "")
+            if oid and oid not in seen_order_ids:
+                seen_order_ids.add(oid)
+                agg_orders.append(ord_row)
+        for item_k, cnt_v in sales_map.items():
+            agg_sales[item_k] = max(agg_sales.get(item_k, 0), cnt_v)
+
+        stores_out[sid] = {
+            "store_id": sid,
+            "catalog_exists": catalog_exists,
+            "last_generated_at": last_gen_iso,
+            "cooldown_hours": cooldown_hours,
+            "cooldown_active": cd_active,
+            "cooldown_until": cd_until_iso,
+            "remaining_cooldown_seconds": rem_sec,
+            "refresh_due": is_due,
+            "public_placed_orders_count": len(orders_list),
+            "public_placed_orders_only": orders_list,
+            "store_sales_counts": sales_map,
+            "total_public_sales_count": sum(sales_map.values()),
+        }
+
+    if clean_store is not None and clean_store in stores_out:
+        primary = stores_out[clean_store]
+        return {
+            "ok": True,
+            "zero_write": True,
+            "barrier_fail_closed": False,
+            "catalog_exists": catalog_exists,
+            "store_id": clean_store,
+            "cooldown_hours": cooldown_hours,
+            "refresh_interval_hours": 24,
+            "cooldown_active": primary["cooldown_active"],
+            "refresh_due": primary["refresh_due"],
+            "last_generated_at": primary["last_generated_at"],
+            "cooldown_until": primary["cooldown_until"],
+            "remaining_cooldown_seconds": primary["remaining_cooldown_seconds"],
+            "public_placed_orders_count": primary["public_placed_orders_count"],
+            "public_placed_orders_only": primary["public_placed_orders_only"],
+            "store_sales_counts": primary["store_sales_counts"],
+            "total_public_sales_count": primary["total_public_sales_count"],
+            "store_cooldowns": cooldowns_map,
+            "stores": stores_out,
+            "private_signals_read": False,
+            "source": "present" if any_source_present else "absent",
+            "llm_calls": 0,
+        }
+
+    return {
+        "ok": True,
+        "zero_write": True,
+        "barrier_fail_closed": False,
+        "catalog_exists": catalog_exists,
+        "store_id": clean_store,
+        "cooldown_hours": cooldown_hours,
+        "refresh_interval_hours": 24,
+        "cooldown_active": any(s["cooldown_active"] for s in stores_out.values()),
+        "refresh_due": any(s["refresh_due"] for s in stores_out.values()),
+        "last_generated_at": snap.get("updated_at"),
+        "cooldown_until": None,
+        "remaining_cooldown_seconds": max((s["remaining_cooldown_seconds"] for s in stores_out.values()), default=0),
+        "public_placed_orders_count": len(agg_orders),
+        "public_placed_orders_only": agg_orders,
+        "store_sales_counts": agg_sales,
+        "total_public_sales_count": sum(agg_sales.values()),
+        "store_cooldowns": cooldowns_map,
+        "stores": stores_out,
+        "private_signals_read": False,
+        "source": "present" if any_source_present else "absent",
+        "llm_calls": 0,
+    }
+
+
+def _compose_item_sensory_detail(
+    *,
+    name_cn: str,
+    store_id: str,
+    aroma_cn: str,
+    taste_note_cn: str,
+    sweetness_cn: str,
+    warmth_cn: str,
+    ingredients_cn: str,
+) -> str:
+    lead = f"在{store_id}尝了「{name_cn}」" if store_id else f"尝了「{name_cn}」"
+    parts = [lead]
+    if aroma_cn:
+        parts.append(f"香气是{aroma_cn}")
+    if taste_note_cn:
+        parts.append(f"口感{taste_note_cn}")
+    if sweetness_cn:
+        parts.append(f"甜度{sweetness_cn}")
+    if warmth_cn:
+        parts.append(f"温度{warmth_cn}")
+    if ingredients_cn:
+        parts.append(f"用料有{ingredients_cn}")
+    return "，".join(parts)[:600]
+
+
+def settle_dynamic_item_consumption(
+    day_root: Path | str,
+    item_doc: Mapping[str, Any],
+    *,
+    now_iso: str,
+) -> dict[str, Any]:
+    """Settle one dynamic storefront item tasting into lived memory, idempotently."""
+
+    source = item_doc if isinstance(item_doc, Mapping) else {}
+    _mp_src = source.get("matter_profile") if isinstance(source.get("matter_profile"), Mapping) else {}
+    if (
+        source.get("spoiled") is True
+        or _mp_src.get("spoiled") is True
+        or str(source.get("freshness") or _mp_src.get("freshness") or "").strip().lower() == "spoiled"
+    ):
+        return {
+            "ok": False,
+            "settled": False,
+            "duplicate": False,
+            "blocked": True,
+            "reason_code": "ITEM_SPOILED",
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+    item_id = _dynamic_clean(source.get("item_id") or source.get("catalog_item_id"), max_len=96)
+    if not item_id:
+        return {
+            "ok": False,
+            "settled": False,
+            "duplicate": False,
+            "blocked": False,
+            "reason_code": "ITEM_ID_REQUIRED",
+            "llm_calls": 0,
+        }
+
+    name_cn = _dynamic_clean(
+        source.get("name_cn") or source.get("title_cn") or source.get("name"), max_len=80
+    ) or item_id
+    store_id = _dynamic_clean(source.get("store_id") or source.get("venue_id"), max_len=64)
+    aroma_cn = _dynamic_clean(source.get("aroma_cn"), max_len=80)
+    taste_note_cn = _dynamic_clean(source.get("taste_note_cn"), max_len=120)
+    sweetness_cn = _dynamic_clean(source.get("sweetness_cn"), max_len=40)
+    warmth_cn = _dynamic_clean(source.get("warmth_cn"), max_len=40)
+    ingredients_cn = _dynamic_join_cn(source.get("ingredients_cn"))
+
+    local_date = _dynamic_local_date(now_iso)
+    sha_short = hashlib.sha256(
+        f"{item_id}|{name_cn}|{aroma_cn}|{taste_note_cn}".encode("utf-8")
+    ).hexdigest()[:8]
+    episode_key = f"dyn_item:{local_date}:{_safe_token(item_id)}:{sha_short}"
+    receipt_path = _dynamic_receipt_path(day_root, DYNAMIC_CONSUMPTION_RECEIPT_FILENAME)
+
+    existing = _read_dynamic_receipts_zero_write(receipt_path)
+    if episode_key in existing:
+        return {
+            "ok": True,
+            "settled": False,
+            "deduped": True,
+            "duplicate": True,
+            "blocked": False,
+            "episode_key": episode_key,
+            "memory_id": str(existing.get(episode_key, {}).get("memory_id") or ""),
+            "domain": "v09_world_event",
+            "llm_calls": 0,
+        }
+
+    sink = _dynamic_lived_memory_sink()
+    detail = _compose_item_sensory_detail(
+        name_cn=name_cn,
+        store_id=store_id,
+        aroma_cn=aroma_cn,
+        taste_note_cn=taste_note_cn,
+        sweetness_cn=sweetness_cn,
+        warmth_cn=warmth_cn,
+        ingredients_cn=ingredients_cn,
+    )
+    gist = f"尝过「{name_cn}」" + (f"：{aroma_cn}" if aroma_cn else "") + (
+        f"，{taste_note_cn}" if taste_note_cn else ""
+    )
+    refs: list[tuple[str, str]] = [("item_id", item_id)]
+    if store_id:
+        refs.append(("store_id", store_id))
+
+    sink_res = sink.emit_lived_episode_safe(
+        day_root,
+        sink.LivedEpisodeEvent(
+            episode_key=episode_key,
+            domain="v09_world_event",
+            topic=f"尝鲜：{name_cn}"[:100],
+            exact_detail=detail,
+            gist_summary=gist[:240],
+            occurred_at=now_iso,
+            emotional_salience=0.47,
+            affect_kind="affect_pulse",
+            affect_intensity=38,
+            shared=True,
+            source_refs=tuple(refs),
+        ),
+        now_iso=now_iso,
+    )
+    if sink_res.get("blocked"):
+        return {
+            "ok": False,
+            "settled": False,
+            "duplicate": False,
+            "blocked": True,
+            "reason_code": str(sink_res.get("reason") or "FORGET_BARRIER_BLOCKED"),
+            "episode_key": episode_key,
+            "domain": "v09_world_event",
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    if sink_res.get("ok"):
+        _write_dynamic_receipt(
+            receipt_path,
+            episode_key,
+            {
+                "memory_id": str(sink_res.get("memory_id") or ""),
+                "domain": "v09_world_event",
+                "settled_at": now_iso,
+                "item_id": item_id,
+            },
+            now_iso=now_iso,
+        )
+
+    return {
+        "ok": bool(sink_res.get("ok")),
+        "settled": bool(sink_res.get("recorded")),
+        "deduped": bool(sink_res.get("deduped")),
+        "duplicate": False,
+        "blocked": False,
+        "episode_key": episode_key,
+        "memory_id": sink_res.get("memory_id"),
+        "domain": "v09_world_event",
+        "stores": sink_res.get("stores", {}),
+        "llm_calls": 0,
+    }
+
+
+def settle_dynamic_event_participation(
+    day_root: Path | str,
+    event_doc: Mapping[str, Any],
+    *,
+    note_cn: str = "",
+    now_iso: str,
+) -> dict[str, Any]:
+    """Record one dynamic town-event participation receipt and its lived memory."""
+
+    source = event_doc if isinstance(event_doc, Mapping) else {}
+    event_id = _dynamic_clean(source.get("event_id"), max_len=96)
+    if not event_id:
+        return {
+            "ok": False,
+            "settled": False,
+            "duplicate": False,
+            "blocked": False,
+            "reason_code": "EVENT_ID_REQUIRED",
+            "llm_calls": 0,
+        }
+
+    event_kind = _dynamic_clean(
+        source.get("event_kind") or source.get("template_id") or source.get("kind"), max_len=48
+    )
+    title_cn = _dynamic_clean(source.get("title_cn"), max_len=100) or event_id
+    location_cn = _dynamic_clean(
+        source.get("location_cn") or source.get("venue_id"), max_len=64
+    )
+    note_text = _dynamic_clean(note_cn or source.get("note_cn"), max_len=120)
+    local_date = _dynamic_local_date(now_iso)
+
+    index_path = _dynamic_receipt_path(day_root, DYNAMIC_EVENT_PARTICIPATION_FILENAME)
+    receipt_key = f"{event_id}:{local_date}"
+    existing = _read_dynamic_receipts_zero_write(index_path)
+    if receipt_key in existing:
+        return {
+            "ok": True,
+            "settled": False,
+            "deduped": True,
+            "duplicate": True,
+            "blocked": False,
+            "event_id": event_id,
+            "local_date": local_date,
+            "memory_id": str(existing.get(receipt_key, {}).get("memory_id") or ""),
+            "llm_calls": 0,
+        }
+
+    episode_key = f"dyn_event:{local_date}:{_safe_token(event_id)}"
+    sink = _dynamic_lived_memory_sink()
+    detail = f"参加「{title_cn}」" + (f"，地点在{location_cn}" if location_cn else "")
+    sample_name = _dynamic_clean(source.get("sample_name_cn"), max_len=60)
+    t_aroma = _dynamic_clean(source.get("aroma_cn"), max_len=80)
+    t_taste = _dynamic_clean(source.get("taste_note_cn"), max_len=100)
+    t_warmth = _dynamic_clean(source.get("warmth_cn"), max_len=40)
+    t_sweet = _dynamic_clean(source.get("sweetness_cn"), max_len=40)
+    raw_swap_titles = source.get("swap_titles")
+    swap_titles_clean: list[str] = (
+        [_dynamic_clean(t, max_len=48) for t in raw_swap_titles[:8] if _dynamic_clean(t, max_len=48)]
+        if isinstance(raw_swap_titles, Sequence) and not isinstance(raw_swap_titles, (str, bytes))
+        else []
+    )
+    if sample_name or t_aroma or t_taste or t_warmth:
+        t_bits: list[str] = []
+        if sample_name:
+            t_bits.append(f"试饮「{sample_name}」")
+        if t_aroma:
+            t_bits.append(f"香气{t_aroma}")
+        if t_taste:
+            t_bits.append(f"口感{t_taste}")
+        if t_sweet:
+            t_bits.append(f"甜度{t_sweet}")
+        if t_warmth:
+            t_bits.append(f"温度{t_warmth}")
+        detail = f"{detail}，{'，'.join(t_bits)}"
+    if swap_titles_clean:
+        detail = f"{detail}，交流书单：{'、'.join(swap_titles_clean[:4])}"
+    if note_text:
+        detail = f"{detail}，{note_text}"
+    refs: list[tuple[str, str]] = [("event_id", event_id)]
+    if event_kind:
+        refs.append(("event_kind", event_kind))
+
+    sink_res = sink.emit_lived_episode_safe(
+        day_root,
+        sink.LivedEpisodeEvent(
+            episode_key=episode_key,
+            domain="v09_world_event",
+            topic=f"参加活动：{title_cn}"[:100],
+            exact_detail=detail[:600],
+            gist_summary=f"参加了「{title_cn}」"[:240],
+            occurred_at=now_iso,
+            emotional_salience=0.52,
+            affect_kind="affect_pulse",
+            affect_intensity=40,
+            shared=True,
+            source_refs=tuple(refs),
+        ),
+        now_iso=now_iso,
+    )
+    if sink_res.get("blocked"):
+        return {
+            "ok": False,
+            "settled": False,
+            "duplicate": False,
+            "blocked": True,
+            "reason_code": str(sink_res.get("reason") or "FORGET_BARRIER_BLOCKED"),
+            "event_id": event_id,
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    receipt_payload: dict[str, Any] = {
+        "event_id": event_id,
+        "event_kind": event_kind,
+        "title_cn": title_cn,
+        "location_cn": location_cn,
+        "participated_at": now_iso,
+        "note_cn": note_text,
+        "episode_key": episode_key,
+        "memory_id": str(sink_res.get("memory_id") or ""),
+    }
+    if swap_titles_clean:
+        receipt_payload["swap_titles"] = list(swap_titles_clean)
+    if t_aroma or t_taste or t_warmth or sample_name:
+        receipt_payload["tasting_flavor"] = {
+            "sample_name_cn": sample_name,
+            "aroma_cn": t_aroma,
+            "taste_note_cn": t_taste,
+            "sweetness_cn": t_sweet,
+            "warmth_cn": t_warmth,
+        }
+    if sink_res.get("ok"):
+        _write_dynamic_receipt(
+            index_path,
+            receipt_key,
+            receipt_payload,
+            now_iso=now_iso,
+        )
+
+    out_ev: dict[str, Any] = {
+        "ok": bool(sink_res.get("ok")),
+        "settled": bool(sink_res.get("recorded")),
+        "deduped": bool(sink_res.get("deduped")),
+        "duplicate": False,
+        "blocked": False,
+        "event_id": event_id,
+        "local_date": local_date,
+        "episode_key": episode_key,
+        "memory_id": sink_res.get("memory_id"),
+        "llm_calls": 0,
+    }
+    if swap_titles_clean:
+        out_ev["swap_titles"] = list(swap_titles_clean)
+    if t_aroma or t_taste or t_warmth or sample_name:
+        out_ev["tasting_flavor"] = receipt_payload["tasting_flavor"]
+    return out_ev
+
+
+def _daily_living_state_exists_zero_write(day_root: Path | str) -> bool:
+    inst_root, _life_root = resolve_day_and_life_roots(day_root)
+    candidates = [
+        inst_root / "life" / "v09_daily_living_state.json",
+        Path(str(day_root)).expanduser() / "life" / "v09_daily_living_state.json",
+    ]
+    for path in candidates:
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def _dl_tag_digest(*parts: Any) -> str:
+    """Short deterministic digest so CJK-coloured tags never collapse into one episode."""
+
+    material = "|".join(str(part if part is not None else "") for part in parts)
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()[:8]
+
+
+def _build_daily_living_milestones(
+    projection: Mapping[str, Any],
+    *,
+    limit: Optional[int] = MAX_DYNAMIC_MILESTONES_PER_SYNC,
+) -> list[dict[str, str]]:
+    now_min = _hm_to_minutes_local(projection.get("local_hhmm"))
+    meals: list[dict[str, str]] = []
+    treats: list[dict[str, str]] = []
+    activities: list[dict[str, str]] = []
+    notes: list[dict[str, str]] = []
+
+    for meal in projection.get("today_meals") or ():
+        if not isinstance(meal, Mapping) or str(meal.get("status") or "") != "done":
+            continue
+        slot = _dynamic_clean(meal.get("slot"), max_len=24)
+        dish = _dynamic_clean(meal.get("dish_cn"), max_len=60)
+        flavor = _dynamic_clean(meal.get("flavor_note_cn"), max_len=120)
+        if slot == "treat":
+            raw_tag = dish or f"treat_{meal.get('time_hm')}"
+            tag = f"{_safe_token(raw_tag, 'treat')[:24]}_{_dl_tag_digest(raw_tag, meal.get('time_hm'))}"
+            exact = f"吃了点{dish}" + (f"，{flavor}" if flavor else "")
+            treats.append({"kind": "treat", "tag": tag, "topic": "点心", "detail": exact})
+        elif slot in ("breakfast", "lunch", "dinner") and dish:
+            tag = slot
+            label = _dynamic_clean(meal.get("label_cn"), max_len=16) or slot
+            exact = f"{label}吃了{dish}" + (f"，{flavor}" if flavor else "")
+            meals.append({"kind": "meal", "tag": tag, "topic": label, "detail": exact})
+
+    for slot in projection.get("timeline_slots") or ():
+        if not isinstance(slot, Mapping):
+            continue
+        kind = str(slot.get("kind") or "")
+        prim = str(slot.get("primitive") or "")
+        if prim not in ("engaged_away", "casual_away", "focused_home") and kind not in (
+            "in_class",
+            "library_study",
+            "club_activity",
+            "errand_outing",
+        ):
+            continue
+        end_min = _hm_to_minutes_local(slot.get("end_hm"))
+        if end_min < 0 or now_min < end_min:
+            continue
+        location = _dynamic_clean(slot.get("location_cn"), max_len=40)
+        title_cn = _dynamic_clean(slot.get("title_cn") or slot.get("label_cn"), max_len=32) or kind
+        if kind == "in_class":
+            course = _dynamic_clean(slot.get("course_title"), max_len=40)
+            raw_tag = course or title_cn or slot.get("start_hm")
+            tag = f"{_safe_token(raw_tag, 'class')[:24]}_{_dl_tag_digest(raw_tag, slot.get('start_hm'))}"
+            detail = f"上完《{course}》" + (f"，地点在{location}" if location else "")
+            if not course:
+                detail = f"{title_cn}" + (f"，地点在{location}" if location else "")
+            activities.append({"kind": "class", "tag": tag, "topic": "日程", "detail": detail})
+        else:
+            tag_base = kind or prim or "schedule"
+            tag = f"{_safe_token(tag_base, 'block')[:20]}_{_dl_tag_digest(tag_base, title_cn, slot.get('start_hm'))}"
+            detail = f"{title_cn}" + (f"，在{location}" if location else "")
+            activities.append({"kind": "outing" if bool(slot.get("away_from_home")) else "focus", "tag": tag, "topic": title_cn[:12], "detail": detail})
+
+    local_date = _dynamic_clean(projection.get("local_date"), max_len=16)
+    for note in projection.get("partner_notes") or ():
+        if not isinstance(note, Mapping):
+            continue
+        recorded_at = str(note.get("recorded_at") or "")
+        if local_date and not recorded_at.startswith(local_date):
+            continue
+        note_kind = str(note.get("kind") or "note")
+        if note_kind == "treat":
+            continue
+        text = _dynamic_clean(note.get("text_cn") or note.get("note_cn"), max_len=120)
+        if not text:
+            continue
+        base_tag = _safe_token(f"{note_kind}_{recorded_at[11:16]}", "note")[:24]
+        tag = f"{base_tag}_{_dl_tag_digest(text, recorded_at)}"
+        notes.append(
+            {"kind": "partner_note", "tag": tag, "topic": "留言", "detail": f"收到留言：{text}"}
+        )
+
+    # Interleave across categories (activities & notes first) so meals/treats
+    # never starve classes, outings, or same-minute partner notes within MAX=6.
+    balanced: list[dict[str, str]] = []
+    buckets = [activities, notes, meals, treats]
+    offsets = [0, 0, 0, 0]
+    while True:
+        progressed = False
+        for b_idx, bucket in enumerate(buckets):
+            if offsets[b_idx] < len(bucket):
+                balanced.append(bucket[offsets[b_idx]])
+                offsets[b_idx] += 1
+                progressed = True
+        if not progressed:
+            break
+    if limit is None:
+        return balanced
+    return balanced[: max(0, int(limit))]
+
+
+def sync_daily_living_milestones_to_memory(
+    day_root: Path | str,
+    *,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Settle today's real daily-living milestones into lived memory, idempotently."""
+
+    if not _daily_living_state_exists_zero_write(day_root):
+        return {
+            "ok": True,
+            "zero_write": True,
+            "settled": 0,
+            "reason_code": "DAILY_LIVING_ABSENT",
+            "llm_calls": 0,
+        }
+
+    try:
+        from components.life.scripts import v09_daily_living_routine as _routine
+    except ImportError:  # pragma: no cover - flat life/scripts import path
+        import v09_daily_living_routine as _routine  # type: ignore[no-redef]
+
+    try:
+        projection = _routine.read_daily_living_projection(day_root, now_iso=now_iso)
+    except Exception as exc:
+        return {
+            "ok": False,
+            "zero_write": True,
+            "settled": 0,
+            "reason_code": "DAILY_LIVING_UNREADABLE",
+            "detail": type(exc).__name__,
+            "llm_calls": 0,
+        }
+
+    if not projection.get("state_exists"):
+        return {
+            "ok": True,
+            "zero_write": True,
+            "settled": 0,
+            "reason_code": "DAILY_LIVING_ABSENT",
+            "llm_calls": 0,
+        }
+
+    local_date = _dynamic_clean(projection.get("local_date"), max_len=16)
+    milestones = _build_daily_living_milestones(projection)
+    sink = _dynamic_lived_memory_sink()
+    settled = 0
+    deduped = 0
+    blocked = 0
+    results: list[dict[str, Any]] = []
+
+    for milestone in milestones:
+        episode_key = (
+            f"dl_exp:{local_date}:{milestone['kind']}:{milestone['tag']}"
+        )[:160]
+        sink_res = sink.emit_lived_episode_safe(
+            day_root,
+            sink.LivedEpisodeEvent(
+                episode_key=episode_key,
+                domain="v09_daily_living",
+                topic=f"{milestone['topic']}"[:100],
+                exact_detail=milestone["detail"][:600],
+                gist_summary=milestone["detail"][:240],
+                occurred_at=now_iso or projection.get("observed_at"),
+                emotional_salience=0.44,
+                affect_kind="affect_pulse",
+                affect_intensity=34,
+                shared=True,
+                source_refs=(("daily_living_kind", milestone["kind"]),),
+            ),
+            now_iso=now_iso,
+        )
+        if sink_res.get("blocked"):
+            blocked += 1
+        elif sink_res.get("recorded"):
+            settled += 1
+        elif sink_res.get("deduped"):
+            deduped += 1
+        results.append(
+            {
+                "episode_key": episode_key,
+                "recorded": bool(sink_res.get("recorded")),
+                "deduped": bool(sink_res.get("deduped")),
+                "blocked": bool(sink_res.get("blocked")),
+            }
+        )
+
+    return {
+        "ok": True,
+        "zero_write": False,
+        "settled": settled,
+        "deduped": deduped,
+        "blocked": blocked,
+        "scanned": len(milestones),
+        "local_date": local_date,
+        "milestones": results,
+        "llm_calls": 0,
+    }
+
+
+def _clean_creation_text(value: Any, *, max_len: int = 160) -> str:
+    import unicodedata as _ud
+
+    raw = str(value or "")
+    chars = [
+        ch
+        for ch in raw
+        if _ud.category(ch) != "So" and (not _ud.category(ch).startswith("C") or ch in (" ", "\t"))
+    ]
+    cleaned = " ".join("".join(chars).split()).strip()
+    return cleaned[:max_len].strip()
+
+
+def _has_unsafe_symlink_for_creation(day_root: Path | str, inst_root: Path) -> bool:
+    try:
+        raw_root = Path(str(day_root)).expanduser()
+        if raw_root.is_symlink() or inst_root.is_symlink():
+            return True
+        probes = (
+            inst_root / "life",
+            inst_root / "life" / DYNAMIC_CREATION_RECEIPT_FILENAME,
+            inst_root / "world",
+            inst_root / "world" / "v05_living_town.json",
+            inst_root / "world" / "personal_objects_taxonomy.json",
+            inst_root / "phone",
+            inst_root / "phone" / "home_recipes.json",
+            inst_root / "memory",
+            inst_root / "memory" / "v02_recall_projection_state.json",
+        )
+        for p in probes:
+            if p.is_symlink():
+                return True
+    except OSError:
+        return True
+    return False
+
+
+_CREATION_TAXONOMY_SPECS: dict[str, tuple[str, str, list[str], str, str]] = {
+    "booklet": (
+        "cat_world_booklets",
+        "自制小册与手记",
+        ["booklet", "creation"],
+        "做完留存可重访的手作小册与图文手记",
+        "小册",
+    ),
+    "sketch": (
+        "cat_world_sketches",
+        "随手速写与画稿",
+        ["sketch", "creation"],
+        "做完留存可重访的速写卡片与画稿",
+        "速写",
+    ),
+    "recipe": (
+        "cat_world_recipes",
+        "自创食谱卡",
+        ["recipe", "creation"],
+        "做完留存可重访的家常食谱与茶饮方子",
+        "食谱",
+    ),
+}
+
+
+def _categorize_creation_in_taxonomy(
+    inst_root: Path,
+    *,
+    clean_kind: str,
+    clean_title: str,
+    clean_desc: str,
+    clean_wb: str,
+    clean_op_key: str,
+    eff_now_iso: str,
+) -> tuple[str, str, dict[str, Any]]:
+    try:
+        from components.world.scripts import personal_objects_taxonomy as _pot
+    except ImportError:  # pragma: no cover - flat world/scripts import path
+        import personal_objects_taxonomy as _pot  # type: ignore[no-redef]
+
+    spec = _CREATION_TAXONOMY_SPECS.get(
+        clean_kind,
+        (
+            "cat_world_creations",
+            "手作小物与随笔",
+            [clean_kind, "creation"],
+            "做完留存可重访的个人小作品与手记",
+            "手记",
+        ),
+    )
+    want_cat_id, want_cat_title, want_scopes, want_cat_desc, _ = spec
+    tax_snap = _pot.read_personal_objects_taxonomy_zero_write(
+        inst_root, actor_side="subject", now_iso=eff_now_iso
+    )
+    resolved_cat_id = ""
+    for row in tax_snap.get("custom_categories") or ():
+        if not isinstance(row, Mapping) or bool(row.get("archived")):
+            continue
+        cid = str(row.get("category_id") or "").strip()
+        ctitle = str(row.get("title_cn") or "").strip()
+        if cid == want_cat_id or ctitle == want_cat_title:
+            resolved_cat_id = cid
+            break
+
+    if not resolved_cat_id:
+        try:
+            cat_res = _pot.create_custom_category(
+                inst_root,
+                title_cn=want_cat_title,
+                scope_kinds=want_scopes,
+                description_cn=want_cat_desc,
+                visibility="shared",
+                category_id=want_cat_id,
+                actor_side="subject",
+                operation_key=f"{clean_op_key}:cat"[:120],
+                now_iso=eff_now_iso,
+            )
+            resolved_cat_id = str(cat_res.get("category_id") or want_cat_id)
+        except _pot.PersonalObjectsTaxonomyError as exc:
+            if exc.reason_code in ("CATEGORY_ALREADY_EXISTS", "CATEGORY_TITLE_ALREADY_EXISTS"):
+                re_snap = _pot.read_personal_objects_taxonomy_zero_write(
+                    inst_root, actor_side="subject", now_iso=eff_now_iso
+                )
+                for row in re_snap.get("custom_categories") or ():
+                    if isinstance(row, Mapping) and not bool(row.get("archived")):
+                        cid = str(row.get("category_id") or "").strip()
+                        if cid == want_cat_id or str(row.get("title_cn") or "") == want_cat_title:
+                            resolved_cat_id = cid
+                            break
+            elif exc.reason_code == "CUSTOM_CATEGORIES_LIMIT_REACHED":
+                for row in tax_snap.get("custom_categories") or ():
+                    if isinstance(row, Mapping) and not bool(row.get("archived")):
+                        resolved_cat_id = str(row.get("category_id") or "").strip()
+                        if resolved_cat_id:
+                            break
+            else:
+                raise
+
+    target_ref = clean_wb or f"creation:{clean_kind}:{_safe_token(clean_op_key, 'item')[:48]}"
+    if resolved_cat_id:
+        assign_res = _pot.assign_or_move_category_item(
+            inst_root,
+            category_id=resolved_cat_id,
+            target_kind=clean_kind,
+            target_ref=target_ref[:120],
+            target_title_cn=clean_title[:96],
+            annotation_cn=(clean_desc or f"完成《{clean_title[:40]}》入册备查")[:240],
+            visibility="shared",
+            actor_side="subject",
+            operation_key=f"{clean_op_key}:item"[:120],
+            now_iso=eff_now_iso,
+        )
+        item_id = str(assign_res.get("item_id") or target_ref)
+        return (
+            "personal_objects_taxonomy.categorized_items",
+            item_id,
+            {
+                "category_id": resolved_cat_id,
+                "category_title_cn": want_cat_title,
+                "item_id": item_id,
+                "target_ref": target_ref[:120],
+            },
+        )
+
+    rep_res = _pot.register_or_repurpose_object(
+        inst_root,
+        object_id=f"obj_creation_{_safe_token(clean_op_key, 'box')[:40]}",
+        object_kind="paper_card_box",
+        base_name_cn="牛皮纸作品收纳盒",
+        custom_label_cn=clean_title[:64],
+        location_hint_cn="书桌一角",
+        visibility="shared",
+        actor_side="subject",
+        operation_key=f"{clean_op_key}:obj"[:120],
+        now_iso=eff_now_iso,
+    )
+    obj_id = str(rep_res.get("object_id") or "")
+    return (
+        "personal_objects_taxonomy.repurposed_objects",
+        obj_id,
+        {"object_id": obj_id, "custom_label_cn": clean_title[:64]},
+    )
+
+
+def register_creation_into_world(
+    day_root: Path | str,
+    *,
+    creation_kind: str = "",
+    title_cn: str = "",
+    description_cn: str = "",
+    source_workbench_id: str = "",
+    operation_key: str,
+    now_iso: str,
+    creation: Optional[Mapping[str, Any]] = None,
+    source_ref: str = "",
+) -> dict[str, Any]:
+    """Register a finished personal creation into the world for revisiting (zero LLM, idempotent)."""
+
+    if day_root is None or not str(day_root).strip():
+        return {
+            "ok": False,
+            "registered": False,
+            "settled": False,
+            "duplicate": False,
+            "blocked": True,
+            "zero_write": True,
+            "reason_code": "INVALID_DAY_ROOT",
+            "llm_calls": 0,
+        }
+
+    try:
+        raw_root_probe = Path(str(day_root)).expanduser()
+        if raw_root_probe.is_symlink():
+            return {
+                "ok": False,
+                "registered": False,
+                "settled": False,
+                "duplicate": False,
+                "blocked": True,
+                "zero_write": True,
+                "reason_code": "SYMLINK_REJECTED",
+                "llm_calls": 0,
+            }
+    except OSError:
+        return {
+            "ok": False,
+            "registered": False,
+            "settled": False,
+            "duplicate": False,
+            "blocked": True,
+            "zero_write": True,
+            "reason_code": "SYMLINK_REJECTED",
+            "llm_calls": 0,
+        }
+
+    inst_root, _life_root = resolve_day_and_life_roots(day_root)
+    if _has_unsafe_symlink_for_creation(day_root, inst_root):
+        return {
+            "ok": False,
+            "registered": False,
+            "settled": False,
+            "duplicate": False,
+            "blocked": True,
+            "zero_write": True,
+            "reason_code": "SYMLINK_REJECTED",
+            "llm_calls": 0,
+        }
+
+    try:
+        barrier = v02_rlf.load_unified_forget_barrier_readonly(inst_root)
+    except Exception:
+        barrier = {"fail_closed": True}
+    if not isinstance(barrier, Mapping) or bool(barrier.get("fail_closed")):
+        return {
+            "ok": False,
+            "registered": False,
+            "settled": False,
+            "duplicate": False,
+            "blocked": True,
+            "zero_write": True,
+            "reason_code": "FORGET_BARRIER_FAIL_CLOSED",
+            "llm_calls": 0,
+        }
+
+    c_map = creation if isinstance(creation, Mapping) else {}
+    raw_kind = creation_kind or c_map.get("creation_kind") or c_map.get("kind") or ""
+    raw_title = title_cn or c_map.get("title_cn") or c_map.get("title") or ""
+    raw_desc = (
+        description_cn
+        or c_map.get("description_cn")
+        or c_map.get("detail_cn")
+        or c_map.get("note_cn")
+        or ""
+    )
+    raw_wb = source_workbench_id or c_map.get("source_workbench_id") or source_ref or ""
+
+    clean_op_key = _clean_creation_text(operation_key, max_len=120)
+    clean_kind = re.sub(r"[^a-z0-9_.-]+", "_", _clean_creation_text(raw_kind, max_len=32).lower()).strip("_.-")
+    clean_title = _clean_creation_text(raw_title, max_len=80)
+    clean_desc = _clean_creation_text(raw_desc, max_len=240)
+    clean_wb = _clean_creation_text(raw_wb, max_len=120)
+
+    if not clean_op_key:
+        return {
+            "ok": False,
+            "registered": False,
+            "settled": False,
+            "duplicate": False,
+            "blocked": False,
+            "zero_write": True,
+            "reason_code": "OPERATION_KEY_REQUIRED",
+            "llm_calls": 0,
+        }
+    if not clean_kind:
+        return {
+            "ok": False,
+            "registered": False,
+            "settled": False,
+            "duplicate": False,
+            "blocked": False,
+            "zero_write": True,
+            "reason_code": "CREATION_KIND_REQUIRED",
+            "llm_calls": 0,
+        }
+    if not clean_title:
+        return {
+            "ok": False,
+            "registered": False,
+            "settled": False,
+            "duplicate": False,
+            "blocked": False,
+            "zero_write": True,
+            "reason_code": "TITLE_REQUIRED",
+            "llm_calls": 0,
+        }
+
+    eff_now_dt = _parse_iso(now_iso) or datetime.now(DEFAULT_TZ)
+    eff_now_iso = _format_iso(eff_now_dt)
+    local_date = _dynamic_local_date(eff_now_iso)
+    episode_key = (
+        f"world_creation:{local_date}:{_safe_token(clean_kind, 'work')[:20]}:{_safe_token(clean_op_key, 'op')[:48]}"
+    )[:160]
+    sink = _dynamic_lived_memory_sink()
+    memory_id = sink.compute_episode_memory_id(episode_key)
+
+    blocked_ids = set(barrier.get("blocked_ids") or ())
+    probe_tokens = [clean_op_key, clean_title, episode_key, memory_id]
+    if clean_wb:
+        probe_tokens.extend([clean_wb, f"workbench:{clean_wb}"])
+    probe_entity = {
+        "id": clean_wb or clean_op_key,
+        "episode_key": episode_key,
+        "memory_id": memory_id,
+        "title_cn": clean_title,
+        "source_refs": [tok for tok in (clean_wb, clean_op_key, episode_key) if tok],
+    }
+    if (
+        any(tok in blocked_ids or v02_rlf.is_entity_forget_blocked(tok, barrier) for tok in probe_tokens)
+        or v02_rlf.is_entity_forget_blocked(probe_entity, barrier)
+    ):
+        return {
+            "ok": False,
+            "registered": False,
+            "settled": False,
+            "duplicate": False,
+            "blocked": True,
+            "zero_write": True,
+            "reason_code": "FORGET_BARRIER_BLOCKED",
+            "episode_key": episode_key,
+            "llm_calls": 0,
+        }
+
+    try:
+        lease_check = v02_rlf.enforce_active_representation_lease(
+            inst_root, scope="episodic_memory", now_iso=eff_now_iso
+        )
+    except Exception:
+        lease_check = {"allowed": True}
+    if isinstance(lease_check, Mapping) and not lease_check.get("allowed", True):
+        return {
+            "ok": False,
+            "registered": False,
+            "settled": False,
+            "duplicate": False,
+            "blocked": True,
+            "zero_write": True,
+            "reason_code": "REPRESENTATION_LEASE_BLOCKED",
+            "episode_key": episode_key,
+            "llm_calls": 0,
+        }
+
+    receipt_path = _dynamic_receipt_path(inst_root, DYNAMIC_CREATION_RECEIPT_FILENAME)
+    payload_fp = hashlib.sha256(
+        f"{clean_kind}|{clean_title}|{clean_desc}|{clean_wb}".encode("utf-8")
+    ).hexdigest()[:24]
+    existing = _read_dynamic_receipts_zero_write(receipt_path)
+    if clean_op_key in existing:
+        prev = existing.get(clean_op_key)
+        if isinstance(prev, Mapping) and prev.get("payload_fp") and prev.get("payload_fp") != payload_fp:
+            return {
+                "ok": False,
+                "registered": False,
+                "settled": False,
+                "duplicate": False,
+                "blocked": False,
+                "zero_write": True,
+                "status": "CONFLICT",
+                "reason_code": "OPERATION_KEY_CONFLICT",
+                "operation_key": clean_op_key,
+                "llm_calls": 0,
+            }
+        prev_map = dict(prev) if isinstance(prev, Mapping) else {}
+        return {
+            "ok": True,
+            "registered": False,
+            "settled": False,
+            "deduped": True,
+            "duplicate": True,
+            "already_applied": True,
+            "replayed": True,
+            "blocked": False,
+            "zero_write": True,
+            "creation_kind": str(prev_map.get("creation_kind") or clean_kind),
+            "title_cn": str(prev_map.get("title_cn") or clean_title),
+            "description_cn": str(prev_map.get("description_cn") or clean_desc),
+            "source_workbench_id": str(prev_map.get("source_workbench_id") or clean_wb),
+            "operation_key": clean_op_key,
+            "target_surface": str(prev_map.get("target_surface") or ""),
+            "world_target_id": str(prev_map.get("world_target_id") or ""),
+            "placement": copy.deepcopy(prev_map.get("placement") or {}),
+            "episode_key": str(prev_map.get("episode_key") or episode_key),
+            "memory_id": str(prev_map.get("memory_id") or memory_id),
+            "domain": "v05_craft",
+            "llm_calls": 0,
+        }
+
+    target_surface = ""
+    world_target_id = ""
+    placement_detail: dict[str, Any] = {}
+    kind_label_cn = "手记"
+    placement_phrase_cn = "收进个人手记分类册供重访"
+
+    if clean_kind == "postcard":
+        try:
+            from components.world.scripts import v05_living_town_engine as _v05_town
+        except ImportError:  # pragma: no cover - flat world/scripts import path
+            import v05_living_town_engine as _v05_town  # type: ignore[no-redef]
+
+        slip_note = clean_desc or f"手绘明信片《{clean_title[:36]}》，夹在漂流书箱里留给顺路翻看的人"
+        town_res = _v05_town.leave_drifting_book(
+            inst_root,
+            book_title=clean_title[:60],
+            slip_note_cn=slip_note[:160],
+            spot_id="old_bookshop",
+            author_side="subject",
+            operation_key=f"{clean_op_key}:postcard"[:120],
+            now_iso=eff_now_iso,
+        )
+        book_doc = town_res.get("book") if isinstance(town_res.get("book"), Mapping) else {}
+        world_target_id = str(book_doc.get("book_id") or "")
+        target_surface = "v05_living_town.drifting_bookbox"
+        placement_detail = {
+            "spot_id": str(book_doc.get("spot_id") or "old_bookshop"),
+            "book_id": world_target_id,
+            "book_title": str(book_doc.get("book_title") or clean_title[:60]),
+            "slip_note_cn": str(book_doc.get("slip_note_cn") or slip_note[:160]),
+        }
+        kind_label_cn = "明信片"
+        placement_phrase_cn = "留在旧书铺漂流书箱供重访"
+    elif clean_kind == "recipe":
+        kind_label_cn = "食谱"
+        hearth_file = home_hearth_view.recipes_path(inst_root)
+        hearth_existed = hearth_file.is_file() and not hearth_file.is_symlink()
+        wrote_hearth = False
+        recipe_card_id = ""
+        memo_text = clean_desc or f"自创家常食谱记录：{clean_title[:28]}"
+        try:
+            with _tx_guard.state_file_lock(hearth_file):
+                r_state, r_reason = home_hearth_view.read_recipes_state(inst_root)
+                if r_reason is None:
+                    next_r_state, r_changed, r_card, r_err = home_hearth_view.upsert_recipe(
+                        r_state,
+                        recipe_id=None,
+                        title=clean_title[:40],
+                        memo=memo_text[:240],
+                        author_side="her",
+                        now_iso=eff_now_iso,
+                    )
+                    if r_err is None and isinstance(r_card, Mapping):
+                        if r_changed:
+                            home_hearth_view.write_recipes_state(inst_root, next_r_state)
+                        wrote_hearth = True
+                        recipe_card_id = str(r_card.get("recipe_id") or "")
+        except Exception:
+            wrote_hearth = False
+
+        tax_surface = ""
+        tax_item_id = ""
+        tax_meta: dict[str, Any] = {}
+        if not hearth_existed or not wrote_hearth:
+            tax_surface, tax_item_id, tax_meta = _categorize_creation_in_taxonomy(
+                inst_root,
+                clean_kind="recipe",
+                clean_title=clean_title,
+                clean_desc=memo_text,
+                clean_wb=clean_wb,
+                clean_op_key=clean_op_key,
+                eff_now_iso=eff_now_iso,
+            )
+
+        if wrote_hearth:
+            target_surface = "phone.home_recipes"
+            world_target_id = recipe_card_id
+            placement_phrase_cn = "写进居家食谱卡供重访"
+            placement_detail = {
+                "recipe_id": recipe_card_id,
+                "title": clean_title[:40],
+                "memo": memo_text[:240],
+            }
+            if tax_item_id:
+                placement_detail["taxonomy_category_id"] = tax_meta.get("category_id")
+                placement_detail["taxonomy_item_id"] = tax_item_id
+        else:
+            target_surface = tax_surface
+            world_target_id = tax_item_id
+            placement_phrase_cn = "归入自创食谱分类供重访"
+            placement_detail = tax_meta
+    else:
+        spec_info = _CREATION_TAXONOMY_SPECS.get(clean_kind)
+        kind_label_cn = spec_info[4] if spec_info is not None else "手记"
+        target_surface, world_target_id, placement_detail = _categorize_creation_in_taxonomy(
+            inst_root,
+            clean_kind=clean_kind,
+            clean_title=clean_title,
+            clean_desc=clean_desc,
+            clean_wb=clean_wb,
+            clean_op_key=clean_op_key,
+            eff_now_iso=eff_now_iso,
+        )
+        placement_phrase_cn = f"归入{placement_detail.get('category_title_cn') or '个人手记分类册'}供重访"
+
+    exact_detail = (
+        f"做完并放进世界里的一件小作品：{kind_label_cn}《{clean_title}》，{placement_phrase_cn}"
+        + (f"（{clean_desc}）" if clean_desc else "")
+    )[:600]
+    gist_summary = f"做完并放进世界的小作品：{kind_label_cn}《{clean_title}》"[:240]
+    refs: list[tuple[str, str]] = [
+        ("creation_kind", clean_kind),
+        ("world_target_id", world_target_id or clean_op_key),
+    ]
+    if clean_wb:
+        refs.append(("workbench_id", clean_wb))
+
+    sink_res = sink.emit_lived_episode_safe(
+        inst_root,
+        sink.LivedEpisodeEvent(
+            episode_key=episode_key,
+            domain="v05_craft",
+            topic=f"完成小作品：{clean_title}"[:100],
+            exact_detail=exact_detail,
+            gist_summary=gist_summary,
+            occurred_at=eff_now_iso,
+            emotional_salience=0.50,
+            affect_kind="affect_pulse",
+            affect_intensity=38,
+            shared=True,
+            source_refs=tuple(refs),
+        ),
+        now_iso=eff_now_iso,
+    )
+
+    stored_memory_id = str(sink_res.get("memory_id") or memory_id)
+    _write_dynamic_receipt(
+        receipt_path,
+        clean_op_key,
+        {
+            "payload_fp": payload_fp,
+            "creation_kind": clean_kind,
+            "title_cn": clean_title,
+            "description_cn": clean_desc,
+            "source_workbench_id": clean_wb,
+            "target_surface": target_surface,
+            "world_target_id": world_target_id,
+            "placement": placement_detail,
+            "episode_key": episode_key,
+            "memory_id": stored_memory_id,
+            "registered_at": eff_now_iso,
+        },
+        now_iso=eff_now_iso,
+    )
+
+    return {
+        "ok": True,
+        "registered": True,
+        "settled": bool(sink_res.get("recorded") or sink_res.get("ok")),
+        "deduped": bool(sink_res.get("deduped")),
+        "duplicate": False,
+        "already_applied": False,
+        "replayed": False,
+        "blocked": False,
+        "zero_write": False,
+        "creation_kind": clean_kind,
+        "title_cn": clean_title,
+        "description_cn": clean_desc,
+        "source_workbench_id": clean_wb,
+        "operation_key": clean_op_key,
+        "target_surface": target_surface,
+        "world_target_id": world_target_id,
+        "placement": placement_detail,
+        "episode_key": episode_key,
+        "memory_id": stored_memory_id,
+        "domain": "v05_craft",
+        "stores": sink_res.get("stores", {}),
+        "llm_calls": 0,
+    }
+
+
 __all__ = [
     "BRIDGE_SCHEMA",
     "CONSEQUENCE_LEDGER_FILENAME",
@@ -14050,12 +18197,18 @@ __all__ = [
     "compute_desk_stuffiness",
     "has_v02_v03_active_state",
     "rank_daily_candidates",
+    "read_dynamic_shop_and_event_opportunities_zero_write",
+    "read_store_refresh_window_zero_write",
     "reconcile_and_project_revocation_surfaces",
     "record_desire_arbitration_friction",
+    "register_creation_into_world",
     "resolve_day_and_life_roots",
     "run_v02_v03_daily_tick",
     "select_deterministic_loop_action",
+    "settle_dynamic_event_participation",
+    "settle_dynamic_item_consumption",
     "settle_v02_v03_round_consequences",
+    "sync_daily_living_milestones_to_memory",
     "v02_v03_descriptor_for_selected_ref",
     "v02_v03_mapped_ref",
     "v02_v03_round_event_for_selected_candidate",

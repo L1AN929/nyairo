@@ -110,7 +110,7 @@ class LivedContextCraftCue(unittest.TestCase):
     """``_format_v08_living_traces_micro`` folds at most one half-finished craft cue."""
 
     def test_max_lived_context_chars_is_unchanged(self):
-        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 1800)
+        self.assertEqual(lcb.MAX_LIVED_CONTEXT_CHARS, 2800)
 
     def test_oversized_unfitted_garment_cue(self):
         doc = _doc(

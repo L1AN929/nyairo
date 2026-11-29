@@ -34,7 +34,7 @@
       "description": "装之前花一分钟确认系统环境、磁盘空间与目录结构，省去后面来回折腾。",
       "url": "https://nyairo.com/docs/installation/",
       "inLanguage": "zh-CN",
-      "dateModified": "2026-11-22",
+      "dateModified": "2026-11-29",
       "isPartOf": {
         "@type": "WebSite",
         "name": "nyairo",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../style.css?v=20261122-v080-59">
+  <link rel="stylesheet" href="../../style.css?v=20261129-v090-71">
   <link rel="icon" href="../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../assets/favicon-16.png">
@@ -120,7 +120,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v0.8.0</span>
+            <span class="brand-tag font-mono">v0.9.0</span>
           </span>
         </a>
 
@@ -134,6 +134,15 @@
       </div>
 
       <div class="header-right">
+        <a href="../../#search" id="search-trigger" class="search-trigger" title="搜索全站文档与快捷操作 (Ctrl+K 或 /)" aria-label="搜索">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <span>搜索</span>
+          <kbd class="search-kbd">Ctrl K</kbd>
+        </a>
+
         <div class="lang-dropdown" id="lang-dropdown">
           <button type="button" class="icon-btn lang-btn" id="lang-btn" aria-expanded="false" aria-haspopup="true" title="切换语言 · 中文 / English / 日本語" aria-label="切换语言">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -475,7 +484,7 @@
         <article class="markdown-body">
           <h2 id="installation-section-0">支持哪些操作系统</h2>
 <ul>
-<li><strong>Windows 10 / 11</strong>：提供原生桌面客户端（<code>nyairo-0.8.0-setup.exe</code>），生活与记忆后端运行在 Windows 官方自带的 WSL 2（Ubuntu）里。操作步骤见 <a href="../windows/">在 Windows 上安装</a>。</li>
+<li><strong>Windows 10 / 11</strong>：提供原生桌面客户端（<code>nyairo-0.9.0-setup.exe</code>），生活与记忆后端运行在 Windows 官方自带的 WSL 2（Ubuntu）里。操作步骤见 <a href="../windows/">在 Windows 上安装</a>。</li>
 <li><strong>Linux 桌面或服务器</strong>：在 Ubuntu / Debian 环境下验证最完整，直接运行一行引导命令即可。其他发行版需自行安装基础解压与编译工具。</li>
 <li><strong>macOS</strong>：目前还没有做完完整的打包与流程验证，暂不承诺开箱即用；熟悉命令行的用户可以参考源码手动尝试，或等后续专门适配。</li>
 </ul>
@@ -483,7 +492,7 @@
 <h2 id="installation-section-1">程序与个人数据存在哪</h2>
 <p>为了避免升级软件时误伤你的聊天记录，nyairo 把「程序文件」和「个人数据」彻底分在两个目录里：</p>
 <ul>
-<li><strong>程序目录</strong>：Linux / WSL 下位于 <code>~/.local/share/nyairo/releases/v0.8.0</code>（Windows 桌面端界面程序位于 <code>%LOCALAPPDATA%\Programs\nyairo</code>），升级时只替换这一块；</li>
+<li><strong>程序目录</strong>：Linux / WSL 下位于 <code>~/.local/share/nyairo/releases/v0.9.0</code>（Windows 桌面端界面程序位于 <code>%LOCALAPPDATA%\Programs\nyairo</code>），升级时只替换这一块；</li>
 <li><strong>个人数据目录</strong>：位于 <code>~/.nyairo</code>，里面放着你的人设（<code>SOUL.md</code>）、模型配置、聊天记录和本地 SQLite 长期记忆数据库。</li>
 </ul>
 <p>哪怕卸载重装客户端或回滚版本，只要不手动删掉 <code>~/.nyairo</code>，之前的记忆和设置就都在。</p>
@@ -517,7 +526,7 @@
     <aside class="docs-aside" aria-label="本页目录">
       <div class="aside-title">本页目录</div>
       <ul id="toc-list" class="toc-list"><li class="toc-active-rail" id="toc-active-rail" aria-hidden="true"></li>
-    <li class="toc-item">
+        <li class="toc-item">
       <a href="#installation-section-0" class="toc-link active" data-anchor="installation-section-0">支持哪些操作系统</a>
     </li>
     <li class="toc-item">
@@ -769,6 +778,14 @@
       }
     }, { passive: true });
     if (topBtn) topBtn.addEventListener('click', function () { window.scrollTo({ top: 0, behavior: rm() ? 'auto' : 'smooth' }); });
+    window.addEventListener('keydown', function (e) {
+      var ae = document.activeElement;
+      var inEd = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable);
+      if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') || (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !inEd)) {
+        e.preventDefault();
+        window.location.href = '../../#search';
+      }
+    });
   })();
   </script>
 </body>

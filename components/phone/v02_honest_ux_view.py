@@ -42,6 +42,7 @@ for _entry in (str(REPO_ROOT), str(_LIFE_SCRIPTS), str(_WORLD_SCRIPTS)):
         sys.path.insert(0, _entry)
 
 from components.life.scripts import (  # noqa: E402
+    agency_cognition_budget as _acb,
     state_tx_guard as _tx_guard,
     v02_autobiography_skill_provenance as _asp,
     v02_lived_slices_and_vd_protocols as _lived_slices,
@@ -64,6 +65,7 @@ PARTNER_ALLOWED_ACTIONS: frozenset[str] = frozenset({
     "clarify_forget_scope",
     "confirm_rescaled_copractice",
     "propose_rescaled_copractice",
+    "set_power_saving_quiet",
 })
 
 SUBJECT_ONLY_ACTIONS: frozenset[str] = frozenset({
@@ -1371,6 +1373,34 @@ def read_v02_honest_ux_view(
         root, now_iso=stamp, corrupt_domains=corrupt_domains
     )
     crash_summary = _read_crash_reconciler_summary_zero_write(root, corrupt_domains=corrupt_domains)
+    cost_honesty_ledger = _acb.read_cost_honesty_ledger_zero_write(root, now_iso=stamp)
+    if cost_honesty_ledger.get("corrupt"):
+        corrupt_domains.append("cost_honesty_ledger")
+    if barrier.get("fail_closed") and not cost_honesty_ledger.get("forget_barrier_fail_closed"):
+        cost_honesty_ledger = {
+            **cost_honesty_ledger,
+            "prompt_tokens": 0,
+            "cached_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "cache_hit_ratio": 0.0,
+            "today_rmb": 0.0,
+            "rolling_30d_rmb": 0.0,
+            "local_zero_cost_calls": 0,
+            "total_prompt_tokens": 0,
+            "total_cached_tokens": 0,
+            "total_completion_tokens": 0,
+            "total_local_zero_cost_calls": 0,
+            "autonomous_bg_llm_calls_today": 0,
+            "last_model_id": "",
+            "last_source": "",
+            "cost_basis": "fail_closed",
+            "forget_barrier_fail_closed": True,
+        }
+    if not has_subject_capability:
+        cost_honesty_ledger = dict(cost_honesty_ledger)
+        cost_honesty_ledger.pop("last_model_id", None)
+        cost_honesty_ledger.pop("last_source", None)
 
     md_conflicts = _build_md_conflicts_zero_write(
         root,
@@ -1676,6 +1706,7 @@ def read_v02_honest_ux_view(
         "personal_tools": personal_tools_out,
         "skill_attributions": out_skill_attr,
         "budget_survival": out_budget_survival,
+        "cost_honesty_ledger": cost_honesty_ledger,
         "crash_reconciler_summary": out_crash_summary,
         "llm_calls": 0,
     }
@@ -1896,6 +1927,38 @@ def mutate_v02_honest_ux_view(
             return _error_response(403, "FORBIDDEN_PARTNER_ACTION", f"Unsupported partner action: {action!r}")
         return _error_response(400, "UNKNOWN_ACTION", f"Unknown honest-ux action: {action!r}")
 
+    if action == "set_power_saving_quiet":
+        if "enabled" not in payload:
+            return _error_response(400, "MISSING_REQUIRED_FIELDS", "enabled is required")
+        if not isinstance(payload.get("enabled"), bool):
+            return _error_response(400, "INVALID_FIELDS", "enabled must be a strict boolean")
+        cost_resolved_root = _acb._resolve_cost_day_root_readonly(root)
+        cost_ledger_file = _acb._cost_ledger_path(cost_resolved_root)
+        hux_state_file = _state_path(root)
+        hux_lock_file = _lock_path(root)
+        for sym_cand in (
+            root,
+            cost_resolved_root,
+            hux_state_file.parent,
+            hux_state_file,
+            hux_lock_file,
+            cost_ledger_file.parent,
+            cost_ledger_file,
+            Path(str(cost_ledger_file) + ".lock"),
+        ):
+            try:
+                if sym_cand.is_symlink():
+                    return _error_response(400, "UNSAFE_SYMLINK", "Symlink path refused")
+            except OSError:
+                return _error_response(400, "UNSAFE_SYMLINK", "Symlink path refused")
+        barrier_pre = _collect_forget_barrier_zero_write(root)
+        if bool(barrier_pre.get("fail_closed")):
+            return _error_response(
+                503,
+                "FORGET_BARRIER_FAIL_CLOSED",
+                "Unified Forget Barrier is fail-closed",
+            )
+
     op_key_raw = payload.get("operation_key")
     op_key = op_key_raw.strip()[:128] if isinstance(op_key_raw, str) and op_key_raw.strip() else ""
     fp = _payload_fingerprint(effective_actor, payload)
@@ -1940,6 +2003,50 @@ def mutate_v02_honest_ux_view(
                 )
 
         eff_op_id = op_key or f"hux_{uuid.uuid4().hex[:14]}"
+
+        if action == "set_power_saving_quiet":
+            enabled_bool = bool(payload["enabled"])
+            barrier_in_lock = _collect_forget_barrier_zero_write(root)
+            if bool(barrier_in_lock.get("fail_closed")):
+                return _error_response(
+                    503,
+                    "FORGET_BARRIER_FAIL_CLOSED",
+                    "Unified Forget Barrier is fail-closed",
+                )
+            (_state_path(root).parent).mkdir(parents=True, exist_ok=True)
+            cost_res = _acb.set_power_saving_quiet_mode(
+                root,
+                enabled=enabled_bool,
+                now_iso=stamp,
+            )
+            if not cost_res.get("ok", True):
+                rc = str(cost_res.get("reason_code") or "POWER_SAVING_QUIET_REJECTED")
+                st = 503 if rc == "FORGET_BARRIER_FAIL_CLOSED" else (400 if rc == "UNSAFE_SYMLINK" else 409)
+                return _error_response(st, rc, f"set_power_saving_quiet refused: {rc}")
+            ledger_view = copy.deepcopy(dict(cost_res))
+            if effective_actor != "subject":
+                ledger_view.pop("last_model_id", None)
+            res_data = {
+                "applied_action": action,
+                "enabled": enabled_bool,
+                "power_saving_quiet": bool(cost_res.get("power_saving_quiet", enabled_bool)),
+                "autonomous_bg_llm_daily_cap": cost_res.get("autonomous_bg_llm_daily_cap"),
+                "recorded": bool(cost_res.get("recorded")),
+                "cost_honesty_ledger": ledger_view,
+                "actor_side": effective_actor,
+            }
+            _commit_honest_state(root, state, op_key=op_key, fp=fp, result_data=res_data, stamp=stamp)
+            return 200, {
+                "ok": True,
+                "status": "applied",
+                "command_status": "APPLIED",
+                "schema": VIEW_SCHEMA,
+                "endpoint": ENDPOINT_PATH,
+                "power_saving_quiet": res_data["power_saving_quiet"],
+                "autonomous_bg_llm_daily_cap": res_data["autonomous_bg_llm_daily_cap"],
+                "llm_calls": 0,
+                "data": res_data,
+            }
 
         if action == "mark_representation_divergence_seen":
             art_id, present, valid = _clean_safe_id(payload.get("artifact_id"), max_len=96)

@@ -55,6 +55,18 @@ for _entry in (str(_LIFE_SCRIPTS), str(_COMPONENTS_ROOT)):
 
 import attention_view_projector as attn_proj  # noqa: E402
 
+try:  # Ch.31: nested containers -> World object substrate
+    from components.world.scripts import (
+        v03_containment_world_bridge as world_containment_bridge,
+    )
+except ImportError:  # pragma: no cover - flat layout fallback
+    _REPO_ROOT = _COMPONENTS_ROOT.parent
+    if str(_REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(_REPO_ROOT))
+    from components.world.scripts import (  # type: ignore[no-redef]
+        v03_containment_world_bridge as world_containment_bridge,
+    )
+
 ATTENTION_STANCE_CONTAINMENT_SCHEMA = "life.v03.attention_stance_containment.v1"
 STATE_DIRNAME = "life"
 STATE_FILENAME = "attention_stance_containment.json"
@@ -359,6 +371,21 @@ OWNER_ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
 }
 
 OWNER_ACTIONS: frozenset[str] = frozenset(OWNER_ACTION_ALLOWED_FIELDS.keys())
+
+#: Container-graph mutations that must be projected into the World substrate.
+OWNER_CONTAINMENT_WORLD_SYNC_ACTIONS: frozenset[str] = frozenset(
+    {
+        "register_container",
+        "nest_container",
+        "set_container_open_state",
+        "put_in_container",
+        "take_from_container",
+        "pick_and_put_in_container",
+        "subject_move_container",
+        "partner_move_container",
+        "remove_container",
+    }
+)
 
 OWNER_SUBJECT_ONLY_ACTIONS: frozenset[str] = frozenset({
     "propose_stance",
@@ -2696,6 +2723,21 @@ def apply_attention_stance_containment_action(
             items=written["containment_domain"]["items"],
             now_iso=now_iso,
         )
+        containment_world_sync: Optional[dict[str, Any]] = None
+        if action in OWNER_CONTAINMENT_WORLD_SYNC_ACTIONS:
+            try:
+                containment_world_sync = (
+                    world_containment_bridge.sync_containment_to_world_substrate(
+                        day_root, written, now_iso=now_iso
+                    )
+                )
+            except Exception as exc:  # projection must never break the containment owner
+                containment_world_sync = {
+                    "ok": False,
+                    "written": False,
+                    "reason_code": "WORLD_SUBSTRATE_SYNC_FAILED",
+                    "detail": "%s: %s" % (type(exc).__name__, exc),
+                }
         projected = project_attention_stance_containment(
             day_root,
             written,
@@ -2709,6 +2751,8 @@ def apply_attention_stance_containment_action(
         result["changed"] = True
         result["replayed"] = False
         result["reason_code"] = reason_code
+        if containment_world_sync is not None:
+            result["world_substrate_sync"] = containment_world_sync
         result.update(dict(extra))
         return result
 
@@ -3610,6 +3654,19 @@ def apply_attention_stance_containment_action(
         item_doc = next((i for i in items if i["item_id"] == item_id), None)
         if item_doc is None:
             raise LifeStanceContainmentNotFoundError("ITEM_NOT_FOUND")
+        reachability = world_containment_bridge.check_nested_item_reachability(
+            state, item_id
+        )
+        if (
+            not reachability["reachable"]
+            and reachability["reason_code"]
+            in (
+                world_containment_bridge.REASON_CONTAINER_CLOSED,
+                world_containment_bridge.REASON_CONTAINER_LOCKED,
+                world_containment_bridge.REASON_CONTAINER_CYCLE,
+            )
+        ):
+            raise LifeStanceContainmentConflictError(str(reachability["reason_code"]))
         if not cont_dom["subject_present"]:
             raise LifeStanceContainmentConflictError("SUBJECT_NOT_IN_ROOM")
         eff_c_place = effective_container_place(container_id, containers_by_id)
