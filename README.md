@@ -6,7 +6,9 @@
 
 <p align="center">
   <a href="https://github.com/L1AN929/nyairo/releases/tag/v0.9.0"><img src="https://img.shields.io/badge/release-v0.9.0-334155.svg" alt="v0.9.0"></a>
+  <a href="https://github.com/L1AN929/nyairo-desktop"><img src="https://img.shields.io/badge/desktop_source-Go_%2B_WebView2-334155.svg" alt="Desktop Source" /></a>
   <a href="https://nyairo.com/"><img src="https://img.shields.io/badge/website-nyairo.com-0284c7.svg" alt="Website" /></a>
+  <a href="https://linux.do/"><img src="https://img.shields.io/badge/community-LINUX%20DO-f59e0b.svg" alt="LINUX DO" /></a>
   <a href="https://qun.qq.com/universal-share/share?ac=1&authKey=jTRpypa4t5NVRLQ23fwB%2FWf%2Bv40vJIRUQRSp7NjrTlmY6LjYMJL0Yzp6ffOxAumj&busi_data=eyJncm91cENvZGUiOiIxMTI2OTQzODA1IiwidG9rZW4iOiJOeWtXdXZCYzc4UERlTE5iR2NCVG1lTWx5L2NQUnFQNXFUTnNiOGhnd3RJNERDQnhVanU0WGUrVXZDZnlnV1F6IiwidWluIjoiMjg1NTY4MDU5OSJ9&data=9V6FtP6tYYR5Mfpg2v7V9ML798haiganCXx7zcY-Corkhkofom2ie2_9CBGBnJO1JjOuSRJDu4-_SXgB6IihLQ&svctype=4&tempid=h5_group_info"><img src="https://img.shields.io/badge/QQ%20Group-1126943805-12b7f5.svg" alt="QQ Group" /></a>
   <a href="https://t.me/nyairoai"><img src="https://img.shields.io/badge/Telegram-nyairoai-229ed9.svg" alt="Telegram Channel" /></a>
   <img src="https://img.shields.io/badge/python-3.13-1f2937.svg" alt="Python 3.13" />
@@ -95,6 +97,7 @@ https://nyairo.com/downloads/nyairo-0.9.0-setup.exe
 ```
 
 - 安装包 SHA256：`37ab51fe295b5c96ab466bca443d58c8df5f4251bb91c8f65bbd1b0bacbb3e80`（首次打开若弹出 Windows SmartScreen「Windows 已保护你的电脑」提示，点击「更多信息」核对 SHA256 后点击「仍要运行」即可，官网文档附有两步矢量图解）；
+- 桌面客户端完整开源仓库：[https://github.com/L1AN929/nyairo-desktop](https://github.com/L1AN929/nyairo-desktop)（Go + WebView2 + Inno Setup，Apache-2.0）；
 - 零门槛接入模型：新手可在 DeepSeek 开放平台（`platform.deepseek.com`）充值 5–10 元创建 `sk-...` 密钥填入桌面端「设置 -> 模型」，或直连本机免费的 Ollama（`http://127.0.0.1:11434`）实现零云端流量对话；
 - 支持个人微信扫码直连，手机与桌面共用同一份本地数据与手机异步待回匣；
 - 内置免选风貌全随机专属世界一键生成、7 套风貌小镇与深浅双色离线地图编辑器，12 类街区店铺开放点单；
@@ -176,6 +179,8 @@ nyairo 把软件本身和属于你的生活数据分得很清楚：
 ## 官方网站与社区交流
 
 - **官方主页与在线体验**：[https://nyairo.com/](https://nyairo.com/)（[English](https://nyairo.com/en/) · [日本語](https://nyairo.com/ja/)）
+- **Windows 桌面端开源仓库**：[https://github.com/L1AN929/nyairo-desktop](https://github.com/L1AN929/nyairo-desktop)
+- **认可社区与友情链接**：[LINUX DO 社区 (https://linux.do/)](https://linux.do/)
 - **官方 QQ 交流群**：[1126943805](https://qun.qq.com/universal-share/share?ac=1&authKey=jTRpypa4t5NVRLQ23fwB%2FWf%2Bv40vJIRUQRSp7NjrTlmY6LjYMJL0Yzp6ffOxAumj&busi_data=eyJncm91cENvZGUiOiIxMTI2OTQzODA1IiwidG9rZW4iOiJOeWtXdXZCYzc4UERlTE5iR2NCVG1lTWx5L2NQUnFQNXFUTnNiOGhnd3RJNERDQnhVanU0WGUrVXZDZnlnV1F6IiwidWluIjoiMjg1NTY4MDU5OSJ9&data=9V6FtP6tYYR5Mfpg2v7V9ML798haiganCXx7zcY-Corkhkofom2ie2_9CBGBnJO1JjOuSRJDu4-_SXgB6IihLQ&svctype=4&tempid=h5_group_info) *(点击一键直达加入群聊)*
 - **Telegram 官方频道**：[https://t.me/nyairoai](https://t.me/nyairoai)
 - **快速起步上手指南**：[https://nyairo.com/#quickstart](https://nyairo.com/#quickstart)
@@ -186,7 +191,7 @@ nyairo 把软件本身和属于你的生活数据分得很清楚：
 
 ## 许可证
 
-仓库内的后端运行底座、命令行工具与随包内置的凪浦等示例世界遵循 [Apache-2.0](LICENSE) 许可证；内置 Hermes 及第三方组件保留各自原有开源许可证。
+本仓库（后端运行底座、命令行工具、示例世界与官网）以及 Windows 原生桌面端开源仓库（[`L1AN929/nyairo-desktop`](https://github.com/L1AN929/nyairo-desktop)）均遵循 [Apache-2.0](LICENSE) 许可证；内置 Hermes 及第三方组件保留各自原有开源许可证。
 
 ## 致谢
 
