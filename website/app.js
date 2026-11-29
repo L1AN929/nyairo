@@ -2536,7 +2536,7 @@ function ensureDocsLoaded() {
   }
   if (docsLoadPromise) return docsLoadPromise;
   const appScript = document.querySelector('script[data-docs-src]');
-  const src = (appScript && appScript.getAttribute('data-docs-src')) || 'docs-data.js?v=20261129-v090-71';
+  const src = (appScript && appScript.getAttribute('data-docs-src')) || 'docs-data.js?v=20261129-v090-72';
   docsLoadPromise = new Promise(resolve => {
     const s = document.createElement('script');
     s.src = src;
