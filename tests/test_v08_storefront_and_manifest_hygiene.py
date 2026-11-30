@@ -63,7 +63,7 @@ class Storefront(unittest.TestCase):
     def test_readme_puts_windows_desktop_before_wsl_cli(self):
         text = read("README.md")
         quickstart = text.index("## 快速上手")
-        desktop = text.index("nyairo-0.9.0-setup.exe", quickstart)
+        desktop = text.index("nyairo-0.9.1-setup.exe", quickstart)
         cli = text.index("https://nyairo.com/install.sh", quickstart)
         self.assertLess(desktop, cli, "desktop installer must precede the WSL CLI path")
         self.assertIn("方式一", text[quickstart:])
@@ -89,7 +89,7 @@ class Storefront(unittest.TestCase):
         text = read("INSTALL.md")
         self.assertIn("v0.9.1", text)
         self.assertIn("nyairo-v0.9.1.zip", text)
-        self.assertIn("nyairo-0.9.0-setup.exe", text)
+        self.assertIn("nyairo-0.9.1-setup.exe", text)
         self.assertNotIn("nyairo-0.8.0-setup.exe", text)
         self.assertNotIn("nyairo-0.7.0-setup.exe", text)
 

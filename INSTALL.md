@@ -1,6 +1,6 @@
 # 安装与开始使用
 
-当前公开测试版本为 `v0.9.1`（GitHub prerelease，不是稳定版）：[GitHub 仓库](https://github.com/L1AN929/nyairo)、[v0.9.1 发行页](https://github.com/L1AN929/nyairo/releases/tag/v0.9.1)。Windows 10 / 11 的桌面端为 v0.9.0，推荐使用约 6.2 MB 的原生桌面安装包 `nyairo-0.9.0-setup.exe`；Linux 或纯命令行用户可使用下面的一行命令引导安装。历史版本（`v0.9.0`、`v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3`）标签与附件保持原样归档。
+当前公开测试版本为 `v0.9.1`（GitHub prerelease，不是稳定版）：[GitHub 仓库](https://github.com/L1AN929/nyairo)、[v0.9.1 发行页](https://github.com/L1AN929/nyairo/releases/tag/v0.9.1)。Windows 10 / 11 的桌面端为 v0.9.1，推荐使用约 6.2 MB 的原生桌面安装包 `nyairo-0.9.1-setup.exe`；Linux 或纯命令行用户可使用下面的一行命令引导安装。历史版本（`v0.9.0`、`v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3`）标签与附件保持原样归档。
 
 ---
 
@@ -9,10 +9,10 @@
 Windows 10 / 11 用户可直接下载免管理员权限的桌面安装包，图形化完成环境准备与日常交互：
 
 ```text
-https://nyairo.com/downloads/nyairo-0.9.0-setup.exe
+https://nyairo.com/downloads/nyairo-0.9.1-setup.exe
 ```
 
-- **安装包校验（SHA256）**：`37ab51fe295b5c96ab466bca443d58c8df5f4251bb91c8f65bbd1b0bacbb3e80`（约 6.2 MB，无需管理员权限，不要求预装 Python）。首次运行若弹出 Windows SmartScreen「已保护你的电脑」提示，点击「更多信息 → 仍要运行」即可。
+- **安装包校验（SHA256）**：`9c8a57ce7df45af7ad72cc5a9f3bfd6e64138d0978c5018452b0294e3d681d4b`（约 6.2 MB，无需管理员权限，不要求预装 Python）。首次运行若弹出 Windows SmartScreen「已保护你的电脑」提示，点击「更多信息 → 仍要运行」即可。
 - **运行环境与目录隔离**：桌面程序安装在 `%LOCALAPPDATA%\Programs\nyairo`（桌面端自身配置与日志位于 `%LOCALAPPDATA%\nyairo`）；后台个体运行时运行在系统自带的 WSL 2（Ubuntu）内，首次打开桌面端会按六步向导自动检测并准备环境。
 - **个人数据与备份位置**：人设 `SOUL.md`、聊天记录、SQLite 记忆库与生活状态保存在 WSL 2 内的 `~/.nyairo` 目录中。程序与个人数据严格分离，升级或重装桌面端只替换程序目录；**升级或回退前，请先备份 WSL 2 内的 `~/.nyairo` 目录**（或在桌面端「设置 → 环境与诊断」导出脱敏便携旅行箱 `.nyairo-suitcase.zip`）。
 - **模型与手机连接**：装好后在「设置 → 模型」填入你自己的服务商 API Key（如 DeepSeek、OpenAI、Qwen 或本地 Ollama），即可开始对话；也可在「设置 → 连接」直接扫码接入个人微信或绑定 Telegram / QQ 机器人。

@@ -4,12 +4,12 @@
   "channel": "prerelease",
   "updated_at": "2026-11-30",
   "windows": {
-    "filename": "nyairo-0.9.0-setup.exe",
-    "url": "https://nyairo.com/downloads/nyairo-0.9.0-setup.exe",
-    "size_bytes": 6493718,
-    "sha256": "37ab51fe295b5c96ab466bca443d58c8df5f4251bb91c8f65bbd1b0bacbb3e80",
-    "sha256_url": "https://nyairo.com/downloads/nyairo-0.9.0-setup.exe.sha256",
-    "version": "0.9.0"
+    "filename": "nyairo-0.9.1-setup.exe",
+    "url": "https://nyairo.com/downloads/nyairo-0.9.1-setup.exe",
+    "size_bytes": 6495748,
+    "sha256": "9c8a57ce7df45af7ad72cc5a9f3bfd6e64138d0978c5018452b0294e3d681d4b",
+    "sha256_url": "https://nyairo.com/downloads/nyairo-0.9.1-setup.exe.sha256",
+    "version": "0.9.1"
   },
   "linux_wsl": {
     "install_script_url": "https://nyairo.com/install.sh",

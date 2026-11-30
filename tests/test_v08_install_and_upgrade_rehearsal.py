@@ -127,7 +127,7 @@ class TestV08InstallAndUpgradeRehearsal(unittest.TestCase):
         latest = json.loads((REPO_ROOT / "website" / "downloads" / "latest.json").read_text(encoding="utf-8"))
         self.assertEqual(latest["version"], "0.9.1")
         self.assertEqual(latest["tag"], "v0.9.1")
-        self.assertEqual(latest["windows"]["filename"], "nyairo-0.9.0-setup.exe")
+        self.assertEqual(latest["windows"]["filename"], "nyairo-0.9.1-setup.exe")
 
     @unittest.skipUnless(os.name == "posix", "nyairo_day.py live runtime runs on POSIX/WSL")
     def test_02_clean_v080_install_and_zero_write_first_sweep(self) -> None:

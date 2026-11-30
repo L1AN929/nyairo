@@ -19,7 +19,7 @@
 >
 > nyairo 是一个开源的数字个体框架，让 AI 拥有本地长期记忆、可自由生成与编辑的虚拟街区与房间，以及按真实时间流动的日常。你们的每一次对话，不再是一次性客套的问答，而是发生在一个看得见房间、走得出门的日常场景里（名字、人称与性格完全由你定）。
 >
-> **当前后端公开测试版 v0.9.1** 纳入手机服务重启和多模态记忆保护修复。Linux / WSL 提供[后端发行包](https://github.com/L1AN929/nyairo/releases/tag/v0.9.1)，Windows 桌面安装器为 [v0.9.0](https://nyairo.com/downloads/nyairo-0.9.0-setup.exe)。已安装的 Windows 用户可在 WSL 内更新后端。升级前请备份 `~/.nyairo`。
+> **当前后端公开测试版 v0.9.1** 纳入手机服务重启和多模态记忆保护修复。Linux / WSL 提供[后端发行包](https://github.com/L1AN929/nyairo/releases/tag/v0.9.1)，Windows 桌面安装器为 [v0.9.1](https://nyairo.com/downloads/nyairo-0.9.1-setup.exe)。已安装的 Windows 用户可在 WSL 内更新后端。升级前请备份 `~/.nyairo`。
 >
 > 在 Linux 或 Windows 的 WSL 终端里，输入这一行就能装好：
 > `curl -fsSL https://nyairo.com/install.sh | bash`
@@ -33,7 +33,7 @@ nyairo is an open-source (Apache-2.0) digital life framework that provides an AI
 - Virtual environment & living agency (v0.9.0): Procedural zero-preset world generation, 7 built-in towns, evolving `blank_grove` sites, a dark/light offline visual world editor, 12 shop categories with open-counter ordering, 24h/cross-midnight daily-living timetables, 5-act open-drawer desire mainline with ambition seasons, and pre-flight 50k daily token budget enforcement.
 
 The recommended Windows install is the native Desktop app (~6.2 MB, no admin rights, paired with WSL 2 Ubuntu):
-`https://nyairo.com/downloads/nyairo-0.9.0-setup.exe`
+`https://nyairo.com/downloads/nyairo-0.9.1-setup.exe`
 
 Install via Linux or WSL:
 `curl -fsSL https://nyairo.com/install.sh | bash`
@@ -93,10 +93,10 @@ If you find this journey of giving AI a continuous life interesting, starring th
 Windows 10 / 11 用户可直接下载约 **6.2 MB** 的原生桌面安装包，免管理员权限，双击即可安装并图形化引导配好系统自带的 WSL 2（Ubuntu）运行环境：
 
 ```text
-https://nyairo.com/downloads/nyairo-0.9.0-setup.exe
+https://nyairo.com/downloads/nyairo-0.9.1-setup.exe
 ```
 
-- 安装包 SHA256：`37ab51fe295b5c96ab466bca443d58c8df5f4251bb91c8f65bbd1b0bacbb3e80`（首次打开若弹出 Windows SmartScreen「Windows 已保护你的电脑」提示，点击「更多信息」核对 SHA256 后点击「仍要运行」即可，官网文档附有两步矢量图解）；
+- 安装包 SHA256：`9c8a57ce7df45af7ad72cc5a9f3bfd6e64138d0978c5018452b0294e3d681d4b`（首次打开若弹出 Windows SmartScreen「Windows 已保护你的电脑」提示，点击「更多信息」核对 SHA256 后点击「仍要运行」即可，官网文档附有两步矢量图解）；
 - 桌面客户端完整开源仓库：[https://github.com/L1AN929/nyairo-desktop](https://github.com/L1AN929/nyairo-desktop)（Go + WebView2 + Inno Setup，Apache-2.0）；
 - 零门槛接入模型：新手可在 DeepSeek 开放平台（`platform.deepseek.com`）充值 5–10 元创建 `sk-...` 密钥填入桌面端「设置 -> 模型」，或直连本机免费的 Ollama（`http://127.0.0.1:11434`）实现零云端流量对话；
 - 支持个人微信扫码直连，手机与桌面共用同一份本地数据与手机异步待回匣；

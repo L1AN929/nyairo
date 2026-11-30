@@ -1,7 +1,7 @@
 # nyairo 中文使用指南（v0.9.1）
 
 > 在线阅读与桌面端下载：[https://nyairo.com/](https://nyairo.com/)  
-> 当前公开测试版本：**v0.9.1**（GitHub prerelease，Linux / WSL 后端，Windows 桌面端为 v0.9.0）
+> 当前公开测试版本：**v0.9.1**（GitHub prerelease，Linux / WSL 后端，Windows 桌面端为 v0.9.1）
 
 ---
 
@@ -45,11 +45,11 @@
 如实记录每一版的改动、修补与当前还没做完的边界。当前最新公开测试版为 v0.9.1，旧版标签与安装包均保留在 GitHub Releases。
 
 > **版本说明**
-> 当前最新发布包为 **v0.9.1**（GitHub prerelease 公开测试版，尚非正式稳定版），Windows 桌面端为 v0.9.0，使用原生安装器（`nyairo-0.9.0-setup.exe`）。此前发布的 `v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3` 等历史标签与压缩包均原样保留。升级前建议先备份自己的 `~/.nyairo` 目录。
+> 当前最新发布包为 **v0.9.1**（GitHub prerelease 公开测试版，尚非正式稳定版），Windows 桌面端为 v0.9.1，使用原生安装器（`nyairo-0.9.1-setup.exe`）。此前发布的 `v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3` 等历史标签与压缩包均原样保留。升级前建议先备份自己的 `~/.nyairo` 目录。
 
 ### v0.9.1 · 手机服务与记忆保护修复
 
-Linux / WSL 中手机服务可立即重启到原端口。多模态对话继续尊重遗忘设置，并修复了几处测试夹具。Windows 桌面安装器为 v0.9.0。
+Linux / WSL 中手机服务可立即重启到原端口。多模态对话继续尊重遗忘设置，并修复了几处测试夹具。Windows 桌面安装器为 v0.9.1。
 
 [GitHub Release v0.9.1](https://github.com/L1AN929/nyairo/releases/tag/v0.9.1)
 
@@ -228,7 +228,7 @@ Linux / WSL 中手机服务可立即重启到原端口。多模态对话继续�
 
 开始前只需要准备好一台能上网的电脑，以及一个大模型接口（花 5 元配好 DeepSeek API Key，或者免费连本机 Ollama 均可）。按你的系统二选一：
 
-- **如果你用 Windows 10 / 11（推荐）**：直接下载约 6.2 MB 的 [**Windows 桌面端安装包**](https://nyairo.com/downloads/nyairo-0.9.0-setup.exe)，双击安装后会自动检测 WSL 2 并引导配好后台环境，不需要自己记终端命令。安装步骤与 SmartScreen 矢量图解见 [在 Windows 上安装](https://nyairo.com/#windows)，界面用法见 [桌面客户端使用指南](https://nyairo.com/#desktop-guide)。
+- **如果你用 Windows 10 / 11（推荐）**：直接下载约 6.2 MB 的 [**Windows 桌面端安装包**](https://nyairo.com/downloads/nyairo-0.9.1-setup.exe)，双击安装后会自动检测 WSL 2 并引导配好后台环境，不需要自己记终端命令。安装步骤与 SmartScreen 矢量图解见 [在 Windows 上安装](https://nyairo.com/#windows)，界面用法见 [桌面客户端使用指南](https://nyairo.com/#desktop-guide)。
 
 - **如果你用 Linux，或习惯纯终端操作**：继续看下面的一行命令安装步骤即可。
 
@@ -236,10 +236,10 @@ Linux / WSL 中手机服务可立即重启到原端口。多模态对话继续�
 
 ### Windows 首次运行提示「已保护你的电脑」两步放行
 
-独立开源项目暂未购买每年数千元的商业 EV 代码签名证书，首次双击 `nyairo-0.9.0-setup.exe` 时 Windows SmartScreen 可能会弹出常规拦截提示。按下面两步点开即可（全程无需管理员权限，官网在线文档附有双面板矢量示意图）：
+独立开源项目暂未购买每年数千元的商业 EV 代码签名证书，首次双击 `nyairo-0.9.1-setup.exe` 时 Windows SmartScreen 可能会弹出常规拦截提示。按下面两步点开即可（全程无需管理员权限，官网在线文档附有双面板矢量示意图）：
 
 1. **第 1 步 · 点「更多信息」**：点击弹窗文字下方的「**更多信息**」展开安装包详情；
-2. **第 2 步 · 核对 SHA256 后点「仍要运行」**：可顺手核对安装包 SHA256 与官网公布的 `37ab51fe295b5c96ab466bca443d58c8df5f4251bb91c8f65bbd1b0bacbb3e80` 一致，再点击右下角出现的「**仍要运行**」进入安装向导。
+2. **第 2 步 · 核对 SHA256 后点「仍要运行」**：可顺手核对安装包 SHA256 与官网公布的 `9c8a57ce7df45af7ad72cc5a9f3bfd6e64138d0978c5018452b0294e3d681d4b` 一致，再点击右下角出现的「**仍要运行**」进入安装向导。
 
 ### Linux / WSL 一行命令安装
 
@@ -310,7 +310,7 @@ nano "$HOME/.nyairo/SOUL.md"
 
 ### 支持哪些操作系统
 
-- **Windows 10 / 11**：提供原生桌面客户端（`nyairo-0.9.0-setup.exe`），生活与记忆后端运行在 Windows 官方自带的 WSL 2（Ubuntu）里。操作步骤见 [在 Windows 上安装](https://nyairo.com/#windows)。
+- **Windows 10 / 11**：提供原生桌面客户端（`nyairo-0.9.1-setup.exe`），生活与记忆后端运行在 Windows 官方自带的 WSL 2（Ubuntu）里。操作步骤见 [在 Windows 上安装](https://nyairo.com/#windows)。
 
 - **Linux 桌面或服务器**：在 Ubuntu / Debian 环境下验证最完整，直接运行一行引导命令即可。其他发行版需自行安装基础解压与编译工具。
 
@@ -344,7 +344,7 @@ nano "$HOME/.nyairo/SOUL.md"
 
 Windows 10 / 11 用户可以直接装原生桌面端（约 6.2 MB，装在当前用户目录下，不需要管理员权限）：
 
-1. 下载安装包：[**nyairo-0.9.0-setup.exe**](https://nyairo.com/downloads/nyairo-0.9.0-setup.exe)（SHA256：`37ab51fe295b5c96ab466bca443d58c8df5f4251bb91c8f65bbd1b0bacbb3e80`）；
+1. 下载安装包：[**nyairo-0.9.1-setup.exe**](https://nyairo.com/downloads/nyairo-0.9.1-setup.exe)（SHA256：`9c8a57ce7df45af7ad72cc5a9f3bfd6e64138d0978c5018452b0294e3d681d4b`）；
 
 2. 双击完成安装并打开 **nyairo**（首次打开若弹出 SmartScreen 提示，按下方步骤点「更多信息 → 仍要运行」即可），程序图标会常驻在屏幕右下角系统托盘；
 
@@ -361,7 +361,7 @@ Windows 10 / 11 用户可以直接装原生桌面端（约 6.2 MB，装在当前
 
 1. **第 1 步 · 点击「更多信息」**：在「Windows 已保护你的电脑」弹窗文字下方，点击带下划线的「**更多信息**」小字；
 
-2. **核对 SHA256 指纹（可选）**：在安装包所在文件夹打开 PowerShell，运行 `Get-FileHash .\nyairo-0.9.0-setup.exe -Algorithm SHA256`，确认算出的指纹与官网公布的 `37ab51fe295b5c96ab466bca443d58c8df5f4251bb91c8f65bbd1b0bacbb3e80` 一字不差；
+2. **核对 SHA256 指纹（可选）**：在安装包所在文件夹打开 PowerShell，运行 `Get-FileHash .\nyairo-0.9.1-setup.exe -Algorithm SHA256`，确认算出的指纹与官网公布的 `9c8a57ce7df45af7ad72cc5a9f3bfd6e64138d0978c5018452b0294e3d681d4b` 一字不差；
 
 3. **第 2 步 · 点击「仍要运行」**：点击窗口底部新出现的「**仍要运行**」按钮，即可正常启动安装。
 
@@ -1154,7 +1154,7 @@ rm -rf "$HOME/.nyairo" "$HOME/.local/share/nyairo" "$HOME/.local/state/nyairo" "
 
 ### 安装时弹出「Windows 已保护你的电脑」(SmartScreen)
 
-独立开源构建包暂未购买商业 EV 代码签名证书，第一次运行 `nyairo-0.9.0-setup.exe` 时 Windows SmartScreen 会显示常规未签名提醒。先点弹窗里的「**更多信息**」，核对应用名与官网公布的 `SHA256` 指纹一致后，再点右下角出现的「**仍要运行**」即可继续安装（双面板矢量示意图见 [在 Windows 上安装 · SmartScreen 两步放行图解](https://nyairo.com/#windows-smartscreen)）。
+独立开源构建包暂未购买商业 EV 代码签名证书，第一次运行 `nyairo-0.9.1-setup.exe` 时 Windows SmartScreen 会显示常规未签名提醒。先点弹窗里的「**更多信息**」，核对应用名与官网公布的 `SHA256` 指纹一致后，再点右下角出现的「**仍要运行**」即可继续安装（双面板矢量示意图见 [在 Windows 上安装 · SmartScreen 两步放行图解](https://nyairo.com/#windows-smartscreen)）。
 
 ### 敲 nyairo 提示找不到命令 / WSL 打不开
 
@@ -1222,7 +1222,7 @@ WantedBy=multi-user.target
 
 - **相册、双人共读与文稿对比**：支持旅途相册查看、导入读物或示范书同步记录页码批注，以及文稿多版本历史快照与差异比对。
 
-- **多端入口**：提供免管理员 Windows 原生桌面端（`nyairo-0.9.0-setup.exe`）、Linux / WSL 命令行，支持手机微信扫码直连与 Telegram 机器人绑定。
+- **多端入口**：提供免管理员 Windows 原生桌面端（`nyairo-0.9.1-setup.exe`）、Linux / WSL 命令行，支持手机微信扫码直连与 Telegram 机器人绑定。
 
 - **平滑升级与回滚**：支持 `nyairo update` 整包更新与 `--rollback` 保留新聊天记录回退。
 
