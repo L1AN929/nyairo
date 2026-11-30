@@ -92,11 +92,15 @@ def cmd_serve(argv: list[str]) -> int:
         # The bind address is not a caller choice: loopback only.
         _emit({"ok": False, "status": "rejected", "reason_code": "HOST_MUST_BE_LOOPBACK"})
         return EXIT_USAGE
+    # An explicit fixed port can be rebound while prior connections linger in
+    # TIME_WAIT on Linux/WSL; keep the default off elsewhere and for port 0.
+    reuse_address = sys.platform.startswith("linux") and int(args.port) != 0
     try:
         demo.serve_instance(Path(args.instance), port=int(args.port),
                             ready_timeout=float(args.ready_timeout),
                             tick_seconds=float(args.tick_seconds),
-                            room_living=bool(args.with_room_living))
+                            room_living=bool(args.with_room_living),
+                            reuse_address=reuse_address)
     except demo.PhoneDemoError as exc:
         reason = str(exc)
         _emit({"ok": False, "status": "rejected", "reason_code": reason})

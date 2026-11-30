@@ -1960,14 +1960,15 @@ class ChiyoContextEngine(ContextCompressor):
     def select_context(self,request_messages,*,conversation_messages=None,incoming_message=None,budget_tokens=0):
         if not self._authorized:return None
         svc=self._service
-        raw_wire=(incoming_message or {}).get('content','')
-        if (not isinstance(raw_wire,str) or not raw_wire.strip()) and isinstance(request_messages,(list,tuple)):
-            for _msg in reversed(request_messages):
-                if isinstance(_msg,dict) and str(_msg.get('role') or '').lower()=='user':
-                    _cand=_msg.get('content')
-                    if isinstance(_cand,str) and _cand.strip():
-                        raw_wire=_cand
+        raw_wire=(incoming_message or {}).get('content')
+        if raw_wire is None or (isinstance(raw_wire,str) and not raw_wire.strip()):
+            if isinstance(request_messages,(list,tuple)):
+                for _msg in reversed(request_messages):
+                    if isinstance(_msg,dict) and str(_msg.get('role') or '').lower()=='user':
+                        raw_wire=_msg.get('content')
                         break
+        if isinstance(raw_wire,str) and not raw_wire.strip():
+            raw_wire=None
         raw_in=strip_injected_turn_envelope(raw_wire) if isinstance(raw_wire,str) else raw_wire
         if isinstance(raw_in,str) and self._pending is not None and self._pending.get('raw') != raw_in:
             self._begin_direct_input(raw_in)

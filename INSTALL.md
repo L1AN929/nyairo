@@ -1,6 +1,6 @@
 # 安装与开始使用
 
-当前公开测试版本为 `v0.9.0`（GitHub prerelease，不是稳定版）：[GitHub 仓库](https://github.com/L1AN929/nyairo)、[v0.9.0 发行页](https://github.com/L1AN929/nyairo/releases/tag/v0.9.0)。Windows 10 / 11 用户推荐使用约 6.2 MB 的原生桌面安装包 `nyairo-0.9.0-setup.exe`；Linux 或纯命令行用户可使用下面的一行命令引导安装。历史版本（`v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3`）标签与附件保持原样归档。
+当前公开测试版本为 `v0.9.1`（GitHub prerelease，不是稳定版）：[GitHub 仓库](https://github.com/L1AN929/nyairo)、[v0.9.1 发行页](https://github.com/L1AN929/nyairo/releases/tag/v0.9.1)。Windows 10 / 11 的桌面端为 v0.9.0，推荐使用约 6.2 MB 的原生桌面安装包 `nyairo-0.9.0-setup.exe`；Linux 或纯命令行用户可使用下面的一行命令引导安装。历史版本（`v0.9.0`、`v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3`）标签与附件保持原样归档。
 
 ---
 
@@ -27,9 +27,9 @@ Windows 命令行用户先打开 WSL 2（Ubuntu）；Linux 用户打开终端，
 curl -fsSL https://nyairo.com/install.sh | bash
 ```
 
-引导脚本会自动准备 `uv` 与 Python 3.13，下载并校验 `v0.9.0` 发行包、安装依赖、建立独立个人配置目录，随后打开模型设置向导。若 Ubuntu / Debian 尚未安装 `curl`，可先运行 `sudo apt update && sudo apt install -y curl`。
+引导脚本会自动准备 `uv` 与 Python 3.13，下载并校验 `v0.9.1` 发行包、安装依赖、建立独立个人配置目录，随后打开模型设置向导。若 Ubuntu / Debian 尚未安装 `curl`，可先运行 `sudo apt update && sudo apt install -y curl`。
 
-- **程序目录**：`~/.local/share/nyairo/releases/v0.9.0`
+- **程序目录**：`~/.local/share/nyairo/releases/v0.9.1`
 - **个人数据**：`~/.nyairo`（含人设 `~/.nyairo/SOUL.md`、模型配置与长期记忆数据库）
 - **命令入口**：`~/.local/bin/nyairo`（日常聊天运行 `nyairo`；更换模型用 `nyairo setup model`；接入微信 / Telegram 用 `nyairo gateway setup` 与 `nyairo gateway run`）
 
@@ -54,22 +54,22 @@ curl -fsSL https://nyairo.com/install.sh | bash -s -- --prefix "$HOME/apps/nyair
 如果你希望先人工核对压缩包哈希再运行安装，可在 Linux 或 WSL 2 终端中按以下步骤操作（全程使用普通账号，不要使用 `root`）：
 
 ```bash
-# 1) 下载 v0.9.0 发行包与 SHA256 校验文件
-curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.0/nyairo-v0.9.0.zip
-curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.0/nyairo-v0.9.0.zip.sha256
+# 1) 下载 v0.9.1 发行包与 SHA256 校验文件
+curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.1/nyairo-v0.9.1.zip
+curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.1/nyairo-v0.9.1.zip.sha256
 
 # 2) 校验哈希（不一致请立即停止）
-sha256sum -c nyairo-v0.9.0.zip.sha256
+sha256sum -c nyairo-v0.9.1.zip.sha256
 
 # 3) 解压、校验内部文件清单，并写入已核验的发行包哈希记录
 umask 077
-mkdir -p "$HOME/.local/share/nyairo/releases/v0.9.0"
-python3 -m zipfile -e nyairo-v0.9.0.zip "$HOME/.local/share/nyairo/releases/v0.9.0"
-python3 "$HOME/.local/share/nyairo/releases/v0.9.0/scripts/verify_manifest.py"
-awk 'NR==1 {print tolower($1)}' nyairo-v0.9.0.zip.sha256 > "$HOME/.local/share/nyairo/v0.9.0.source-sha256"
+mkdir -p "$HOME/.local/share/nyairo/releases/v0.9.1"
+python3 -m zipfile -e nyairo-v0.9.1.zip "$HOME/.local/share/nyairo/releases/v0.9.1"
+python3 "$HOME/.local/share/nyairo/releases/v0.9.1/scripts/verify_manifest.py"
+awk 'NR==1 {print tolower($1)}' nyairo-v0.9.1.zip.sha256 > "$HOME/.local/share/nyairo/v0.9.1.source-sha256"
 
 # 4) 使用随包引导脚本完成依赖装配与个人目录初始化（识别本地已核验目录，无需重复下载 ZIP）
-cd "$HOME/.local/share/nyairo/releases/v0.9.0" && bash scripts/bootstrap.sh
+cd "$HOME/.local/share/nyairo/releases/v0.9.1" && bash scripts/bootstrap.sh
 ```
 
 `scripts/verify_manifest.py` 输出 `"valid": true` 表示包内文件集合与逐文件 SHA256 完整无误（注意：包内文件使用 LF 行尾，请勿在 Windows 编辑器中批量转换为 CRLF 后再做校验）。
@@ -77,7 +77,7 @@ cd "$HOME/.local/share/nyairo/releases/v0.9.0" && bash scripts/bootstrap.sh
 若需手动分步执行 `uv sync` 与 `setup_profile.py`，可参考 [详细中文教程](docs/USER_GUIDE.zh-CN.md) 中的手动章节：
 
 ```bash
-cd "$HOME/.local/share/nyairo/releases/v0.9.0"
+cd "$HOME/.local/share/nyairo/releases/v0.9.1"
 uv sync --project vendor/hermes --frozen --extra messaging --extra web
 vendor/hermes/.venv/bin/python scripts/setup_profile.py \
   --home "$HOME/.nyairo" --owner local-owner --memory --life --allow-local-owner

@@ -175,6 +175,8 @@ class RoomToolBase(unittest.TestCase):
         config = {
             "gateway_bindings": {"telegram": list(bindings or [BOUND_DM])},
             "memory": memory,
+            "cli_owner": True,
+            "local_owner_uid": (os.getuid() if hasattr(os, "getuid") else None),
             "phone": {
                 "enabled": True,
                 "base_url": self.base,
@@ -276,7 +278,8 @@ class ToolGateTest(RoomToolBase):
                          "the physical counter is the same private-artifact surface as the shop")
         # A world command is not a private artifact; it stays available under the same profile.
         world = self.call({"action": "world_action", "world_action": "TOGGLE_FIXTURE",
-                           "params": {"object_id": "lamp-1", "state": "on"}})
+                           "params": {"object_id": "lamp-1", "state": "on"}},
+                          platform="cli", conversation_key=None)
         self.assertIs(world["ok"], True, world)
         self.assertEqual(self.world.calls[-1][1], "TOGGLE_FIXTURE")
 
@@ -291,7 +294,8 @@ class ToolRoomVerbTest(RoomToolBase):
         result = self.call({"action": "world_action", "world_action": "ARRANGE",
                             "params": {"object_id": "item-desk-1",
                                        "target": {"kind": "room", "location_id": "home",
-                                                  "area_id": "bedroom"}}})
+                                                  "area_id": "bedroom"}}},
+                           platform="cli", conversation_key=None)
         self.assertIs(result["ok"], True, result)
         verb, params = self.world.calls[-1][1], self.world.calls[-1][2]
         self.assertEqual(verb, "ARRANGE")
@@ -322,7 +326,8 @@ class ToolRoomVerbTest(RoomToolBase):
 
     def test_toggle_fixture_is_absolute(self) -> None:
         result = self.call({"action": "world_action", "world_action": "TOGGLE_FIXTURE",
-                            "params": {"object_id": "lamp-1", "state": "off"}})
+                            "params": {"object_id": "lamp-1", "state": "off"}},
+                           platform="cli", conversation_key=None)
         self.assertIs(result["ok"], True, result)
         self.assertEqual(self.world.calls[-1][1], "TOGGLE_FIXTURE")
         self.assertEqual(self.world.calls[-1][2], {"state": "off", "object_id": "lamp-1"})

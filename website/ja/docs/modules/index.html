@@ -120,7 +120,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v0.9.0</span>
+            <span class="brand-tag font-mono">v0.9.1</span>
           </span>
         </a>
 
@@ -484,7 +484,7 @@
         <article class="markdown-body">
           <h2 id="modules-section-1">軽量ワールド位置サービスの手動マウント</h2>
 <p><strong>Windows デスクトップ版</strong>では、街区での経路移動、室内の部屋移動、照明操作が最初から自動設定されています（マップのビジュアル編集方法は「<a href="../world-editor/">マップエディタとワールドパック</a>」をご覧ください）。<strong>純粋な手動 CLI インストール</strong>をお使いで、軽量かつ読み取り専用の位置・姿勢サービスだけを単独で動かしたい場合は、手動で初期化して起動できます。</p>
-<div class="code-block"><div class="code-header"><span>bash</span><button class="copy-btn" type="button">コピー</button></div><pre><code>REL="$HOME/.local/share/nyairo/releases/v0.9.0"
+<div class="code-block"><div class="code-header"><span>bash</span><button class="copy-btn" type="button">コピー</button></div><pre><code>REL="$HOME/.local/share/nyairo/releases/v0.9.1"
 PYTHONPATH="$REL:$REL/vendor/hermes" "$REL/vendor/hermes/.venv/bin/python" \
   -m chiyo_bundle.world_read_service init --home "$HOME/.nyairo-world"
 PYTHONPATH="$REL:$REL/vendor/hermes" "$REL/vendor/hermes/.venv/bin/python" \

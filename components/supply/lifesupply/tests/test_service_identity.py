@@ -47,7 +47,9 @@ from lifesupply.service.life_supply import LifeSupplyService, LifeSupplySocketSe
 from lifesupply.service.switches import FeatureSwitches
 
 TIMEOUT = 6.0
-FOREIGN_UID = 65534
+#: A simulated peer UID that is never the test process itself.  Root keeps the real nobody
+#: (65534) for cross-process coverage; a nobody test process uses an adjacent unassigned UID.
+FOREIGN_UID = 65534 if os.geteuid() != 65534 else 65533
 
 
 class Sandbox:

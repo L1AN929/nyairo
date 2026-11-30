@@ -80,13 +80,12 @@ def b64(data: bytes) -> str:
 
 
 def unique_root(prefix: str = "album-") -> Path:
-    base = Path(os.environ.get("PI_SCRATCH_DIR") or tempfile.gettempdir()) / "nyairo-album"
-    base.mkdir(parents=True, exist_ok=True)
-    root = base / ("%s%d-%d" % (prefix, os.getpid(), random.getrandbits(48)))
-    if root.exists():
-        raise AssertionError("fixture root already exists: %s" % root)
-    root.mkdir(parents=True)
-    return root
+    scratch = os.environ.get("PI_SCRATCH_DIR")
+    if scratch:
+        base = Path(scratch) / "nyairo-album"
+        base.mkdir(parents=True, exist_ok=True)
+        return Path(tempfile.mkdtemp(prefix=prefix, dir=base))
+    return Path(tempfile.mkdtemp(prefix="nyairo-album-%s" % prefix))
 
 
 class Sandbox:

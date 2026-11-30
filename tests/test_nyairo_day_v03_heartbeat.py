@@ -262,14 +262,30 @@ class NyairoDayV03HeartbeatTest(unittest.TestCase):
         entry = _entry_mod()
         root = self._make_tmp_dir("v03-thread-uninit-")
         stop = threading.Event()
-        worker = entry._start_v03_clock_heartbeat(root, stop, interval_seconds=0.03)
-        self.assertIsNotNone(worker)
-        assert worker is not None
-        try:
-            time.sleep(0.10)
-        finally:
-            stop.set()
-            worker.join(timeout=0.3)
+        tick_done = threading.Event()
+        original_tick = entry.run_v03_background_clock_tick
+
+        def run_real_tick_and_signal(*args, **kwargs):
+            result = original_tick(*args, **kwargs)
+            if result.get("ok"):
+                tick_done.set()
+            return result
+
+        worker = None
+        with mock.patch.object(
+            entry, "run_v03_background_clock_tick", side_effect=run_real_tick_and_signal
+        ):
+            worker = entry._start_v03_clock_heartbeat(root, stop, interval_seconds=0.03)
+            self.assertIsNotNone(worker)
+            assert worker is not None
+            try:
+                self.assertTrue(
+                    tick_done.wait(timeout=10.0),
+                    "background heartbeat did not complete a real tick",
+                )
+            finally:
+                stop.set()
+                worker.join(timeout=5.0)
         self.assertFalse(worker.is_alive())
         self.assertEqual(list(root.rglob("*")), [])
 

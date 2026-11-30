@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/L1AN929/nyairo/releases/tag/v0.9.0"><img src="https://img.shields.io/badge/release-v0.9.0-1f2937.svg" alt="Release" /></a>
+  <a href="https://github.com/L1AN929/nyairo/releases/tag/v0.9.1"><img src="https://img.shields.io/badge/release-v0.9.1-1f2937.svg" alt="Release" /></a>
   <a href="https://github.com/L1AN929/nyairo-desktop"><img src="https://img.shields.io/badge/desktop_source-Go_%2B_WebView2-334155.svg" alt="Desktop Source" /></a>
   <a href="https://nyairo.com/"><img src="https://img.shields.io/badge/website-nyairo.com-0284c7.svg" alt="Website" /></a>
   <a href="https://linux.do/"><img src="https://img.shields.io/badge/community-LINUX%20DO-f59e0b.svg" alt="LINUX DO" /></a>
@@ -19,7 +19,7 @@
 >
 > nyairo 是一个开源的数字个体框架，让 AI 拥有本地长期记忆、可自由生成与编辑的房间及生活街区，以及按真实时间流动的日常。你们的每一次对话，不再是一次性客套的问答，而是发生在一个看得见房间、走得出门的日常场景里（名字、称呼与性格完全由你定）。
 >
-> **当前版本：v0.9.0（GitHub prerelease 公开测试版）** — 新增 **24 小时与跨午夜自主起居**、**开放抽屉三层愿望五幕推进（含不重复季节轮回）**、**荒地据点随天演化** 与 **50,000 Token 每日预算前检**； 提供免管理员权限的原生 Windows 桌面客户端，在免选风貌全随机专属世界与深浅双色离线地图编辑器、12 类街区店铺开放点单、去工具人化自主拒绝边界与异步回信、随身包袋 3 层嵌套与冷热干湿物态、双层回忆灯原稿保护与无损搬家旅行箱 `.nyairo-suitcase.zip` 基础上，新增个人手艺本与换模型复验、长期性子细变与换模型偏好对照、查证改观与老承诺取舍、共同收藏保鲜及房间五项核实档案，并新增「先各自选 · 再揭晓」防偷看盲选与反奉承留痕、外接大模型「AI 脑洞上新」（兼离线免费模式）与零空转街坊引擎，以及旧物新用物理占用约束与空白起步自发明分类架。当前仍为公开测试版，升级前请先备份 `~/.nyairo` 目录。
+> **当前后端公开测试版 v0.9.1** 修复手机服务同端口重启与多模态上下文中的记忆保护。Windows 桌面安装器为 v0.9.0，已安装的 Windows 用户可在 WSL 内更新后端。
 >
 > - **Windows 10 / 11 桌面端下载**：[https://nyairo.com/downloads/nyairo-0.9.0-setup.exe](https://nyairo.com/downloads/nyairo-0.9.0-setup.exe)（约 6.2 MB，SHA256：`37ab51fe295b5c96ab466bca443d58c8df5f4251bb91c8f65bbd1b0bacbb3e80`）
 > - **Windows 桌面端开源仓库**：[https://github.com/L1AN929/nyairo-desktop](https://github.com/L1AN929/nyairo-desktop)（Go + WebView2 + Inno Setup，Apache-2.0）
@@ -83,11 +83,11 @@ curl -fsSL https://nyairo.com/install.sh | bash
 想先校验再运行：
 
 ```bash
-curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.0/nyairo-v0.9.0.zip
-curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.0/nyairo-v0.9.0.zip.sha256
-sha256sum -c nyairo-v0.9.0.zip.sha256
-python3 -m zipfile -e nyairo-v0.9.0.zip "$HOME/apps/nyairo-v0.9.0"
-cd "$HOME/apps/nyairo-v0.9.0" && bash scripts/bootstrap.sh
+curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.1/nyairo-v0.9.1.zip
+curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.1/nyairo-v0.9.1.zip.sha256
+sha256sum -c nyairo-v0.9.1.zip.sha256
+python3 -m zipfile -e nyairo-v0.9.1.zip "$HOME/apps/nyairo-v0.9.1"
+cd "$HOME/apps/nyairo-v0.9.1" && bash scripts/bootstrap.sh
 ```
 
 - 脚本会自动配齐 Python 3.13 与必要工具，下载官方校验版本，建立本地隔离数据目录；
@@ -121,7 +121,7 @@ cd "$HOME/apps/nyairo-v0.9.0" && bash scripts/bootstrap.sh
 
 nyairo 采用严格的“程序运行体与个人数据解耦”架构设计：
 
-- **程序核心**：`~/.local/share/nyairo/releases/v0.9.0`（只读程序包，更新时整体切换）
+- **程序核心**：`~/.local/share/nyairo/releases/v0.9.1`（只读程序包，更新时整体切换）
 - **个人数据**：`~/.nyairo`（完全独立的本地目录，包含人设、数据库、双层回忆灯记忆账本、密钥与配置）
 - **命令入口**：`~/.local/bin/nyairo`（系统 PATH 启动项）
 
@@ -138,7 +138,7 @@ nyairo 采用严格的“程序运行体与个人数据解耦”架构设计：
 - **Telegram 官方频道**：[https://t.me/nyairoai](https://t.me/nyairoai)
 - **快速起步上手指南**：[https://nyairo.com/#quickstart](https://nyairo.com/#quickstart)
 - **版本更新动态与说明**：[https://nyairo.com/#changelog](https://nyairo.com/#changelog)
-- **最新 Release 下载与校验包**：[GitHub Releases v0.9.0](https://github.com/L1AN929/nyairo/releases/tag/v0.9.0)（旧 `v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3` 仍在 Releases 页面）
+- **最新 Release 下载与校验包**：[GitHub Releases v0.9.1](https://github.com/L1AN929/nyairo/releases/tag/v0.9.1)（旧 `v0.9.0`、`v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3` 仍在 Releases 页面）
 
 ---
 

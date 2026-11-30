@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 for _entry in (
     str(ROOT),
+    str(ROOT / "tests"),
     str(ROOT / "components" / "native" / "src"),
     str(ROOT / "vendor" / "hermes"),
 ):
@@ -157,7 +158,7 @@ class ContextSituationBoostTests(unittest.TestCase):
 
 
 def _open_active_scene(root: Path, *, now) -> str:
-    from tests.test_adult_intimacy_view import _open_ready_env
+    from test_adult_intimacy_view import _open_ready_env
 
     _open_ready_env(root, now=now)
     proposed = aiv.apply_adult_intimacy_action(
@@ -186,7 +187,7 @@ def _open_active_scene(root: Path, *, now) -> str:
 
 class ChatExtractorStateActionTests(unittest.TestCase):
     def setUp(self):
-        from tests.test_adult_intimacy_view import T0
+        from test_adult_intimacy_view import T0
 
         self.T0 = T0
         self._tmp = tempfile.TemporaryDirectory()

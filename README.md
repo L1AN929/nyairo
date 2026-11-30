@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/L1AN929/nyairo/releases/tag/v0.9.0"><img src="https://img.shields.io/badge/release-v0.9.0-334155.svg" alt="v0.9.0"></a>
+  <a href="https://github.com/L1AN929/nyairo/releases/tag/v0.9.1"><img src="https://img.shields.io/badge/release-v0.9.1-334155.svg" alt="v0.9.1"></a>
   <a href="https://github.com/L1AN929/nyairo-desktop"><img src="https://img.shields.io/badge/desktop_source-Go_%2B_WebView2-334155.svg" alt="Desktop Source" /></a>
   <a href="https://nyairo.com/"><img src="https://img.shields.io/badge/website-nyairo.com-0284c7.svg" alt="Website" /></a>
   <a href="https://linux.do/"><img src="https://img.shields.io/badge/community-LINUX%20DO-f59e0b.svg" alt="LINUX DO" /></a>
@@ -19,7 +19,7 @@
 >
 > nyairo 是一个开源的数字个体框架，让 AI 拥有本地长期记忆、可自由生成与编辑的虚拟街区与房间，以及按真实时间流动的日常。你们的每一次对话，不再是一次性客套的问答，而是发生在一个看得见房间、走得出门的日常场景里（名字、人称与性格完全由你定）。
 >
-> **当前可下载安装包：v0.9.0（GitHub prerelease 公开测试版）** — 提供原生 [Windows 桌面端安装包](https://nyairo.com/downloads/nyairo-0.9.0-setup.exe)（约 6.2 MB，免管理员权限）以及 Linux / WSL 运行包。在 0.8 的个人手艺本、盲选真立场与房间实录基础上，v0.9.0 进一步补齐 **24 小时与跨午夜自主起居作息**、**开放抽屉三层愿望主线（五幕推进、诱惑/预算仲裁、店主心头好切磋、秘密据点与传家纪念物、不重复多季轮回）**、**荒地随天演化（集市/阅读亭）** 与 **50,000 Token 每日预算前检及扩展手机工具面**。它不是正式稳定版，升级个人实例前请先备份 `~/.nyairo`。旧的 v0.8.0、v0.7.0、v0.6.0、v0.5.1、v0.4.0、v0.3.0、v0.2.0-rc3 安装包与标签保持原样，仍可下载。
+> **当前后端公开测试版 v0.9.1** 纳入手机服务重启和多模态记忆保护修复。Linux / WSL 提供[后端发行包](https://github.com/L1AN929/nyairo/releases/tag/v0.9.1)，Windows 桌面安装器为 [v0.9.0](https://nyairo.com/downloads/nyairo-0.9.0-setup.exe)。已安装的 Windows 用户可在 WSL 内更新后端。升级前请备份 `~/.nyairo`。
 >
 > 在 Linux 或 Windows 的 WSL 终端里，输入这一行就能装好：
 > `curl -fsSL https://nyairo.com/install.sh | bash`
@@ -40,7 +40,7 @@ Install via Linux or WSL:
 
 nyairo is BYOK-first: the deterministic spatial / walking / matter / permission backbone keeps daily life continuous without spending extra tokens on a judge model, so ordinary models such as DeepSeek, Qwen or a local Ollama work too.
 
-*Note: This is an open test version (v0.9.0), not a stable release.*
+*Note: This is an open test version (v0.9.1), not a stable release.*
 
 If you find this journey of giving AI a continuous life interesting, starring the repo is the best support for us.
 
@@ -115,11 +115,11 @@ curl -fsSL https://nyairo.com/install.sh | bash
 想先校验再运行：
 
 ```bash
-curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.0/nyairo-v0.9.0.zip
-curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.0/nyairo-v0.9.0.zip.sha256
-sha256sum -c nyairo-v0.9.0.zip.sha256
-python3 -m zipfile -e nyairo-v0.9.0.zip "$HOME/apps/nyairo-v0.9.0"
-cd "$HOME/apps/nyairo-v0.9.0" && bash scripts/bootstrap.sh
+curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.1/nyairo-v0.9.1.zip
+curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.1/nyairo-v0.9.1.zip.sha256
+sha256sum -c nyairo-v0.9.1.zip.sha256
+python3 -m zipfile -e nyairo-v0.9.1.zip "$HOME/apps/nyairo-v0.9.1"
+cd "$HOME/apps/nyairo-v0.9.1" && bash scripts/bootstrap.sh
 ```
 
 - 安装过程会自动准备好 Python 3.13 与运行环境，下载好校验过的版本，并为你建好独立的数据目录；
@@ -158,7 +158,7 @@ cd "$HOME/apps/nyairo-v0.9.0" && bash scripts/bootstrap.sh
 
 nyairo 把软件本身和属于你的生活数据分得很清楚：
 
-- **程序文件**：`~/.local/share/nyairo/releases/v0.9.0`（运行程序的地方，更新时会整体替换）
+- **程序文件**：`~/.local/share/nyairo/releases/v0.9.1`（运行程序的地方，更新时会整体替换）
 - **你的数据**：`~/.nyairo`（存放人设、日常数据库、双层回忆灯记忆账本与配置文件）
 - **启动入口**：`~/.local/bin/nyairo`（在终端里随时唤起对话的快捷入口）
 
@@ -185,7 +185,7 @@ nyairo 把软件本身和属于你的生活数据分得很清楚：
 - **Telegram 官方频道**：[https://t.me/nyairoai](https://t.me/nyairoai)
 - **快速起步上手指南**：[https://nyairo.com/#quickstart](https://nyairo.com/#quickstart)
 - **版本更新动态与说明**：[https://nyairo.com/#changelog](https://nyairo.com/#changelog)
-- **最新 Release 下载与校验包**：[GitHub Releases v0.9.0](https://github.com/L1AN929/nyairo/releases/tag/v0.9.0)（旧 `v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3` 仍在 Releases 页面）
+- **最新 Release 下载与校验包**：[GitHub Releases v0.9.1](https://github.com/L1AN929/nyairo/releases/tag/v0.9.1)（旧 `v0.9.0`、`v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3` 仍在 Releases 页面）
 
 ---
 

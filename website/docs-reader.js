@@ -201,11 +201,11 @@ const I18N = {
         group: 'Popular Docs',
         icon: 'section',
         docKey: 'changelog',
-        title: 'v0.9.0 Changelog & Release Notes',
+        title: 'v0.9.1 Changelog & Release Notes',
         summary: 'Craftsmanship Notebook, model diff lab, autonomy rails, and test scope',
         ctaLabel: 'Jump to release notes →',
         badge: 'NEW',
-        href: '#changelog-v0-9-0'
+        href: '#changelog-v0-9-1'
       },
       {
         group: 'Popular Docs',
@@ -428,7 +428,7 @@ const I18N = {
         summary: '個人手帳、モデル対照ラボ、自律判断ロック、テスト公開範囲の案内',
         ctaLabel: '更新内容へ移動 →',
         badge: 'NEW',
-        href: '#changelog-v0-9-0'
+        href: '#changelog-v0-9-1'
       },
       {
         group: 'よく読まれるガイド',
