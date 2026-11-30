@@ -120,7 +120,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v0.9.1</span>
+            <span class="brand-tag font-mono">v0.9.2</span>
           </span>
         </a>
 
@@ -485,7 +485,7 @@
           <h2 id="windows-desktop">Option 1: Windows Desktop Client (Recommended)</h2>
 <p>Windows 10 / 11 users can install the native desktop client directly (about 6.2 MB; installs into your current user directory with no administrator privileges required):</p>
 <ol>
-<li>Download the installer: <a href="../../downloads/nyairo-0.9.1-setup.exe" download="nyairo-0.9.1-setup.exe"><strong>nyairo-0.9.1-setup.exe</strong></a> (SHA256: <code>9c8a57ce7df45af7ad72cc5a9f3bfd6e64138d0978c5018452b0294e3d681d4b</code>);</li>
+<li>Download the installer: <a href="../../downloads/nyairo-0.9.2-setup.exe" download="nyairo-0.9.2-setup.exe"><strong>nyairo-0.9.2-setup.exe</strong></a> (SHA256: <code>879ad17e14a962292b0c991a7677331580ff742e558c80b70c545d162dc649e8</code>);</li>
 <li>Double-click to install and launch <strong>nyairo</strong> (if a SmartScreen prompt appears on first launch, follow the two-step diagram below: click "More info → Run anyway"). The app icon stays accessible in the bottom-right system tray;</li>
 <li>On first startup, the client walks you through a two-step setup: <strong>Step 1 prepares the environment automatically</strong> (downloads and verifies the <code>v0.9.0</code> release bundle → installs Python dependencies → initializes an isolated personal data directory → generates a local communication token → starts the gateway → runs a health check); <strong>Step 2 handles configuration</strong> (set how to address your companion, their pronouns, model name, and API Key on the spot, or connect to a local Ollama instance—see the <a href="../configuration/#configuration-beginner-model">Zero-Barrier Beginner Model Guide</a>);</li>
 <li>Click "Finish and Start" to open the main window. For details on each view and keyboard shortcuts, see the <a href="../desktop-guide/">Desktop Client User Guide</a>.</li>
@@ -496,7 +496,7 @@
 <p>Why does this prompt appear? Microsoft shows this standard warning for newly released independent open-source software that has not purchased a commercial EV code-signing certificate (which costs thousands of RMB per year)—it does not mean the file is unsafe. Follow these three steps to verify and run it:</p>
 <ol>
 <li><strong>Step 1 · Click "More info"</strong>: Below the "Windows protected your PC" warning text, click the underlined "<strong>More info</strong>" link;</li>
-<li><strong>Verify the SHA256 checksum (optional)</strong>: Open PowerShell in the folder containing the installer, run <code>Get-FileHash .\nyairo-0.9.1-setup.exe -Algorithm SHA256</code>, and confirm the output matches <code>9c8a57ce7df45af7ad72cc5a9f3bfd6e64138d0978c5018452b0294e3d681d4b</code> published on the official site character for character;</li>
+<li><strong>Verify the SHA256 checksum (optional)</strong>: Open PowerShell in the folder containing the installer, run <code>Get-FileHash .\nyairo-0.9.2-setup.exe -Algorithm SHA256</code>, and confirm the output matches <code>879ad17e14a962292b0c991a7677331580ff742e558c80b70c545d162dc649e8</code> published on the official site character for character;</li>
 <li><strong>Step 2 · Click "Run anyway"</strong>: Click the newly revealed "<strong>Run anyway</strong>" button at the bottom of the window to start installation normally.</li>
 </ol>
 <div class="smartscreen-guide" style="margin: 16px 0 20px;">
@@ -531,9 +531,9 @@
   </g>
   <text x="382" y="64" fill="var(--fg)" font-size="14" font-weight="600" font-family="var(--font-sans, sans-serif)">Windows protected your PC</text>
   <rect x="382" y="78" width="276" height="66" rx="6" fill="var(--card-2)" stroke="var(--line)" stroke-width="1"/>
-  <text x="394" y="98" fill="var(--fg-2)" font-size="11.5" font-family="var(--font-sans, sans-serif)">App: nyairo-0.9.1-setup.exe</text>
+  <text x="394" y="98" fill="var(--fg-2)" font-size="11.5" font-family="var(--font-sans, sans-serif)">App: nyairo-0.9.2-setup.exe</text>
   <text x="394" y="116" fill="var(--muted)" font-size="11" font-family="var(--font-sans, sans-serif)">Publisher: Unknown (safe once hash matches)</text>
-  <text x="394" y="134" fill="var(--accent)" font-size="10.5" font-family="var(--font-mono, monospace)">SHA256: 9c8a57ce...681d4b</text>
+  <text x="394" y="134" fill="var(--accent)" font-size="10.5" font-family="var(--font-mono, monospace)">SHA256: 879ad17e...c649e8</text>
   <text x="528" y="169" text-anchor="middle" fill="var(--accent)" font-size="11.5" font-weight="600" font-family="var(--font-sans, sans-serif)">2. Click "Run anyway"</text>
   <rect x="482" y="182" width="92" height="28" rx="5" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.5"/>
   <text x="528" y="200" text-anchor="middle" fill="var(--accent)" font-size="12" font-weight="600" font-family="var(--font-sans, sans-serif)">Run anyway</text>
@@ -563,11 +563,11 @@
 <p>If you prefer to verify the checksum before running the installer, use these commands to check the SHA256 hash first:</p>
 <div class="code-block">
 <div class="code-header"><span>bash</span><button class="copy-btn" type="button">Copy</button></div>
-<pre><code>curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.1/nyairo-v0.9.1.zip
-curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.1/nyairo-v0.9.1.zip.sha256
-sha256sum -c nyairo-v0.9.1.zip.sha256
-python3 -m zipfile -e nyairo-v0.9.1.zip "$HOME/apps/nyairo-v0.9.1"
-cd "$HOME/apps/nyairo-v0.9.1" &amp;&amp; bash scripts/bootstrap.sh</code></pre>
+<pre><code>curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.2/nyairo-v0.9.2.zip
+curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.2/nyairo-v0.9.2.zip.sha256
+sha256sum -c nyairo-v0.9.2.zip.sha256
+python3 -m zipfile -e nyairo-v0.9.2.zip "$HOME/apps/nyairo-v0.9.2"
+cd "$HOME/apps/nyairo-v0.9.2" &amp;&amp; bash scripts/bootstrap.sh</code></pre>
 </div>
 <p>Follow the on-screen prompts to enter your model API Key. Afterward, whenever you open Ubuntu, simply type <code>nyairo</code> to start chatting.</p>
         </article>
