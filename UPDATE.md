@@ -2,11 +2,32 @@
 
 Windows 原生桌面端用户可在应用内「设置 → 更新」检查并一键下载更新（只替换 `%LOCALAPPDATA%\Programs\nyairo` 下的客户端文件，不动 WSL 2 内的 `~/.nyairo` 个人数据）。Linux 与 Windows WSL 2 命令行用户可使用统一更新入口 `nyairo update`，整包更新 nyairo 及随包适配的内置 Hermes，不会单独拉取上游未适配的开发分支。
 
-## 当前预发布版本：v0.9.1
+## 当前预发布版本：v0.9.2
 
-`v0.9.1` 是当前 GitHub prerelease 公开测试版（不是正式稳定版）。默认频道 `candidate` 会选到最新公开测试版；`--channel stable` 会跳过预发布版本。历史版本（`v0.9.0`、`v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3`）标签、ZIP 与安装包保持原样归档；如需固定安装某一历史版本，可使用 `~/.local/bin/nyairo update --version v0.8.0`。
+`v0.9.2` 是当前 GitHub prerelease 公开测试版（不是正式稳定版）。默认频道 `candidate` 会选到最新公开测试版；`--channel stable` 会跳过预发布版本。历史版本（`v0.9.1`、`v0.9.0`、`v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3`）标签、ZIP 与安装包保持原样归档；如需固定安装某一历史版本，可使用 `~/.local/bin/nyairo update --version v0.8.0`。
 
 升级前请先按下面「更新过程中会保留什么」一节备份 `~/.nyairo` 个人数据目录（或在桌面端导出便携旅行箱 `.nyairo-suitcase.zip`），升级完成后确认聊天、人设与长期记忆正常可用。
+
+## Windows 桌面端从 v0.9.0 升到 v0.9.2
+
+v0.9.0 自带的更新器无法识别 `v0.9.2` 这种版本号。请在桌面端打开「设置 → 环境与诊断 → 展开高级 WSL 路径与端口配置」，记下运行程序目录和个人存档目录。完全退出旧桌面端，关闭该 WSL 实例的 nyairo 网关和附加服务，再安装 v0.9.2 Windows 客户端。
+
+从 [v0.9.2 发行页](https://github.com/L1AN929/nyairo/releases/tag/v0.9.2)下载后端 ZIP 和同名 `.sha256` 文件。在对应的 WSL 发行版里进入下载目录，校验 ZIP 后，将它解压到一个尚不存在的程序目录。下方以默认路径为例，请按实际路径填写。
+
+```bash
+OLD="$HOME/nyairo-v051"
+NEW="$HOME/.local/share/nyairo/releases/v0.9.2"
+export HERMES_HOME="$HOME/.nyairo-rc1"
+sha256sum -c nyairo-v0.9.2.zip.sha256 &&
+  mkdir -p "$(dirname "$NEW")" && mkdir -- "$NEW" &&
+  python3 -m zipfile -e nyairo-v0.9.2.zip "$NEW" &&
+  python3 -B "$NEW/scripts/verify_manifest.py" --root "$NEW" &&
+  bash "$NEW/scripts/update.sh" --migrate-from "$OLD"
+```
+
+更新成功后，重新打开桌面端。新客户端会为匹配的 WSL 实例选中已迁移的程序目录，继续使用原个人存档。若手动指定过程序路径或使用自定义的更新状态目录，请在桌面设置中核对运行程序目录，必要时改为 `NEW`，并保留原个人存档目录。确认原会话和设置可读后，保留更新器报告中的备份位置。
+
+从 v0.9.1 升级时，已登记的 WSL 用户可在停止服务后运行 `~/.local/bin/nyairo update --version v0.9.2`。桌面端仍需安装 v0.9.2 Windows 客户端。
 
 ## 已经装好 rc6：以后只输入这一条
 

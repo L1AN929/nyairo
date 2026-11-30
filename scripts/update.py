@@ -259,8 +259,22 @@ def plugin_files(directory):
 
 def check_plugins(current, homes):
     expected = plugin_files(Path(current) / 'plugins/chiyo')
+    allowed_backups = {
+        '__init__.py.bak-rc1': '__init__.py',
+        'plugin.yaml.bak-rc1': 'plugin.yaml',
+    }
     for home in homes:
-        if plugin_files(home / 'plugins/chiyo') != expected:
+        actual = plugin_files(home / 'plugins/chiyo')
+        compared = dict(actual)
+        for backup, original in allowed_backups.items():
+            if (
+                backup in actual
+                and backup not in expected
+                and original in expected
+                and actual[backup] == expected[original]
+            ):
+                del compared[backup]
+        if compared != expected:
             raise ValueError(f'{home}/plugins/chiyo 有自定义修改；更新未覆盖，请先保存并核对这些修改')
 
 

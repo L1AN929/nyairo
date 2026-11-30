@@ -3452,16 +3452,16 @@ function initCommandPalette() {
     {
       group: '快捷操作',
       icon: 'download',
-      title: '下载 Windows 桌面客户端 (v0.9.1 · 6.2 MB)',
-      summary: '直接获取 nyairo-0.9.1-setup.exe 安装包（免管理员权限）',
+      title: '下载 Windows 桌面客户端 (v0.9.2 · 6.2 MB)',
+      summary: '直接获取 nyairo-0.9.2-setup.exe 安装包（免管理员权限）',
       detail: '双击即可完成的原生 Windows 图形桌面端，内置首次引导、SmartScreen 放行说明，以及与本机 AI 伙伴的日常聊天与出行面板。',
-      metaPills: ['v0.9.1', '约 6.2 MB', '免管理员权限', 'Windows 10 / 11'],
+      metaPills: ['v0.9.2', '约 6.2 MB', '免管理员权限', 'Windows 10 / 11'],
       ctaLabel: '立即下载安装包 →',
       badge: '下载',
       run: () => {
         const a = document.createElement('a');
-        a.href = 'downloads/nyairo-0.9.1-setup.exe';
-        a.download = 'nyairo-0.9.1-setup.exe';
+        a.href = 'downloads/nyairo-0.9.2-setup.exe';
+        a.download = 'nyairo-0.9.2-setup.exe';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -3567,11 +3567,11 @@ function initCommandPalette() {
       group: '常用文档',
       icon: 'section',
       docKey: 'changelog',
-      title: 'v0.9.1 版本动态与更新说明',
+      title: 'v0.9.2 版本动态与更新说明',
       summary: '查看 24 小时自主起居、五幕愿望主线、荒地演化与 50k 预算前检说明',
       ctaLabel: '跳至更新说明 →',
       badge: 'NEW',
-      href: '#changelog-v0-9-1'
+      href: '#changelog-v0-9-2'
     },
     {
       group: '常用文档',

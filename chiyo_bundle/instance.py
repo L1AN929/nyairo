@@ -44,7 +44,11 @@ class Instance:
             CHIYO_NATIVE_MEMORY_CONTEXT_CONFIG=str(cfg/'memory-wiring.json'),CHIYO_NATIVE_MEMORY_OWNER_USER_IDS=owner)
         (cfg/'identity.env').write_text('TELEGRAM_ALLOWED_USER_ID='+owner+'\nTELEGRAM_CONVERSATION_NAMESPACE=chiyo-personal-v1\n')
         (cfg/'participants.json').write_text(json.dumps({'participants':[{'participant_id':owner,'transport':'telegram','transport_user_id':owner}]}))
-        (cfg/'memory-wiring.json').write_text(json.dumps({'resolver_live_text_gate':True,'resolver_anchor_window_seconds':900}))
+        try:
+            with (cfg/'memory-wiring.json').open('x') as f:
+                f.write(json.dumps({'resolver_live_text_gate':True,'resolver_anchor_window_seconds':900}))
+        except FileExistsError:
+            pass
         mem=self.state/'memory';mem.mkdir(exist_ok=True)
         paths={k:str(mem/name) for k,name in [('m0_db','evidence.sqlite'),('m1_db','episodes.sqlite'),('m2_db','understandings.sqlite'),('m3_db','recall.sqlite')]}
         control=self.state/'memory-controls.sqlite'

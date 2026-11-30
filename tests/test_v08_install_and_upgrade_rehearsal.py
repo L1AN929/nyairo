@@ -116,18 +116,18 @@ class TestV08InstallAndUpgradeRehearsal(unittest.TestCase):
     def test_01_v080_release_metadata_and_bootstrap_parity(self) -> None:
         release = json.loads((REPO_ROOT / "scripts" / "release.json").read_text(encoding="utf-8"))
         manifest = json.loads((REPO_ROOT / "MANIFEST.json").read_text(encoding="utf-8"))
-        self.assertEqual(release["version"], "v0.9.1")
-        self.assertEqual(manifest["version"], "0.9.1")
+        self.assertEqual(release["version"], "v0.9.2")
+        self.assertEqual(manifest["version"], "0.9.2")
 
         boot_bytes = (REPO_ROOT / "scripts" / "bootstrap.sh").read_bytes()
         web_bytes = (REPO_ROOT / "website" / "install.sh").read_bytes()
         self.assertEqual(boot_bytes, web_bytes, "scripts/bootstrap.sh and website/install.sh must stay byte-identical")
-        self.assertIn(b"local version=v0.9.1", boot_bytes)
+        self.assertIn(b"local version=v0.9.2", boot_bytes)
 
         latest = json.loads((REPO_ROOT / "website" / "downloads" / "latest.json").read_text(encoding="utf-8"))
-        self.assertEqual(latest["version"], "0.9.1")
-        self.assertEqual(latest["tag"], "v0.9.1")
-        self.assertEqual(latest["windows"]["filename"], "nyairo-0.9.1-setup.exe")
+        self.assertEqual(latest["version"], "0.9.2")
+        self.assertEqual(latest["tag"], "v0.9.2")
+        self.assertEqual(latest["windows"]["filename"], "nyairo-0.9.2-setup.exe")
 
     @unittest.skipUnless(os.name == "posix", "nyairo_day.py live runtime runs on POSIX/WSL")
     def test_02_clean_v080_install_and_zero_write_first_sweep(self) -> None:
@@ -350,6 +350,46 @@ class TestV08InstallAndUpgradeRehearsal(unittest.TestCase):
                 else:
                     os.environ[rlf.CONTROL_ROOT_ENV_VAR] = prev_env
 
+
+    def test_check_plugins_allows_only_known_rc1_byte_identical_backups(self) -> None:
+        from scripts.update import check_plugins
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            current = base / 'current'
+            home = base / 'home'
+            old_plugin = current / 'plugins' / 'chiyo'
+            new_plugin = home / 'plugins' / 'chiyo'
+            old_plugin.mkdir(parents=True)
+            new_plugin.mkdir(parents=True)
+            (old_plugin / '__init__.py').write_bytes(b'print(1)\n')
+            (old_plugin / 'plugin.yaml').write_bytes(b'name: chiyo\n')
+            (new_plugin / '__init__.py').write_bytes(b'print(1)\n')
+            (new_plugin / 'plugin.yaml').write_bytes(b'name: chiyo\n')
+            (new_plugin / '__init__.py.bak-rc1').write_bytes(b'print(1)\n')
+            (new_plugin / 'plugin.yaml.bak-rc1').write_bytes(b'name: chiyo\n')
+
+            # Exact generated copies are allowed.
+            check_plugins(current, [home])
+
+            # A byte-different backup is refused.
+            (new_plugin / 'plugin.yaml.bak-rc1').write_bytes(b'name: other\n')
+            with self.assertRaises(ValueError):
+                check_plugins(current, [home])
+            (new_plugin / 'plugin.yaml.bak-rc1').write_bytes(b'name: chiyo\n')
+
+            # An unknown backup name is refused.
+            (new_plugin / 'unknown.bak-rc1').write_bytes(b'x')
+            with self.assertRaises(ValueError):
+                check_plugins(current, [home])
+            (new_plugin / 'unknown.bak-rc1').unlink()
+
+            # A modified live file is refused.
+            (new_plugin / '__init__.py').write_bytes(b'print(2)\n')
+            with self.assertRaises(ValueError):
+                check_plugins(current, [home])
 
 if __name__ == "__main__":
     unittest.main()
