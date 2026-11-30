@@ -19,9 +19,9 @@
 >
 > nyairo 是一个开源的数字个体框架，让 AI 拥有本地长期记忆、可自由生成与编辑的房间及生活街区，以及按真实时间流动的日常。你们的每一次对话，不再是一次性客套的问答，而是发生在一个看得见房间、走得出门的日常场景里（名字、称呼与性格完全由你定）。
 >
-> **当前后端公开测试版 v0.9.1** 修复手机服务同端口重启与多模态上下文中的记忆保护。Windows 桌面安装器为 v0.9.0，已安装的 Windows 用户可在 WSL 内更新后端。
+> **当前后端公开测试版 v0.9.1** 修复手机服务同端口重启与多模态上下文中的记忆保护。Windows 桌面安装器为 v0.9.1，已安装的 Windows 用户可在 WSL 内更新后端。
 >
-> - **Windows 10 / 11 桌面端下载**：[https://nyairo.com/downloads/nyairo-0.9.0-setup.exe](https://nyairo.com/downloads/nyairo-0.9.0-setup.exe)（约 6.2 MB，SHA256：`37ab51fe295b5c96ab466bca443d58c8df5f4251bb91c8f65bbd1b0bacbb3e80`）
+> - **Windows 10 / 11 桌面端下载**：[https://nyairo.com/downloads/nyairo-0.9.1-setup.exe](https://nyairo.com/downloads/nyairo-0.9.1-setup.exe)（约 6.2 MB，SHA256：`9c8a57ce7df45af7ad72cc5a9f3bfd6e64138d0978c5018452b0294e3d681d4b`）
 > - **Windows 桌面端开源仓库**：[https://github.com/L1AN929/nyairo-desktop](https://github.com/L1AN929/nyairo-desktop)（Go + WebView2 + Inno Setup，Apache-2.0）
 > - **Linux / WSL 一行命令安装**：`curl -fsSL https://nyairo.com/install.sh | bash`
 ---
@@ -68,7 +68,7 @@
 
 ### 方式一：Windows 10 / 11 原生桌面端（推荐）
 
-1. 下载免管理员权限的桌面安装包：[nyairo-0.9.0-setup.exe](https://nyairo.com/downloads/nyairo-0.9.0-setup.exe)（约 6.2 MB，SHA256：`37ab51fe295b5c96ab466bca443d58c8df5f4251bb91c8f65bbd1b0bacbb3e80`，首次打开若弹出「Windows 已保护你的电脑」提示，点击「更多信息」核对 SHA256 后点「仍要运行」即可，文档站内置两步矢量图解）。
+1. 下载免管理员权限的桌面安装包：[nyairo-0.9.1-setup.exe](https://nyairo.com/downloads/nyairo-0.9.1-setup.exe)（约 6.2 MB，SHA256：`9c8a57ce7df45af7ad72cc5a9f3bfd6e64138d0978c5018452b0294e3d681d4b`，首次打开若弹出「Windows 已保护你的电脑」提示，点击「更多信息」核对 SHA256 后点「仍要运行」即可，文档站内置两步矢量图解）。
 2. 双击完成安装（桌面客户端安装在 `%LOCALAPPDATA%\Programs\nyairo`），启动后按界面向导配合系统自带的 WSL 2（Ubuntu）自动准备后台运行环境；新手可在 `platform.deepseek.com` 充值 5–10 元创建 `sk-...` 密钥填入「设置 -> 模型」，或直连本机免费的 Ollama（`http://127.0.0.1:11434`）。
 3. 个人设定 `SOUL.md`、对话与长期记忆保存在 WSL 2 内的 `~/.nyairo` 目录中，升级或重装桌面端不会覆盖个人数据，也可随时导出 `.nyairo-suitcase.zip` 无损搬家旅行箱。
 
