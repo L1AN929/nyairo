@@ -120,7 +120,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v0.9.0</span>
+            <span class="brand-tag font-mono">v0.9.1</span>
           </span>
         </a>
 
@@ -548,13 +548,13 @@
 <p>実行前にハッシュ検証を行いたい場合は、公式アーカイブとチェックサムファイルを段階的にダウンロードできます：</p>
 <div class="code-block">
 <div class="code-header"><span>bash</span><button class="copy-btn" type="button">コピー</button></div>
-<pre><code>curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.0/nyairo-v0.9.0.zip
-curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.0/nyairo-v0.9.0.zip.sha256
-sha256sum -c nyairo-v0.9.0.zip.sha256
-python3 -m zipfile -e nyairo-v0.9.0.zip "$HOME/apps/nyairo-v0.9.0"
-cd "$HOME/apps/nyairo-v0.9.0" &amp;&amp; bash scripts/bootstrap.sh</code></pre>
+<pre><code>curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.1/nyairo-v0.9.1.zip
+curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.1/nyairo-v0.9.1.zip.sha256
+sha256sum -c nyairo-v0.9.1.zip.sha256
+python3 -m zipfile -e nyairo-v0.9.1.zip "$HOME/apps/nyairo-v0.9.1"
+cd "$HOME/apps/nyairo-v0.9.1" &amp;&amp; bash scripts/bootstrap.sh</code></pre>
 </div>
-<p>事前に Python や Git を入れておく必要はありません。スクリプトが公式の <code>v0.9.0</code> リリースパッケージを自動取得・検証し、Python 3.13 の実行環境を整えたうえで、<code>~/.nyairo</code> 配下に個人用データディレクトリを作成します。</p>
+<p>事前に Python や Git を入れておく必要はありません。スクリプトが公式の <code>v0.9.1</code> リリースパッケージを自動取得・検証し、Python 3.13 の実行環境を整えたうえで、<code>~/.nyairo</code> 配下に個人用データディレクトリを作成します。</p>
 <p>ターミナルに <code>[5/5] 程序安装完成</code>（インストール完了）と表示されると、自動的にモデル設定ウィザードへ進みます：</p>
 <ol>
 <li>上下の矢印キーで利用するモデルプロバイダーを選択します。</li>

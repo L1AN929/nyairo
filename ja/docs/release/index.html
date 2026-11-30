@@ -120,7 +120,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v0.9.0</span>
+            <span class="brand-tag font-mono">v0.9.1</span>
           </span>
         </a>
 
@@ -489,7 +489,7 @@
 <h2 id="release-section-1">公開リポジトリと配布パッケージの方針</h2>
 <ul>
 <li>公開リポジトリは <a href="https://github.com/L1AN929/nyairo" target="_blank" rel="noopener noreferrer">github.com/L1AN929/nyairo</a> にあり、プログラムのソースコード、ニュートラルなテンプレート、テスト、ドキュメントのみを収録しています。個人のチャットデータベース、秘密鍵、内部サーバーアドレスなどは一切含まれません。</li>
-<li>一般ユーザーのインストールおよびアップデートは、常に固定された <strong>GitHub Release タグ</strong>（現在は <code>v0.9.0</code>）および検証済みアーカイブを基準とし、開発中のブランチを直接取得して未完成版を導入しないようにしています。</li>
+<li>一般ユーザーのインストールおよびアップデートは、常に固定された <strong>GitHub Release タグ</strong>（現在は <code>v0.9.1</code>）および検証済みアーカイブを基準とし、開発中のブランチを直接取得して未完成版を導入しないようにしています。</li>
 </ul>
 
 <h2 id="release-section-2">ライセンスと著作権表記の詳細</h2>
@@ -505,7 +505,7 @@
 <h2 id="release-section-4">公式サイトの保守・更新方法</h2>
 <p>本公式サイトはフレームワーク非依存の純粋な静的 Web サイトで、ソースコードはリポジトリの <code>website/</code> ディレクトリにあります（主要ファイルは <code>index.html</code>、<code>style.css</code>、<code>app.js</code>、<code>docs-data.js</code> および同期整理された <code>USER_GUIDE.zh-CN.md</code> です）：</p>
 <ol>
-<li>スタイルシート、スクリプト、またはドキュメントデータを変更した際は、CDN や訪問者のブラウザが確実に最新内容を取得できるよう、<code>index.html</code> 内で読み込んでいる <code>style.css?v=...</code>、<code>app.js?v=...</code>、<code>docs-data.js?v=...</code> のバージョンパラメータも忘れずに更新してください。</li>
+<li>スタイルシート、スクリプト、またはドキュメントデータを変更した際は、CDN や訪問者のブラウザが確実に最新内容を取得できるよう、<code>index.html</code> 内で読み込んでいる <code>style.css?v=...</code>、<code>app.js?v=20261130-v091 のバージョンパラメータも忘れずに更新してください。</li>
 <li>静的サイトディレクトリをデプロイする前は、本番環境上の旧ファイルを公開 Web ディレクトリの<strong>外側</strong>にあるプライベートな場所へ丸ごとバックアップしてください。公開ディレクトリ内に <code>.bak</code> などのバックアップファイルを放置してはなりません。</li>
 <li>公開後は実際にデスクトップ幅・モバイル幅のページを開き、ナビゲーション遷移、ダウンロードリンク、検索ボックス（<code>Ctrl + K</code>）、およびコピーボタンがすべて正常に動作することを確認してください。</li>
 </ol>

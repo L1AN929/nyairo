@@ -3567,11 +3567,11 @@ function initCommandPalette() {
       group: '常用文档',
       icon: 'section',
       docKey: 'changelog',
-      title: 'v0.9.0 版本动态与更新说明',
+      title: 'v0.9.1 版本动态与更新说明',
       summary: '查看 24 小时自主起居、五幕愿望主线、荒地演化与 50k 预算前检说明',
       ctaLabel: '跳至更新说明 →',
       badge: 'NEW',
-      href: '#changelog-v0-9-0'
+      href: '#changelog-v0-9-1'
     },
     {
       group: '常用文档',
@@ -4444,7 +4444,7 @@ function initWeeklyReleaseCountdown() {
   if (!pill && !bar) return;
 
   let latestVersion = (bar && bar.getAttribute('data-latest-version')) || '0.9.0';
-  let releasedDate = (bar && bar.getAttribute('data-released-date')) || '2026-11-29';
+  let releasedDate = (bar && bar.getAttribute('data-released-date')) || '2026-11-30';
 
   const pad2 = n => String(n).padStart(2, '0');
   let timerId = null;
