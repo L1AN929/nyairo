@@ -51,8 +51,10 @@ import hmac
 import ipaddress
 import json
 import logging
+import os
 import re
 import secrets
+import socket
 import threading
 import time
 from http import HTTPStatus
@@ -1065,6 +1067,38 @@ class PhoneHTTPServer(ThreadingHTTPServer):
             else None
         )
         super().__init__(address, PhoneRequestHandler)
+
+    def _binds_loopback(self) -> bool:
+        """True when this instance is binding a loopback address (the default 127.0.0.1 path)."""
+
+        try:
+            return ipaddress.ip_address(str(self.server_address[0])).is_loopback
+        except (IndexError, TypeError, ValueError):
+            return False
+
+    def server_bind(self) -> None:
+        """Bind a Windows loopback listener exclusively instead of with shared reuse semantics.
+
+        On Windows ``SO_REUSEADDR`` lets a later socket bind a *live* listening port (and can
+        split or steal its traffic); the original project passes the option on POSIX to ease
+        restarting on the same port.  A default loopback listener therefore turns reuse off
+        and takes the port with ``SO_EXCLUSIVEADDRUSE``, so a second live listener fails at
+        bind time.  POSIX and explicit LAN binds (``allow_lan=True``, even onto a loopback
+        address) keep the caller's existing flags untouched.
+        """
+
+        if os.name == "nt" and not self.allow_lan and self._binds_loopback():
+            # ``allow_reuse_address`` would make TCPServer set SO_REUSEADDR in super().
+            self.allow_reuse_address = False
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 0)
+            exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+            if exclusive is None:
+                # Old interpreter without the constant: reuse stays off (safer than a shared
+                # bind), but do not claim the port is exclusive.
+                LOG.warning("phone.loopback_exclusive_unavailable: SO_EXCLUSIVEADDRUSE missing")
+            else:
+                self.socket.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        super().server_bind()
 
     def set_capability(self, capability: Optional[phone_capability.Capability]) -> None:
         """Install the credential issued for this bound endpoint (called once, before serving)."""
