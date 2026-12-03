@@ -20,12 +20,31 @@ model-facing surfaces (M15E owns the perceptual projection).
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import pathlib
 import time
 from typing import Any, Mapping, Optional
+
+try:
+    import fcntl
+except ImportError:  # native Windows
+    fcntl = None
+try:  # Windows equivalent of ``flock``: lock one byte of the same file.
+    import msvcrt
+except ImportError:  # POSIX
+    msvcrt = None
+
+
+def _lock(handle) -> None:
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        return
+    if msvcrt is None:  # pragma: no cover - neither backend
+        raise OSError("lifecycle lock unavailable")
+    # Lock byte 0; no byte is written, so the JSONL log stays intact.
+    handle.seek(0)
+    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
 
 SCHEMA = "world.action.lifecycle.v1"
 KIND_TRANSITION = "world_action_lifecycle_transition"
@@ -111,7 +130,7 @@ class ActionLifecycle:
     def _locked(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         handle = open(self.path, "a+", encoding="utf-8")
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        _lock(handle)
         return handle
 
     def _read_all(self) -> list[dict[str, Any]]:

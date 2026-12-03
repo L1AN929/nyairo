@@ -53,6 +53,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -63,6 +64,11 @@ try:
     import fcntl
 except ImportError:  # pragma: no cover - production is POSIX
     fcntl = None
+
+try:  # Windows equivalent of ``flock``: lock one byte of the same lock file.
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    msvcrt = None
 
 try:
     from . import world_control
@@ -290,17 +296,52 @@ def _world_modules():
     )
 
 
+def _lock_acquire(handle) -> None:
+    """Exclusive OS-level lock: ``flock`` on POSIX, one-byte ``msvcrt`` lock on Windows.
+
+    ``msvcrt.locking`` holds the byte per open handle, so — like ``flock`` on a
+    separate descriptor — a second acquisition (same process or another) blocks.
+    Blocking is reproduced by retrying ``LK_LOCK``, which itself gives up after a
+    few seconds.
+    """
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        return
+    if msvcrt is None:  # pragma: no cover - neither backend
+        raise JourneyError("journey lock unavailable")
+    handle.seek(0, os.SEEK_END)
+    if handle.tell() == 0:
+        handle.write(b"\0")
+        handle.flush()
+    handle.seek(0)
+    while True:
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            return
+        except OSError:
+            time.sleep(0.05)
+
+
+def _lock_release(handle) -> None:
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        return
+    if msvcrt is not None:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 @contextmanager
 def _lock(path: Path) -> Iterator[None]:
-    if fcntl is None:
+    if fcntl is None and msvcrt is None:
         raise JourneyError("journey lock unavailable")
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.with_name(path.name + ".lock").open("a+") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    with path.with_name(path.name + ".lock").open("a+b") as handle:
+        _lock_acquire(handle)
         try:
             yield
         finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            _lock_release(handle)
 
 
 # ---------------------------------------------------------------------------

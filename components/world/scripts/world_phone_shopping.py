@@ -58,6 +58,7 @@ for _path in (str(_HERE), str(_SERVICE_DIR)):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import win_owner_pipe  # noqa: E402  (native-Windows owner transport)
 import world_body_substrate as substrate  # noqa: E402
 import world_consumable_contract as contract  # noqa: E402
 import world_execution_ledger as ledger  # noqa: E402
@@ -354,12 +355,11 @@ class PhoneShopping:
             self.hermes_home = raw_home
             if not raw_home.is_dir():
                 self._auth_error = "LOCAL_OWNER_HOME_MISMATCH"
-        real_uid = os.getuid() if hasattr(os, "getuid") else None
+        real_uid = win_owner_pipe.local_owner_uid()
         if self._auth_error is None:
             if (
                 isinstance(local_owner_uid, bool)
                 or not isinstance(local_owner_uid, int)
-                or real_uid is None
                 or local_owner_uid != real_uid
             ):
                 self._auth_error = "LOCAL_OWNER_UID_MISMATCH"
@@ -975,7 +975,7 @@ class PhoneShopping:
             )
 
         # 6. the trusted local port.  No socket -> unavailable, never a start.
-        if self.gateway_socket is None or not self.gateway_socket.exists():
+        if self.gateway_socket is None or not win_owner_pipe.endpoint_present(self.gateway_socket):
             return _fail(STATUS_UNAVAILABLE, "WORLD_BODY_SERVICE_UNAVAILABLE")
         snapshot = self._gateway_call("get_snapshot", timeout=DEFAULT_READ_TIMEOUT)
         if snapshot["outcome"] != "OK" or not isinstance(snapshot.get("result"), Mapping):
@@ -1246,16 +1246,20 @@ class PhoneShopping:
         request = json.dumps({"command": command, "argument": argument}) + "\n"
         sock = str(self.gateway_socket) if self.gateway_socket is not None else ""
         try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-                client.settimeout(float(timeout))
-                client.connect(sock)
-                client.sendall(request.encode())
-                buffer = b""
-                while b"\n" not in buffer:
-                    chunk = client.recv(65536)
-                    if not chunk:
-                        break
-                    buffer += chunk
+            if os.name == "nt":
+                buffer = win_owner_pipe.call(
+                    self.gateway_socket, request.encode(), timeout=float(timeout))
+            else:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    client.settimeout(float(timeout))
+                    client.connect(sock)
+                    client.sendall(request.encode())
+                    buffer = b""
+                    while b"\n" not in buffer:
+                        chunk = client.recv(65536)
+                        if not chunk:
+                            break
+                        buffer += chunk
         except socket.timeout:
             return {"outcome": "TIMEOUT", "reason": "socket_timeout", "result": None}
         except FileNotFoundError:

@@ -35,7 +35,6 @@ from __future__ import annotations
 import copy
 import dataclasses
 import errno
-import fcntl
 import hashlib
 import hmac
 import json
@@ -48,6 +47,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Protocol, Sequence
+
+from win_file_lock import lock_handle, unlock_handle
 
 from activity_continuity import (
     COMMIT_INTENT_FILENAME,
@@ -4520,12 +4521,11 @@ class AgencyDecisionStore:
     def _io_lock(self, *, shared: bool = False, timeout_seconds: float = 5.0) -> Iterator[None]:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         lock_file = self.run_dir / ".agency_decision_io.lock"
-        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
         deadline = time.monotonic() + max(0.0, timeout_seconds)
         with lock_file.open("a+", encoding="utf-8") as handle:
             while True:
                 try:
-                    fcntl.flock(handle.fileno(), mode | fcntl.LOCK_NB)
+                    lock_handle(handle, shared=shared)
                     break
                 except OSError as exc:
                     if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
@@ -4536,7 +4536,7 @@ class AgencyDecisionStore:
             try:
                 yield
             finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                unlock_handle(handle)
 
     def _empty_state(self) -> dict[str, Any]:
         return {

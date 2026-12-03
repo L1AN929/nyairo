@@ -77,7 +77,25 @@ class StartupRefused(RuntimeError):
 
 
 #: M14A: only this uid may call the gateway surface (transport layer).
-GATEWAY_ALLOWED_PEER_UID = os.geteuid()
+#: Windows has no uid; the equivalent admission is the SID check performed on
+#: the named-pipe endpoint (see ``win_owner_pipe.verify_client_identity``).
+GATEWAY_ALLOWED_PEER_UID = os.geteuid() if os.name == "posix" else None
+
+try:  # the native-Windows owner transport (same directory)
+    import win_owner_pipe
+except ImportError:  # pragma: no cover - flat sys.path layouts
+    import sys as _sys
+
+    _sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import win_owner_pipe  # type: ignore[no-redef]
+
+
+def _process_local_uid() -> int:
+    """The owner's numeric local identity (uid on POSIX, SID projection on Windows)."""
+
+    if os.name == "posix":
+        return int(os.getuid())
+    return int(win_owner_pipe.local_owner_uid())
 
 
 def gateway_peer_allowed(uid: int) -> bool:
@@ -88,6 +106,8 @@ def gateway_peer_allowed(uid: int) -> bool:
     authorization for any mutation.
     """
 
+    if GATEWAY_ALLOWED_PEER_UID is None or uid is None:
+        return False
     return int(uid) == GATEWAY_ALLOWED_PEER_UID
 
 
@@ -166,7 +186,7 @@ class WorldBodyService:
         self.local_owner_phone_binding = (
             {
                 "source": "local_owner_phone",
-                "uid": os.getuid(),
+                "uid": _process_local_uid(),
                 "subject": _local_owner_subject,
                 "world_home": str(config.world_home),
             }
@@ -1735,6 +1755,19 @@ class WorldBodyService:
     def _gateway_socket(self) -> socket.socket:
         return self._bind_socket(self.gateway_socket_path)
 
+    def _dispatch_raw(self, data: bytes, surface: str) -> dict[str, Any]:
+        """Parse one framed request and dispatch it; shared by socket and pipe."""
+
+        try:
+            request = json.loads(data.decode("utf-8").strip().splitlines()[0])
+        except (ValueError, IndexError, UnicodeError):
+            request = {"command": data.decode("utf-8", "replace").strip()}
+        if surface == "gateway":
+            return self.gateway_surface.handle(
+                request.get("command"), request.get("argument")
+            )
+        return self.handle(request.get("command"), request.get("argument"))
+
     def _serve_connection(
         self, connection: socket.socket, *, surface: str = "admin"
     ) -> None:
@@ -1743,16 +1776,7 @@ class WorldBodyService:
             data = connection.recv(65536)
             if not data:
                 return
-            try:
-                request = json.loads(data.decode("utf-8").strip().splitlines()[0])
-            except (ValueError, IndexError):
-                request = {"command": data.decode("utf-8", "replace").strip()}
-            if surface == "gateway":
-                payload = self.gateway_surface.handle(
-                    request.get("command"), request.get("argument")
-                )
-            else:
-                payload = self.handle(request.get("command"), request.get("argument"))
+            payload = self._dispatch_raw(data, surface)
         except Exception as error:  # never take the service down for a control call
             payload = {"ok": False, "error": type(error).__name__, "detail": str(error)[:400]}
         try:
@@ -1761,6 +1785,140 @@ class WorldBodyService:
             pass
         finally:
             connection.close()
+
+    # ------------------------------------------------------------------
+    # native-Windows named-pipe transport (same surfaces, same framing)
+    # ------------------------------------------------------------------
+    def _serve_pipe(self, handle: Any, surface: str) -> None:
+        """Read one bounded frame, verify the OS peer SID, then dispatch.
+
+        The request is read *before* impersonation because Windows cannot
+        impersonate a pipe client until it has written something.  Nothing is
+        dispatched before the SID check succeeds; the body is never identity.
+        """
+
+        try:
+            try:
+                raw = win_owner_pipe.read_request(handle)
+            except win_owner_pipe.PipeRequestTooLarge as exc:
+                win_owner_pipe.write_all(
+                    handle, win_owner_pipe.refusal_payload("request_too_large", str(exc)))
+                return
+            if not raw:
+                return
+            allowed, detail = win_owner_pipe.verify_client_identity(handle)
+            if not allowed:
+                LOG.warning("named-pipe %s refused peer: %s", surface, detail)
+                try:
+                    win_owner_pipe.write_all(
+                        handle, win_owner_pipe.refusal_payload("unauthorized_peer", detail))
+                except OSError:
+                    pass
+                return
+            payload = self._dispatch_raw(raw, surface)
+        except Exception as error:  # never take the service down for a control call
+            payload = {"ok": False, "error": type(error).__name__, "detail": str(error)[:400]}
+        try:
+            win_owner_pipe.write_all(
+                handle, (json.dumps(payload, ensure_ascii=False) + "\n").encode())
+        except OSError:
+            pass
+        finally:
+            win_owner_pipe.close_instance(handle)
+
+    def _serve_windows(self, *, max_seconds: Optional[float],
+                       stop_after_ticks: Optional[int], stopping: dict[str, Any]
+                       ) -> dict[str, Any]:
+        import queue as _queue
+        import threading as _threading
+
+        surfaces = (("admin", self.socket_path), ("gateway", self.gateway_socket_path))
+        first_handles: dict[str, Any] = {}
+        for surface, path in surfaces:
+            try:
+                first_handles[surface] = win_owner_pipe.bind_first_instance(path)
+            except win_owner_pipe.PipeAlreadyLive as exc:
+                for handle in first_handles.values():
+                    win_owner_pipe.close_instance(handle, disconnect=False)
+                raise StartupRefused("SOCKET_PATH_REFUSED", str(exc)) from None
+        incoming: "_queue.Queue[Any]" = _queue.Queue()
+        stop_event = _threading.Event()
+        listeners: list[Any] = []
+        listeners_lock = _threading.Lock()
+
+        def _accept(surface: str, path: Any, handle: Any) -> None:
+            with listeners_lock:
+                listeners.append(handle)
+            try:
+                while not stop_event.is_set():
+                    try:
+                        win_owner_pipe.wait_for_client(handle)
+                    except Exception:
+                        return
+                    if stop_event.is_set():
+                        break
+                    incoming.put((surface, handle))
+                    try:
+                        handle = win_owner_pipe.new_instance(path)
+                    except Exception:
+                        handle = None
+                        return
+                    with listeners_lock:
+                        listeners.append(handle)
+            finally:
+                if handle is not None:
+                    win_owner_pipe.close_instance(handle, disconnect=False)
+
+        threads = [
+            _threading.Thread(target=_accept, args=(surface, path, handle),
+                              name="nyairo-pipe-%s" % surface, daemon=True)
+            for (surface, path), handle in zip(surfaces, first_handles.values())
+        ]
+        for thread in threads:
+            thread.start()
+        started = time.monotonic()
+        ticks = 0
+        try:
+            while not stopping["flag"] and not self._stop_requested:
+                if max_seconds is not None and time.monotonic() - started >= max_seconds:
+                    break
+                try:
+                    item = incoming.get(timeout=self.tick_seconds)
+                except _queue.Empty:
+                    item = None
+                if item is not None:
+                    surface, handle = item
+                    self._serve_pipe(handle, surface)
+                work = self.tick()
+                ticks += 1
+                if work:
+                    LOG.info("tick work: %s", work)
+                if stop_after_ticks is not None and ticks >= stop_after_ticks:
+                    break
+        finally:
+            stop_event.set()
+            # A synchronous ``ConnectNamedPipe`` cannot be cancelled by closing
+            # its handle from another thread, so satisfy each listener with one
+            # local client; the accept thread then sees ``stop_event`` and exits.
+            deadline = time.monotonic() + 5.0
+            while (any(thread.is_alive() for thread in threads)
+                   and time.monotonic() < deadline):
+                for _surface, path in surfaces:
+                    try:
+                        wake = win_owner_pipe.wake_listener(path, timeout=0.2)
+                    except Exception:
+                        continue
+                    win_owner_pipe.close_instance(wake, disconnect=False)
+                for thread in threads:
+                    thread.join(timeout=0.2)
+            # Connected instances still queued were never served; close them.
+            while True:
+                try:
+                    _surface, handle = incoming.get_nowait()
+                except _queue.Empty:
+                    break
+                win_owner_pipe.close_instance(handle, disconnect=False)
+        return {"ticks": ticks, "counters": dict(self.counters)}
 
     # ------------------------------------------------------------------
     # lifecycle
@@ -1802,6 +1960,12 @@ class WorldBodyService:
                 previous[sig] = signal.signal(sig, _stop)
             except (ValueError, OSError):
                 pass
+
+        if os.name == "nt":
+            # Native Windows: the same two surfaces over local named pipes.
+            return self._serve_windows(
+                max_seconds=max_seconds, stop_after_ticks=stop_after_ticks,
+                stopping=stopping)
 
         admin_server = self._bind_socket(self.socket_path)
         gateway_server = self._bind_socket(self.gateway_socket_path)

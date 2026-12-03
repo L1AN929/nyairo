@@ -154,8 +154,18 @@ def get_default_hermes_root() -> Path:
     result = native_home
     if env_home:
         env_path = Path(env_home)
+
+        def _resolved(p: Path) -> Path:
+            # Windows resolve() raises OSError (WinError 649) for a path that does not
+            # exist yet and crosses a junction (e.g. AppData\Local\hermes on a fresh
+            # native install). Fall back to a lexical absolute path so startup survives.
+            try:
+                return p.resolve()
+            except OSError:
+                return Path(os.path.abspath(os.fspath(p)))
+
         try:
-            env_path.resolve().relative_to(native_home.resolve())  # under ~/.hermes (normal or profile mode)
+            _resolved(env_path).relative_to(_resolved(native_home))  # under ~/.hermes (normal or profile mode)
         except ValueError:  # Docker/custom root: <root>/profiles/<name> -> <root>, else HERMES_HOME itself
             result = env_path.parent.parent if env_path.parent.name == "profiles" else env_path
     _default_hermes_root_memo = (str(native_home), env_home, result)

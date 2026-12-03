@@ -5,7 +5,6 @@ canonical SQLite row mutation, so a stale process cannot write after a successor
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import socket
@@ -13,6 +12,45 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
+
+try:  # POSIX file locking
+    import fcntl
+except ImportError:  # native Windows
+    fcntl = None
+try:  # native Windows file locking
+    import msvcrt
+except ImportError:  # POSIX
+    msvcrt = None
+
+#: Windows byte-range locks are *mandatory*: another handle cannot read the locked range.
+#: The fence file stores the JSON that ``assert_current`` reads through a separate handle,
+#: so on Windows the lock is taken far beyond any fence payload and never covers that read.
+_WINDOWS_LOCK_OFFSET = 1 << 20
+
+
+def _lock(fd: int, *, blocking: bool) -> None:
+    """Exclusive lock on one open fence file; POSIX keeps ``flock`` semantics."""
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return
+    if msvcrt is None:  # pragma: no cover - no file-lock backend at all
+        raise RuntimeError("WRITE_FENCE_UNAVAILABLE:no file-lock backend")
+    os.lseek(fd, _WINDOWS_LOCK_OFFSET, os.SEEK_SET)
+    try:
+        msvcrt.locking(fd, msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
+    except OSError as exc:
+        if blocking:
+            raise
+        raise BlockingIOError(getattr(exc, "errno", None) or 0, str(exc)) from exc
+
+
+def _unlock(fd: int) -> None:
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return
+    if msvcrt is not None:
+        os.lseek(fd, _WINDOWS_LOCK_OFFSET, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 
 
 class FenceHeld(RuntimeError):
@@ -80,9 +118,9 @@ class WriterFence:
         if self._fd is not None:
             return int(self.epoch or 0)
         self.directory.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0), 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _lock(fd, blocking=False)
         except BlockingIOError as exc:
             os.close(fd)
             raise FenceHeld(f"WRITE_FENCE_HELD:{self.owner}") from exc
@@ -106,7 +144,7 @@ class WriterFence:
             self.read_only = False
             return epoch
         except Exception:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            _unlock(fd)
             os.close(fd)
             raise
 
@@ -139,7 +177,7 @@ class WriterFence:
     def release(self) -> None:
         if self._fd is not None:
             try:
-                fcntl.flock(self._fd, fcntl.LOCK_UN)
+                _unlock(self._fd)
             finally:
                 os.close(self._fd)
                 self._fd = None

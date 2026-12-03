@@ -32,7 +32,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 for _entry in (str(REPO_ROOT), str(REPO_ROOT / "components"),
-               str(REPO_ROOT / "components" / "life" / "scripts")):
+               str(REPO_ROOT / "components" / "life" / "scripts"),
+               str(REPO_ROOT / "components" / "world" / "service")):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
 
@@ -222,6 +223,12 @@ def _pid_alive(pid) -> bool:
         return False
     if value <= 0:
         return False
+    if os.name == "nt":
+        # ``os.kill(pid, 0)`` maps to CTRL_C_EVENT on Windows instead of a
+        # signal-free probe, so reuse the handle-based liveness check.
+        from win_owner_pipe import process_alive
+
+        return process_alive(value)
     try:
         os.kill(value, 0)
     except ProcessLookupError:

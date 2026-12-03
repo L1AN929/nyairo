@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
-import fcntl
+from .file_lock import lock as _file_lock, unlock as _file_unlock
 import json
 import os
 import re
@@ -62,7 +62,7 @@ class ConversationStore:
         target = self._path(conversation_id)
         try:
             with lock_path.open("a+", encoding="utf-8") as lock:
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                _file_lock(lock)
                 current = self.load(conversation_id)
                 records = current + [
                     {
@@ -95,15 +95,16 @@ class ConversationStore:
                         os.fsync(temp.fileno())
                     os.chmod(temp_name, 0o600)
                     os.replace(temp_name, target)
-                    dir_fd = os.open(target.parent, os.O_DIRECTORY)
-                    try:
-                        os.fsync(dir_fd)
-                    finally:
-                        os.close(dir_fd)
+                    if hasattr(os, "O_DIRECTORY"):
+                        dir_fd = os.open(target.parent, os.O_DIRECTORY)
+                        try:
+                            os.fsync(dir_fd)
+                        finally:
+                            os.close(dir_fd)
                 finally:
                     if os.path.exists(temp_name):
                         os.unlink(temp_name)
-                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+                _file_unlock(lock)
         except Exception as exc:
             if isinstance(exc, PersistenceError):
                 raise

@@ -52,6 +52,10 @@ import sys
 _LIFERUNTIME = str(Path(__file__).resolve().parent)
 if _LIFERUNTIME not in sys.path:
     sys.path.insert(0, _LIFERUNTIME)
+# Native-Windows transport (POSIX never imports it; the module is lazy).
+_SUPPLY_ROOT = str(Path(__file__).resolve().parents[2] / "supply")
+if _SUPPLY_ROOT not in sys.path:
+    sys.path.insert(0, _SUPPLY_ROOT)
 
 from candidate_sources_ag0 import (  # noqa: E402
     ADAPTER_STATUS_DISABLED,
@@ -103,12 +107,22 @@ class LifeSupplyReadClient:
     def list_personal_opportunities(self, subject: str) -> dict[str, Any]:
         request = {"op": READ_OP, "subject": str(subject)}
         try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-                client.settimeout(self.timeout)
-                client.connect(self.socket_path)
-                client.sendall(json.dumps(request, ensure_ascii=False,
-                                          separators=(",", ":")).encode() + b"\n")
-                line = client.makefile("rb").readline(MAX_RESPONSE_BYTES)
+            if os.name == "nt":
+                from lifesupply.win_transport import transport
+
+                answer = transport().call(
+                    self.socket_path,
+                    json.dumps(request, ensure_ascii=False,
+                               separators=(",", ":")).encode() + b"\n",
+                    timeout=self.timeout, read_bytes=MAX_RESPONSE_BYTES)
+                line = answer.splitlines()[0] if answer else b""
+            else:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    client.settimeout(self.timeout)
+                    client.connect(self.socket_path)
+                    client.sendall(json.dumps(request, ensure_ascii=False,
+                                              separators=(",", ":")).encode() + b"\n")
+                    line = client.makefile("rb").readline(MAX_RESPONSE_BYTES)
         except OSError as exc:
             raise LifeSupplyUnavailable(f"LIFE_SUPPLY_UNREACHABLE:{exc}") from exc
         if not line:

@@ -46,9 +46,12 @@ from typing import Any, Callable, Mapping, Optional
 REPO_ROOT = Path(__file__).resolve().parents[2]
 _LIFE_SCRIPTS = REPO_ROOT / "components" / "life" / "scripts"
 _WORLD_SCRIPTS = REPO_ROOT / "components" / "world" / "scripts"
-for _entry in (str(REPO_ROOT), str(_LIFE_SCRIPTS), str(_WORLD_SCRIPTS)):
+_WORLD_SERVICE = REPO_ROOT / "components" / "world" / "service"
+for _entry in (str(REPO_ROOT), str(_LIFE_SCRIPTS), str(_WORLD_SCRIPTS), str(_WORLD_SERVICE)):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
+
+import win_owner_pipe as _owner_pipe  # noqa: E402  (native-Windows transport)
 
 try:  # the phone views import the shared RMW guard the same way
     from ..life.scripts import state_tx_guard as _tx
@@ -469,14 +472,24 @@ def write_instance(root: Path | str, payload: Mapping[str, Any]) -> Path:
 # ---------------------------------------------------------------------------------------------
 
 
+def _endpoint_present(socket_path: Path | str) -> bool:
+    """A missing Unix socket is absent; a Windows pipe is probed by connecting."""
+
+    return _owner_pipe.endpoint_present(socket_path)
+
+
 def _one_line(socket_path: Path | str, request: Mapping[str, Any], *, timeout: float = 5.0
               ) -> dict[str, Any]:
     body = json.dumps(dict(request), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.settimeout(float(timeout))
-        client.connect(str(socket_path))
-        client.sendall(body + b"\n")
-        line = client.makefile("rb").readline(1 << 20)
+    if os.name == "nt":
+        line = _owner_pipe.call(socket_path, body + b"\n", timeout=float(timeout))
+        line = line.splitlines()[0] if line else b""
+    else:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(float(timeout))
+            client.connect(str(socket_path))
+            client.sendall(body + b"\n")
+            line = client.makefile("rb").readline(1 << 20)
     if not line:
         raise PhoneUnavailable("EMPTY_OWNER_ANSWER")
     answer = json.loads(line.decode("utf-8"))
@@ -488,7 +501,7 @@ def _one_line(socket_path: Path | str, request: Mapping[str, Any], *, timeout: f
 def supply_ready(socket_path: Path | str, *, timeout: float = 5.0) -> bool:
     """A functional read probe.  Missing socket is ``False``, never an exception."""
 
-    if not Path(str(socket_path)).exists():
+    if not _endpoint_present(socket_path):
         return False
     try:
         answer = _one_line(socket_path, {"op": "health"}, timeout=timeout)
@@ -498,7 +511,7 @@ def supply_ready(socket_path: Path | str, *, timeout: float = 5.0) -> bool:
 
 
 def gateway_ready(socket_path: Path | str, *, timeout: float = 5.0) -> bool:
-    if not Path(str(socket_path)).exists():
+    if not _endpoint_present(socket_path):
         return False
     try:
         answer = _one_line(socket_path, {"command": "get_snapshot", "argument": None},
@@ -687,7 +700,7 @@ class PhoneService:
             return self._project_port
         from life_artifact_port import LifeArtifactPort
 
-        if not Path(self.supply_socket).exists():
+        if not _endpoint_present(self.supply_socket):
             raise PhoneUnavailable("SUPPLY_UNAVAILABLE")
         return LifeArtifactPort(self.supply_socket, self.subject)
 
@@ -1215,7 +1228,7 @@ class PhoneService:
         self._shopping = factory(
             self.world_home,
             self.environment,
-            local_owner_uid=os.getuid(),
+            local_owner_uid=_owner_pipe.local_owner_uid(),
             subject=self.world_subject,
             gateway_socket=self.world_body_socket,
             clock=self._world_clock,
@@ -1303,7 +1316,7 @@ class PhoneService:
         self._world = factory(
             self.world_home,
             self.environment,
-            local_owner_uid=os.getuid(),
+            local_owner_uid=_owner_pipe.local_owner_uid(),
             subject=self.world_subject,
             gateway_socket=self.world_body_socket,
             clock=self._world_clock,
@@ -5241,7 +5254,7 @@ class PhoneService:
         try:
             import runtime_recovery_review as rrr
 
-            sock = self.supply_socket if Path(self.supply_socket).exists() else None
+            sock = self.supply_socket if _endpoint_present(self.supply_socket) else None
             report = rrr.review(one_day_root, supply_socket=sock, subject=self.subject)
         except Exception:
             return {
@@ -8031,7 +8044,7 @@ class PhoneService:
         """The album transport over this instance's own Supply socket and grant."""
         from .album import PhoneAlbum
 
-        if not Path(self.supply_socket).exists():
+        if not _endpoint_present(self.supply_socket):
             raise PhoneUnavailable("SUPPLY_UNAVAILABLE")
         if not self.artifact_grant_id:
             raise PhoneUnavailable("ALBUM_UNBOUND")
@@ -9595,7 +9608,7 @@ class PhoneService:
             entry["data"] = data
             return entry
 
-        supply_up = Path(self.supply_socket).exists()
+        supply_up = _endpoint_present(self.supply_socket)
         items_up = bool(self.private_items_artifact_id) and supply_up
         notes = self.notes() if items_up else unavailable("SUPPLY_UNAVAILABLE")
         references = self.references() if items_up else unavailable("SUPPLY_UNAVAILABLE")

@@ -35,10 +35,42 @@ Key properties
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import time
+
+try:
+    import fcntl
+except ImportError:  # native Windows
+    fcntl = None
+try:  # Windows equivalent of ``flock``: lock one byte of the same lock file.
+    import msvcrt
+except ImportError:  # POSIX
+    msvcrt = None
+
+
+def _lock(handle, *, blocking: bool) -> None:
+    if fcntl is not None:
+        mode = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+        fcntl.flock(handle.fileno(), mode)
+        return
+    if msvcrt is None:  # pragma: no cover - neither backend
+        raise OSError("resolver lock unavailable")
+    handle.seek(0, os.SEEK_END)
+    if handle.tell() == 0:
+        handle.write("\0")
+        handle.flush()
+    handle.seek(0)
+    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
+
+
+def _unlock(handle) -> None:
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        return
+    if msvcrt is not None:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -741,7 +773,7 @@ class WorldResolver:
 
     @contextmanager
     def _commit_lock(self) -> Iterator[None]:
-        if fcntl is None:
+        if fcntl is None and msvcrt is None:
             raise ResolverError("resolver lock unavailable")
         lock_path = self.hermes_home / "data" / ".world_resolver.lock"
         lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -749,7 +781,7 @@ class WorldResolver:
             deadline = time.monotonic() + 10.0
             while True:
                 try:
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    _lock(handle, blocking=False)
                     break
                 except OSError as exc:
                     if time.monotonic() >= deadline:
@@ -758,7 +790,7 @@ class WorldResolver:
             try:
                 yield
             finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                _unlock(handle)
 
     # -- dependencies (M5) -----------------------------------------------
 

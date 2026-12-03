@@ -36,10 +36,13 @@ grant reservation (``life_supply.py:655``); this module can neither bypass nor w
 from __future__ import annotations
 
 import json
+import os
 import socket
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha256
+from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 #: Read operations this port may send.  Mirrors ``life_supply.READ_OPS``, including the two v0.4
@@ -245,7 +248,9 @@ class LifeArtifactPort:
         *,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
-        if not socket_path or not str(socket_path).startswith("/"):
+        path = str(socket_path or "")
+        absolute = os.path.isabs(path) if os.name == "nt" else path.startswith("/")
+        if not path or not absolute:
             raise LifeArtifactError(f"socket_path must be an absolute path, got {socket_path!r}")
         if not subject_id:
             raise LifeArtifactError("subject_id is required")
@@ -266,11 +271,24 @@ class LifeArtifactPort:
             raise LifeArtifactError("request exceeds the port's own payload bound")
         self.call_count += 1
         try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-                client.settimeout(self.timeout)
-                client.connect(self.socket_path)
-                client.sendall(body + b"\n")
-                line = client.makefile("rb").readline(MAX_RESPONSE_BYTES)
+            if os.name == "nt":
+                # Same-user named pipe; the owner derives the caller identity from the
+                # impersonated token SID, never from this JSON body.
+                supply_root = str(Path(__file__).resolve().parents[2] / "supply")
+                if supply_root not in sys.path:
+                    sys.path.insert(0, supply_root)
+                from lifesupply.win_transport import transport
+
+                answer_bytes = transport().call(self.socket_path, body + b"\n",
+                                                timeout=self.timeout,
+                                                read_bytes=MAX_RESPONSE_BYTES)
+                line = answer_bytes.splitlines()[0] if answer_bytes else b""
+            else:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    client.settimeout(self.timeout)
+                    client.connect(self.socket_path)
+                    client.sendall(body + b"\n")
+                    line = client.makefile("rb").readline(MAX_RESPONSE_BYTES)
         except OSError as exc:
             raise LifeArtifactUnavailable(f"LIFE_SUPPLY_UNREACHABLE:{exc}") from exc
         if not line:

@@ -39,13 +39,21 @@ class CliError(RuntimeError):
 
 def call(socket_path: str, request: dict[str, Any], *, timeout: float = DEFAULT_TIMEOUT) -> dict[str, Any]:
     """One request in, one typed response out.  Any transport problem fails closed."""
+    body = json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
     try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(timeout)
-            client.connect(socket_path)
-            client.sendall(json.dumps(request, ensure_ascii=False,
-                                      separators=(",", ":")).encode() + b"\n")
-            line = client.makefile("rb").readline(MAX_RESPONSE)
+        if os.name == "nt":
+            # Same-user named pipe derived from the configured socket path.
+            from lifesupply.win_transport import transport
+
+            answer = transport().call(socket_path, body, timeout=timeout,
+                                      read_bytes=MAX_RESPONSE)
+            line = answer.splitlines()[0] if answer else b""
+        else:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(timeout)
+                client.connect(socket_path)
+                client.sendall(body)
+                line = client.makefile("rb").readline(MAX_RESPONSE)
     except OSError as exc:
         return {"status": "UNKNOWN", "reason": "SERVICE_UNREACHABLE", "detail": str(exc)}
     if not line:

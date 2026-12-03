@@ -28,7 +28,37 @@ signals and decides for itself what, if anything, to do with them.
 
 from __future__ import annotations
 
-import fcntl
+try:
+    import fcntl
+except ImportError:  # native Windows
+    fcntl = None
+try:  # Windows equivalent of ``flock``: lock one byte of the same lock file.
+    import msvcrt
+except ImportError:  # POSIX
+    msvcrt = None
+
+
+def _lock(handle) -> None:
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        return
+    if msvcrt is None:  # pragma: no cover - neither backend
+        raise OSError("observation store lock unavailable")
+    handle.seek(0, os.SEEK_END)
+    if handle.tell() == 0:
+        handle.write("\0")
+        handle.flush()
+    handle.seek(0)
+    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+
+
+def _unlock(handle) -> None:
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        return
+    if msvcrt is not None:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 import hashlib
 import json
 import os
@@ -242,15 +272,15 @@ class ObservationStore:
 
     @contextmanager
     def locked(self) -> Any:
-        if fcntl is None:
+        if fcntl is None and msvcrt is None:
             raise InteroceptionError("observation store lock unavailable")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.lock_path.open("a+") as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            _lock(handle)
             try:
                 yield
             finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                _unlock(handle)
 
     def read_all(self) -> list[dict[str, Any]]:
         if not self.path.exists():

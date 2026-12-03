@@ -12,12 +12,41 @@ issue/consume between the two processes.
 """
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
 import pathlib
 import time
+
+try:
+    import fcntl
+except ImportError:  # native Windows
+    fcntl = None
+try:  # Windows equivalent of ``flock``: lock one byte of the same file.
+    import msvcrt
+except ImportError:  # POSIX
+    msvcrt = None
+
+
+def _lock(handle, *, blocking: bool) -> None:
+    if fcntl is not None:
+        mode = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+        fcntl.flock(handle.fileno(), mode)
+        return
+    if msvcrt is None:  # pragma: no cover - neither backend
+        raise OSError("registry lock unavailable")
+    # Lock byte 0; no byte is written, so the JSON registry stays intact.
+    handle.seek(0)
+    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
+
+
+def _unlock(handle) -> None:
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        return
+    if msvcrt is not None:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 from typing import Any, Mapping, Optional
 
 SCHEMA = "world.action.authorization.v1"
@@ -80,12 +109,17 @@ class AuthorizationRegistry:
 
     class _Lock:
         def __enter__(self):
-            self.fh = open(os.fspath(self.path), "a+")
-            fcntl.flock(self.fh, fcntl.LOCK_EX)
+            # POSIX keeps flock on the registry itself (advisory, coexists with reads).
+            # Native Windows locks are mandatory, so locking the registry would make its
+            # own bytes unreadable; lock a sibling file instead.
+            target = (self.path.with_name(self.path.name + ".lock")
+                      if fcntl is None else self.path)
+            self.fh = open(os.fspath(target), "a+")
+            _lock(self.fh, blocking=True)
             return self
 
         def __exit__(self, *exc):
-            fcntl.flock(self.fh, fcntl.LOCK_UN)
+            _unlock(self.fh)
             self.fh.close()
             return False
 

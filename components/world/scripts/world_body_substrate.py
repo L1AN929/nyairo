@@ -42,7 +42,6 @@ Embodiment owns              BodyProfile, somatic runtime, BodySignal,
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import tempfile
@@ -51,6 +50,39 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
+
+try:
+    import fcntl
+except ImportError:  # native Windows
+    fcntl = None
+try:  # Windows equivalent of ``flock``: lock one byte of the same lock file.
+    import msvcrt
+except ImportError:  # POSIX
+    msvcrt = None
+
+
+def _lock(handle, *, blocking: bool) -> None:
+    if fcntl is not None:
+        mode = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+        fcntl.flock(handle.fileno(), mode)
+        return
+    if msvcrt is None:  # pragma: no cover - neither backend
+        raise OSError("substrate lock unavailable")
+    handle.seek(0, os.SEEK_END)
+    if handle.tell() == 0:
+        handle.write("\0")
+        handle.flush()
+    handle.seek(0)
+    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
+
+
+def _unlock(handle) -> None:
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        return
+    if msvcrt is not None:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 SCHEMA_VERSION = "world.body.substrate.v1.3"
 #: v1 had no body entity binding; v1.1 had no consumption receipts; v1.2 had no
@@ -620,10 +652,10 @@ class SubstrateStore:
 def _locked(path: Path) -> Iterator[None]:
     handle = open(str(path) + ".lock", "a+", encoding="utf-8")
     try:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        _lock(handle, blocking=True)
         yield
     finally:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        _unlock(handle)
         handle.close()
 
 

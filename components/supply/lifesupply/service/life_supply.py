@@ -2417,6 +2417,30 @@ class LifeSupplyService:
 # ---------------------------------------------------------------------------------
 
 
+def answer_wire_request(service: LifeSupplyService, raw: bytes, *, peer_uid: int | None,
+                        max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES) -> dict[str, Any]:
+    """Decode one already-read wire frame and dispatch it.
+
+    Shared by the POSIX socket handler and the native-Windows pipe handler so both keep the
+    exact same payload limits and refusals.  ``peer_uid`` comes from the OS in each transport
+    and is never read from the request body.
+    """
+    limit = int(max_payload_bytes)
+    oversized = len(raw) > limit
+    try:
+        request = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        if not oversized:
+            return refusal("DENY", "MALFORMED_REQUEST", "request is not valid UTF-8 JSON")
+        return refusal("DENY", "PAYLOAD_TOO_LARGE", f"request exceeds {limit} bytes", limit=limit)
+    if oversized and not (isinstance(request, dict)
+                          and request.get("op") == "import_album_image"):
+        # The wider frame exists only for one album import.  Every other op keeps the
+        # original refusal, exactly as before the album was added.
+        return refusal("DENY", "PAYLOAD_TOO_LARGE", f"request exceeds {limit} bytes", limit=limit)
+    return service.dispatch(request, peer_uid=peer_uid)
+
+
 class LifeSupplyRequestHandler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
         server = self.server
@@ -2440,27 +2464,8 @@ class LifeSupplyRequestHandler(socketserver.StreamRequestHandler):
             response = refusal("DENY", "PAYLOAD_TOO_LARGE",
                                f"request exceeds {wire_limit} bytes", limit=wire_limit)
         else:
-            oversized = len(raw) > limit
-            request = None
-            try:
-                request = json.loads(raw.decode("utf-8"))
-            except (UnicodeError, ValueError):
-                if not oversized:
-                    response = refusal("DENY", "MALFORMED_REQUEST",
-                                       "request is not valid UTF-8 JSON")
-                else:
-                    response = refusal("DENY", "PAYLOAD_TOO_LARGE",
-                                       f"request exceeds {limit} bytes", limit=limit)
-            if request is not None:
-                if oversized and not (isinstance(request, dict)
-                                      and request.get("op") == "import_album_image"):
-                    # The wider frame exists only for one album import.  Every other op keeps
-                    # the original refusal, exactly as before the album was added.
-                    response = refusal("DENY", "PAYLOAD_TOO_LARGE",
-                                       f"request exceeds {limit} bytes", limit=limit)
-                else:
-                    service = self.server.service
-                    response = service.dispatch(request, peer_uid=peer_uid)
+            response = answer_wire_request(self.server.service, raw, peer_uid=peer_uid,
+                                           max_payload_bytes=limit)
         self.wfile.write(json.dumps(response, ensure_ascii=False,
                                     separators=(",", ":")).encode() + b"\n")
 
@@ -2541,7 +2546,15 @@ def prepare_socket_path(path: Path) -> str:
     return "STALE_SOCKET_REMOVED"
 
 
-class LifeSupplySocketServer(socketserver.ThreadingUnixStreamServer):
+if hasattr(socketserver, "ThreadingUnixStreamServer"):
+    _SocketServerBase = socketserver.ThreadingUnixStreamServer
+else:  # native Windows: keep this module importable; the owner uses the pipe server
+    class _SocketServerBase(socketserver.ThreadingMixIn, socketserver.BaseServer):
+        def __init__(self, _address: Any, _handler: Any, **_kwargs: Any) -> None:
+            raise RuntimeError("AF_UNIX_UNAVAILABLE: native Windows uses LifeSupplyPipeServer")
+
+
+class LifeSupplySocketServer(_SocketServerBase):
     """Local Unix socket only: no TCP, no management API on the network."""
 
     daemon_threads = True

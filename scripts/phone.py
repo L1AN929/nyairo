@@ -128,14 +128,23 @@ def cmd_owner_supply(argv: list[str]) -> int:
     from lifesupply.service.life_supply import LifeSupplyService, LifeSupplySocketServer
     from lifesupply.service.switches import FeatureSwitches
 
-    uid = os.geteuid()
     socket_path = Path(args.socket)
-    # Never delete or steal a socket.  This generation gets its own new path (see
-    # components/phone/demo.py: supply_socket_for); if something is already there, refuse loudly
-    # instead of calling the owner's unlink-based helper.
-    if socket_path.exists() or socket_path.is_symlink():
-        sys.stderr.write("refusing to bind an existing path: %s\n" % socket_path.name)
-        return EXIT_REFUSED
+    if os.name == "nt":
+        # No uid on Windows: use the same verified SID projection demo.py configured, and
+        # the same-user named pipe as the transport.  The configured socket path stays the
+        # endpoint identity (the pipe name is derived from it); no file is created.
+        from lifesupply.service.win_pipe_server import LifeSupplyPipeServer
+        from lifesupply.win_transport import local_owner_uid
+
+        uid = local_owner_uid()
+    else:
+        uid = os.geteuid()
+        # Never delete or steal a socket.  This generation gets its own new path (see
+        # components/phone/demo.py: supply_socket_for); if something is already there, refuse
+        # loudly instead of calling the owner's unlink-based helper.
+        if socket_path.exists() or socket_path.is_symlink():
+            sys.stderr.write("refusing to bind an existing path: %s\n" % socket_path.name)
+            return EXIT_REFUSED
     service = LifeSupplyService(
         Path(args.data_root),
         operator_uids={uid},
@@ -147,7 +156,11 @@ def cmd_owner_supply(argv: list[str]) -> int:
     if getattr(service, "startup_error", None):
         sys.stderr.write("life-supply startup error: %s\n" % service.startup_error)
         return EXIT_REFUSED
-    server = LifeSupplySocketServer(str(socket_path), service)
+    if os.name == "nt":
+        server = LifeSupplyPipeServer(str(socket_path), service,
+                                      max_payload_bytes=service.max_payload_bytes)
+    else:
+        server = LifeSupplySocketServer(str(socket_path), service)
     try:
         server.serve_forever(poll_interval=0.2)
     except KeyboardInterrupt:

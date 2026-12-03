@@ -14,13 +14,46 @@ report from this module says so explicitly.
 from __future__ import annotations
 
 import errno
-import fcntl
 import json
 import os
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
+
+try:
+    import fcntl
+except ImportError:  # native Windows
+    fcntl = None
+try:  # Windows equivalent of ``flock``: lock one byte of the same lock file.
+    import msvcrt
+except ImportError:  # POSIX
+    msvcrt = None
+
+
+def _lock(handle: Any, *, blocking: bool) -> None:
+    if fcntl is not None:
+        mode = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+        fcntl.flock(handle.fileno(), mode)
+        return
+    if msvcrt is None:  # pragma: no cover - neither backend
+        raise OSError(errno.ENOSYS, "authority lease requires a file-lock backend")
+    handle.seek(0, os.SEEK_END)
+    if handle.tell() == 0:
+        handle.write("\0")
+        handle.flush()
+    handle.seek(0)
+    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
+
+
+def _unlock(handle: Any) -> None:
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        return
+    if msvcrt is not None:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
 
 SCHEMA_AUTHORITY = "world.body.service.authority.v1"
 KIND_AUTHORITY = "world_body_authority"
@@ -75,10 +108,10 @@ def lock_is_held(run_dir: Path | str) -> bool:
     try:
         with path.open("a+") as handle:
             try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _lock(handle, blocking=False)
             except OSError:
                 return True
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            _unlock(handle)
             return False
     except OSError:
         return False
@@ -126,7 +159,7 @@ class AuthorityLease:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         handle = self.lock_path.open("a+")
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _lock(handle, blocking=False)
         except OSError as error:
             handle.close()
             if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
@@ -180,7 +213,7 @@ class AuthorityLease:
                 self.marker_path.unlink(missing_ok=True)
         finally:
             try:
-                fcntl.flock(self._handle.fileno(), fcntl.LOCK_UN)
+                _unlock(self._handle)
             except OSError:
                 pass
             self._handle.close()

@@ -36,7 +36,37 @@ Hard rules
 
 from __future__ import annotations
 
-import fcntl
+try:
+    import fcntl
+except ImportError:  # native Windows
+    fcntl = None
+try:  # Windows equivalent of ``flock``: lock one byte of the same lock file.
+    import msvcrt
+except ImportError:  # POSIX
+    msvcrt = None
+
+
+def _lock(handle) -> None:
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        return
+    if msvcrt is None:  # pragma: no cover - neither backend
+        raise OSError("consequence ledger lock unavailable")
+    handle.seek(0, os.SEEK_END)
+    if handle.tell() == 0:
+        handle.write("\0")
+        handle.flush()
+    handle.seek(0)
+    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+
+
+def _unlock(handle) -> None:
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        return
+    if msvcrt is not None:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 import hashlib
 import json
 import os
@@ -541,15 +571,15 @@ class ConsequenceLedger:
 
     @contextmanager
     def locked(self) -> Any:
-        if fcntl is None:
+        if fcntl is None and msvcrt is None:
             raise BodyConsequenceError("consequence ledger lock unavailable")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.lock_path.open("a+") as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            _lock(handle)
             try:
                 yield self.read_all()
             finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                _unlock(handle)
 
     def read_all(self) -> list[dict[str, Any]]:
         if not self.path.exists():

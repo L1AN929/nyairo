@@ -61,8 +61,8 @@ _REPO = HERE.parents[2]
 for _path in reversed((
     str(HERE), str(_COMPONENTS), str(_COMPONENTS / "world" / "scripts"),
     str(_COMPONENTS / "world" / "service" / "bridge"),
-    str(_COMPONENTS / "world" / "service"), str(_REPO / "chiyo_bundle"),
-    str(_REPO),
+    str(_COMPONENTS / "world" / "service"), str(_COMPONENTS / "supply"),
+    str(_REPO / "chiyo_bundle"), str(_REPO),
 )):
     if _path not in sys.path:
         sys.path.insert(0, _path)
@@ -250,11 +250,19 @@ def supply_call(socket_path: Path | str, request: Mapping[str, Any], *,
 
     payload = json.dumps(dict(request), ensure_ascii=False,
                          separators=(",", ":")).encode("utf-8")
-    with _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM) as client:
-        client.settimeout(float(timeout))
-        client.connect(str(socket_path))
-        client.sendall(payload + b"\n")
-        line = client.makefile("rb").readline(1 << 20)
+    if os.name == "nt":
+        # Same-user named pipe derived from the same configured path; identity is the
+        # server's verified process SID, never anything in this body.
+        from lifesupply.win_transport import transport
+
+        answer = transport().call(socket_path, payload + b"\n", timeout=float(timeout))
+        line = answer.splitlines()[0] if answer else b""
+    else:
+        with _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM) as client:
+            client.settimeout(float(timeout))
+            client.connect(str(socket_path))
+            client.sendall(payload + b"\n")
+            line = client.makefile("rb").readline(1 << 20)
     if not line:
         raise OneDayError("SUPPLY_NO_ANSWER: %s closed the connection" % socket_path)
     try:
@@ -340,7 +348,13 @@ def prepare(*, instance: Path | str, supply_socket: Path | str, governance_socke
     if instance_path(root).exists():
         raise OneDayError("INSTANCE_EXISTS: %s already exists; refusing to touch it"
                           % instance_path(root))
-    if not str(supply_socket).startswith("/") or not str(governance_socket).startswith("/"):
+    # POSIX endpoints are "/..." paths; native Windows keeps the same configured path shape
+    # (the owner pipe name is derived from it), so only "absolute" is required there.
+    def _absolute(value: Any) -> bool:
+        text = str(value)
+        return os.path.isabs(text) if os.name == "nt" else text.startswith("/")
+
+    if not _absolute(supply_socket) or not _absolute(governance_socket):
         raise OneDayError("SOCKET_PATH_NOT_ABSOLUTE")
     if not subject.strip() or not title.strip():
         raise OneDayError("SUBJECT_AND_TITLE_REQUIRED")

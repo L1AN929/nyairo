@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import copy
 import errno
-import fcntl
 import hashlib
 import hmac
 import json
@@ -26,6 +25,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
+
+from win_file_lock import lock_handle, unlock_handle
 
 from activity_admission import (
     AUTHORITY_AGENCY,
@@ -819,7 +820,7 @@ class ActivityAuthorityLease:
         deadline = time.monotonic() + max(0.0, timeout_seconds)
         while True:
             try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock_handle(handle)
                 break
             except OSError as exc:
                 if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
@@ -854,7 +855,7 @@ class ActivityAuthorityLease:
         except OSError:
             pass
         try:
-            fcntl.flock(self._handle.fileno(), fcntl.LOCK_UN)
+            unlock_handle(self._handle)
         except OSError:
             pass
         try:
@@ -1127,6 +1128,12 @@ def _empty_canonical_state(at_iso: Optional[str] = None) -> dict[str, Any]:
 
 
 def _fsync_dir(dir_path: Path) -> None:
+    # Native Windows cannot open a directory with ``os.open`` (PermissionError) and has no
+    # directory fsync, so there is nothing equivalent to do there.  POSIX keeps the real
+    # fsync and lets its errors propagate exactly as before -- the platform branch is narrow
+    # and must not swallow a POSIX durability failure.
+    if os.name == "nt":  # pragma: no cover - native Windows branch
+        return
     dir_fd = os.open(str(dir_path), os.O_RDONLY)
     try:
         os.fsync(dir_fd)
@@ -1178,12 +1185,11 @@ class CanonicalActivityStore:
     def _store_io_lock(self, *, shared: bool = False, timeout_seconds: float = 5.0) -> Iterator[None]:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         io_lock_path = self.run_dir / ".store_io.lock"
-        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
         deadline = time.monotonic() + max(0.0, timeout_seconds)
         with io_lock_path.open("a+", encoding="utf-8") as handle:
             while True:
                 try:
-                    fcntl.flock(handle.fileno(), mode | fcntl.LOCK_NB)
+                    lock_handle(handle, shared=shared)
                     break
                 except OSError as exc:
                     if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
@@ -1194,7 +1200,7 @@ class CanonicalActivityStore:
             try:
                 yield
             finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                unlock_handle(handle)
 
     def _cleanup_stray_temp_files_unlocked(self) -> None:
         if not self.store_root.exists():

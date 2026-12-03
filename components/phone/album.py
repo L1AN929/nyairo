@@ -12,7 +12,10 @@ bounds.  Everything it sends is one of the owner's four album operations.
 from __future__ import annotations
 
 import json
+import os
 import socket
+import sys
+from pathlib import Path
 from typing import Any, Mapping
 
 #: The owner's answer can carry a 5 MiB picture as base64 (~6.7 MB) plus its manifest.
@@ -78,7 +81,9 @@ class PhoneAlbum:
 
     def __init__(self, socket_path: str, subject_id: str, *, grant_id: str = "",
                  timeout: float = DEFAULT_TIMEOUT) -> None:
-        if not socket_path or not str(socket_path).startswith("/"):
+        path = str(socket_path or "")
+        absolute = os.path.isabs(path) if os.name == "nt" else path.startswith("/")
+        if not path or not absolute:
             raise PhoneAlbumUnavailable("ALBUM_SOCKET_INVALID")
         if not subject_id:
             raise PhoneAlbumUnavailable("ALBUM_SUBJECT_REQUIRED")
@@ -96,11 +101,24 @@ class PhoneAlbum:
             raise PhoneAlbumUnavailable("ALBUM_IMPORT_TOO_LARGE",
                                         "request exceeds the album transport bound")
         try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-                client.settimeout(self.timeout)
-                client.connect(self.socket_path)
-                client.sendall(body + b"\n")
-                line = client.makefile("rb").readline(MAX_RESPONSE_BYTES + 1)
+            if os.name == "nt":
+                # Same-user named pipe derived from this instance's own socket path; the
+                # owner takes the caller identity from the verified token SID.
+                supply_root = str(Path(__file__).resolve().parents[2] / "supply")
+                if supply_root not in sys.path:
+                    sys.path.insert(0, supply_root)
+                from lifesupply.win_transport import transport
+
+                answer = transport().call(self.socket_path, body + b"\n",
+                                          timeout=self.timeout,
+                                          read_bytes=MAX_RESPONSE_BYTES + 1)
+                line = answer.splitlines()[0] if answer else b""
+            else:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    client.settimeout(self.timeout)
+                    client.connect(self.socket_path)
+                    client.sendall(body + b"\n")
+                    line = client.makefile("rb").readline(MAX_RESPONSE_BYTES + 1)
         except OSError as exc:
             raise PhoneAlbumUnavailable("ALBUM_OWNER_UNREACHABLE", type(exc).__name__) from exc
         if not line:

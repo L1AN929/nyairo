@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 from collections.abc import Mapping
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -22,6 +23,11 @@ try:
     import fcntl
 except ImportError:  # pragma: no cover - production is POSIX
     fcntl = None
+
+try:  # Windows equivalent of ``flock``: lock one byte of the same lock file.
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    msvcrt = None
 
 import world_ambient_events as wae
 import world_daily_rhythm as wdr
@@ -958,18 +964,47 @@ def plan_move_to(
     }
 
 
+def _lock_acquire(handle) -> None:
+    """Exclusive OS-level lock: ``flock`` on POSIX, one-byte ``msvcrt`` lock on Windows."""
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        return
+    if msvcrt is None:  # pragma: no cover - neither backend
+        raise WorldLivingSkeletonError("world lock unavailable")
+    handle.seek(0, os.SEEK_END)
+    if handle.tell() == 0:
+        handle.write(b"\0")
+        handle.flush()
+    handle.seek(0)
+    while True:
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            return
+        except OSError:
+            time.sleep(0.05)
+
+
+def _lock_release(handle) -> None:
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        return
+    if msvcrt is not None:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 @contextmanager
 def _world_lock(path: Path) -> Iterator[None]:
-    if fcntl is None:
+    if fcntl is None and msvcrt is None:
         raise WorldLivingSkeletonError("world lock unavailable")
     lock_path = path.with_name(path.name + ".move.lock")
     path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    with lock_path.open("a+b") as handle:
+        _lock_acquire(handle)
         try:
             yield
         finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            _lock_release(handle)
 
 
 def apply_move_to(

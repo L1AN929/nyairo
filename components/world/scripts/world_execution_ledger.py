@@ -28,12 +28,44 @@ auto-retried.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
 import time
 from collections.abc import Iterator, Mapping
+
+try:
+    import fcntl
+except ImportError:  # native Windows
+    fcntl = None
+try:  # Windows equivalent of ``flock``: lock one byte of the same lock file.
+    import msvcrt
+except ImportError:  # POSIX
+    msvcrt = None
+
+
+def _lock(handle, *, blocking: bool) -> None:
+    if fcntl is not None:
+        mode = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+        fcntl.flock(handle.fileno(), mode)
+        return
+    if msvcrt is None:  # pragma: no cover - neither backend
+        raise OSError("execution ledger lock unavailable")
+    handle.seek(0, os.SEEK_END)
+    if handle.tell() == 0:
+        handle.write("\0")
+        handle.flush()
+    handle.seek(0)
+    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
+
+
+def _unlock(handle) -> None:
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        return
+    if msvcrt is not None:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -218,14 +250,14 @@ class ExecutionLedger:
 
     @contextmanager
     def locked(self) -> Iterator[list[dict[str, Any]]]:
-        if fcntl is None:
+        if fcntl is None and msvcrt is None:
             raise LedgerError("execution ledger lock unavailable")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.lock_path.open("a+") as handle:
             deadline = time.monotonic() + 10.0
             while True:
                 try:
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    _lock(handle, blocking=False)
                     break
                 except OSError as exc:
                     if time.monotonic() >= deadline:
@@ -234,7 +266,7 @@ class ExecutionLedger:
             try:
                 yield self.read_all()
             finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                _unlock(handle)
 
     # -- reading -----------------------------------------------------------
 

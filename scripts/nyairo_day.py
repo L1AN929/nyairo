@@ -30,10 +30,12 @@ from __future__ import annotations
 
 import argparse
 import copy
+import http.client
 import json
 import math
 import os
 import re
+import secrets
 import signal
 import socket
 import stat
@@ -53,6 +55,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 for _entry in (str(REPO_ROOT), str(REPO_ROOT / "components"),
                str(REPO_ROOT / "components" / "life" / "scripts"),
                str(REPO_ROOT / "components" / "world" / "scripts"),
+               str(REPO_ROOT / "components" / "world" / "service"),
                str(REPO_ROOT / "scripts")):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
@@ -60,6 +63,10 @@ for _entry in (str(REPO_ROOT), str(REPO_ROOT / "components"),
 EXIT_OK = 0
 EXIT_REFUSED = 1
 EXIT_USAGE = 2
+
+# Windows 默认 charmap 可能是 cp1252/GBK，后台 serve 子进程的中文日志会因此抛
+# UnicodeEncodeError；只在这个平台上收紧子进程启动环境，Linux/WSL 不受影响。
+_IS_WINDOWS = os.name == "nt"
 
 DEFAULT_PORT = 3831
 SCHEMA_RECORD = "nyairo.day.service.v1"
@@ -77,6 +84,22 @@ MANAGED_NAME = "nyairo-day.instance.json"
 LOG_NAME = "nyairo-day.log"
 MEMORY_OPERATION_KEY = "nyairo-day-memory-v1"
 READY_TIMEOUT_SECONDS = 90.0
+#: The Windows startup handshake does not rebuild the expensive business state
+#: projection (``GET /api/phone/state``) on every cold start.  It proves the bound
+#: endpoint itself answers with the existing lightweight static route (``HEAD /``,
+#: already dispatched by ``components/phone/server.py``), after the serving process
+#: has published its own ready/runtime identity.  This caps each attempt and is
+#: still bounded by the total 90s budget.
+WINDOWS_READY_PROBE_SECONDS = 8.0
+#: A real answer from this instance's own HTTP server, with no redirect/proxy work.
+READY_PROBE_PATH = "/"
+#: Native Windows has no "SIGTERM" for a process without a console.  The stop
+#: entry drops this request file instead; the serving child watches it while it
+#: runs and shuts its owners down through the same ``finally`` as Ctrl-C.  The
+#: nonce comes from this start's command line, so a stale request cannot stop a
+#: later generation.
+STOP_REQUEST_NAME = "nyairo-day.stop.json"
+STOP_NONCE_ENV = "NYAIRO_DAY_STOP_NONCE"
 DEFAULT_V03_CLOCK_INTERVAL_SECONDS = 60.0
 ENV_V03_CLOCK_INTERVAL = "NYAIRO_V03_CLOCK_INTERVAL"
 
@@ -134,6 +157,31 @@ HUMAN_REASONS = {
     "WORLD_CLOCK_MONOTONIC_VIOLATION": "给出的时间早于世界时钟上次提交点，单调时钟拒绝回拨（未改动数据，模型调用 0 次）。",
     "NOW_ISO_INVALID": "时间格式不合法；请写带时区的 ISO-8601 时间（例如 2026-11-12T08:00:00+00:00）。",
     "V03_CLOCK_INTERVAL_INVALID": "0.3 后台时钟推进间隔必须是合法数字（<= 0 表示关闭后台线程）。",
+    "ADOPT_SOURCE_NOT_ABSOLUTE": "旧档来源要写绝对路径。",
+    "ADOPT_TARGET_NOT_ABSOLUTE": "新实例目标要写绝对路径。",
+    "ADOPT_SOURCE_LAYOUT_UNKNOWN": "这个来源不像迁移旧档（缺少 day/one-day 目录）。",
+    "ADOPT_SOURCE_MISSING": "旧档缺少必要文件；先确认离线迁移完整，不会用默认值补齐。",
+    "ADOPT_SOURCE_NOT_FROZEN": "旧档里还有 -wal/-shm，说明它没有干净停机冻结；先停掉并冻结来源。",
+    "ADOPT_SOURCE_MAY_BE_RUNNING": "旧档记录显示仍在运行；先停掉来源，再执行绑定。",
+    "ADOPT_WORLD_ID_MISMATCH": "旧档世界状态与显式给出的街区包 ID 不一致；换正确的包，或先核对旧档。",
+    "ADOPT_WORLD_LOCATION_MISSING": "旧档世界状态没有位置信息，不能确认要保留的真实地点。",
+    "ADOPT_MEMORY_OWNER_INVALID": "旧档里的 Memory owner 不是合法名字；不改写，先人工核对。",
+    "ADOPT_MEMORY_UNHEALTHY": "旧档的 Memory（evidence/controls/authority/floor）没有通过一致性校验，拒绝导入。",
+    "ADOPT_TARGET_RUNNING": "目标目录正在运行；先停止它。",
+    "ADOPT_TARGET_EXISTS": "目标已存在（或已是实例）；为不覆盖活档，请换一个不存在的新目录。",
+    "ADOPT_TARGET_NOT_A_DIRECTORY": "目标路径不是目录。",
+    "ADOPT_TARGET_NOT_EMPTY": "目标目录里已经有文件；为不覆盖，请换一个不存在的新目录。",
+    "ADOPT_TARGET_PREPARE_FAILED": "目标实例没有准备成功（Memory 未就绪）；修好后换个新目录重试，来源未改动。",
+    "ADOPT_TARGET_WORLD_MISMATCH": "目标准备出的街区与显式包不一致；拒绝绑定。",
+    "ADOPT_MEMORY_OWNER_MISMATCH": "旧档与目标的 Memory owner 不同；不会改绑。",
+    "ADOPT_BINDING_INCOMPLETE": "目标实例的 Memory/世界绑定不完整；不会猜路径。",
+    "ADOPT_BINDING_OUTSIDE_TARGET": "目标实例记录的路径不在目标目录内；拒绝写。",
+    "ADOPT_RESTORE_FAILED": "恢复原卷时失败；来源未改动，目标可能半套，换一个新目录重试。",
+    "ADOPT_VERIFY_FAILED": "恢复后读回校验没有通过；来源未改动，目标不完整。",
+    "ADOPT_PATH_OVERLAP": "来源和目标不能是同一路径或互相包含。",
+    "FIRST_PREPARE_IN_PROGRESS": "同一个目录正在首次准备中（另一个入口还没退出）；等它完成或结束后再打开。",
+    "FIRST_PREPARE_INTERRUPTED_BUSY": "上次首次准备被中断，但旧材料暂时仍被占用，不能移到保留位置；先关掉残留进程再试，目录不会被删除。",
+    "FIRST_PREPARE_MARKER_FAILED": "无法记录首次准备的归属标记；为避免留下无法恢复的半成品目录，先确认父目录可写再试。",
 }
 
 
@@ -341,6 +389,11 @@ def _pid_alive(pid: Any) -> bool:
         return False
     if value <= 0:
         return False
+    if os.name == "nt":
+        # ``os.kill(pid, 0)`` terminates the process on Windows.
+        from win_owner_pipe import process_alive
+
+        return process_alive(value)
     try:
         os.kill(value, 0)
     except ProcessLookupError:
@@ -350,6 +403,15 @@ def _pid_alive(pid: Any) -> bool:
     except OSError:
         return False
     return True
+
+
+def _stop_request_path(root: Path) -> Path:
+    return Path(root) / "run" / STOP_REQUEST_NAME
+
+
+def _stop_nonce(environment: Optional[Mapping[str, str]] = None) -> str:
+    source = os.environ if environment is None else environment
+    return str(source.get(STOP_NONCE_ENV) or "")
 
 
 def _human(code: str, detail: str = "") -> str:
@@ -944,6 +1006,141 @@ def _seed_hatched_starter_objects_to_matter(
     return {"ok": True, "seeded": seeded, "skipped": skipped, "llm_calls": 0}
 
 
+SCHEMA_FIRST_PREPARE = "nyairo.day.first-prepare.v1"
+FIRST_PREPARE_MARKER_SUFFIX = ".nyairo-first-prepare.json"
+
+
+def _first_prepare_marker_path(root: Path) -> Path:
+    """The transaction marker lives beside the root, never inside it.
+
+    ``demo.prepare_demo`` requires a brand-new root and creates it itself, so the
+    ownership evidence has to be written before that call.  Keeping it adjacent
+    also means a partial root is never modified just to record that it exists.
+    """
+
+    return root.parent / ("." + root.name + FIRST_PREPARE_MARKER_SUFFIX)
+
+
+def _first_prepare_recovery_enabled() -> bool:
+    """Interrupted-first-prepare recovery is a native Windows entry concern.
+
+    POSIX/WSL keeps the original ``ROOT_NOT_EMPTY`` contract unchanged: an
+    interrupted ``init`` still refuses an existing non-empty root.
+    """
+
+    return os.name == "nt"
+
+
+def _begin_first_prepare(root: Path) -> Path:
+    marker = _first_prepare_marker_path(root)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write_json_0600(marker, {
+        "schema": SCHEMA_FIRST_PREPARE,
+        "root": str(root),
+        "pid": os.getpid(),
+        "created_at": _now_iso(),
+        "nonce": secrets.token_hex(8),
+        "stage": "prepare",
+    })
+    return marker
+
+
+def _update_first_prepare_stage(root: Path, stage: str) -> None:
+    marker = _first_prepare_marker_path(root)
+    record = _read_json(marker)
+    if record.get("schema") != SCHEMA_FIRST_PREPARE or record.get("root") != str(root):
+        return
+    record["stage"] = str(stage)
+    try:
+        _atomic_write_json_0600(marker, record)
+    except OSError:
+        pass
+
+
+def _clear_first_prepare(root: Path) -> None:
+    try:
+        _first_prepare_marker_path(root).unlink()
+    except OSError:
+        pass
+
+
+def _read_first_prepare(root: Path) -> dict[str, Any]:
+    record = _read_json(_first_prepare_marker_path(root))
+    if record.get("schema") != SCHEMA_FIRST_PREPARE or record.get("root") != str(root):
+        return {}
+    return record
+
+
+def _quarantine_interrupted_root(root: Path, marker: Mapping[str, Any]) -> Path:
+    """Rename one interrupted partial root to a unique sibling, never delete it."""
+
+    stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+    nonce = (str(marker.get("nonce") or "").strip()[:8]
+             or "%d" % os.getpid())
+    base = root.parent / ("%s.nyairo-interrupted-%s-%s" % (root.name, stamp, nonce))
+    target = base
+    counter = 1
+    while target.exists() or target.is_symlink():
+        target = base.with_name("%s-%d" % (base.name, counter))
+        counter += 1
+    # Same-parent rename: keeps every file byte-for-byte as evidence.
+    os.replace(root, target)
+    return target
+
+
+def _recover_interrupted_first_prepare(root: Path) -> Optional[Path]:
+    """Recover only a root this entry itself was preparing when it was interrupted.
+
+    The marker is the sole ownership evidence: it names this exact absolute root,
+    the pid that started the first prepare, and the stage it reached.  A foreign,
+    adopted, migrated or unknown non-empty root has no such marker, so it is left
+    untouched and the caller keeps refusing with ``ROOT_NOT_EMPTY``.
+    """
+
+    if not _first_prepare_recovery_enabled():
+        return None
+    marker = _read_first_prepare(root)
+    if not marker:
+        return None
+    pid = marker.get("pid")
+    if _pid_alive(pid) and int(pid) != os.getpid():
+        # Another entry is still inside its own first prepare for this same root.
+        raise RuntimeError("FIRST_PREPARE_IN_PROGRESS:%s" % pid)
+    try:
+        target = _quarantine_interrupted_root(root, marker)
+    except OSError as exc:
+        # Windows may still hold a handle (an orphaned Supply, a scanner, ...).
+        # Do not delete or overwrite anything; report the stage and keep the scene.
+        raise RuntimeError("FIRST_PREPARE_INTERRUPTED_BUSY:%s:%s"
+                           % (marker.get("stage") or "prepare", type(exc).__name__)) from exc
+    _clear_first_prepare(root)
+    return target
+
+
+def _admit_prepare_root(root: Path) -> Optional[Path]:
+    """Allow a brand-new root, or recover our own interrupted first prepare.
+
+    Returns the quarantine path when an interrupted partial root was moved aside.
+    Raises the same named reasons the old inline checks used, so callers and the
+    human text stay unchanged for every non-owned directory.
+    """
+
+    if not root.is_absolute():
+        raise RuntimeError("ROOT_NOT_ABSOLUTE")
+    recovered: Optional[Path] = None
+    if root.exists():
+        if not root.is_dir():
+            raise RuntimeError("ROOT_NOT_A_DIRECTORY")
+        if any(root.iterdir()):
+            recovered = _recover_interrupted_first_prepare(root)
+            if recovered is None:
+                raise RuntimeError("ROOT_NOT_EMPTY")
+        else:
+            # demo.prepare_demo 只接受“不存在”的新根；空目录也拒绝，避免悄悄占用别人的目录。
+            raise RuntimeError("ROOT_EXISTS")
+    return recovered
+
+
 def _ensure_instance(root: Path, *, authority: Optional[Path] = None,
                      run_id: Optional[str] = None,
                      world_package: Optional[str] = None,
@@ -1035,15 +1232,7 @@ def _ensure_instance(root: Path, *, authority: Optional[Path] = None,
             out_existing["extended_living_siblings"] = extended_bootstrap
         return out_existing
 
-    if not root.is_absolute():
-        raise RuntimeError("ROOT_NOT_ABSOLUTE")
-    if root.exists():
-        if not root.is_dir():
-            raise RuntimeError("ROOT_NOT_A_DIRECTORY")
-        if any(root.iterdir()):
-            raise RuntimeError("ROOT_NOT_EMPTY")
-        # demo.prepare_demo 只接受“不存在”的新根；空目录也拒绝，避免悄悄占用别人的目录。
-        raise RuntimeError("ROOT_EXISTS")
+    recovered_root = _admit_prepare_root(root)
 
     effective_lived_needs = lived_needs
     if effective_lived_needs is None and not no_lived_needs:
@@ -1068,6 +1257,15 @@ def _ensure_instance(root: Path, *, authority: Optional[Path] = None,
         wg_gen.materialize_hatched_package(hatched_state, tmp_pkg_dir, seed=hatched_seed)
         effective_world_package = str(tmp_pkg_dir)
 
+    # Record, before the first byte is written, that *this entry* owns the
+    # prepare.  If the process is killed mid-prepare (the native desktop start
+    # deadline), the next open sees this marker and can move the partial root
+    # aside instead of refusing it forever with ROOT_NOT_EMPTY.
+    try:
+        _begin_first_prepare(root)
+    except OSError as exc:
+        raise RuntimeError("FIRST_PREPARE_MARKER_FAILED:%s" % type(exc).__name__) from exc
+
     try:
         reading = _package_reading_material(effective_world_package)
         # 包自带阅读材料优先；只有在明确 opt-in 且包没有声明时才用主题+seed 的本地分页读物。
@@ -1083,10 +1281,16 @@ def _ensure_instance(root: Path, *, authority: Optional[Path] = None,
             world_package=effective_world_package,
             lived_needs=effective_lived_needs)
         prepared["package_reading_material"] = reading
+        _update_first_prepare_stage(root, "prepared")
     finally:
         if tmp_hatched_base is not None:
             import shutil
             shutil.rmtree(tmp_hatched_base, ignore_errors=True)
+
+    # The instance now exists on disk (prepare_demo writes instance.json before
+    # returning); from here on a retry takes the managed-instance path, so the
+    # first-prepare transaction is complete.
+    _clear_first_prepare(root)
 
     package_identity = dict(prepared.get("world_package") or {})
     body_dir = Path(str(prepared["world_home"])) / "data" / "body"
@@ -1152,6 +1356,8 @@ def _ensure_instance(root: Path, *, authority: Optional[Path] = None,
         "config": _managed_config(root),
         "phone": phone_service.load_instance(root),
     }
+    if recovered_root is not None:
+        out_new["recovered_interrupted_root"] = str(recovered_root)
     if ring_unlock_receipt is not None:
         out_new["ring_unlocks"] = ring_unlock_receipt
     if starter_matter_receipt is not None:
@@ -1159,6 +1365,291 @@ def _ensure_instance(root: Path, *, authority: Optional[Path] = None,
     if extended_bootstrap is not None:
         out_new["extended_living_siblings"] = extended_bootstrap
     return out_new
+
+
+# ---------------------------------------------------------------------------------------------
+# explicit native adoption of one offline migrated snapshot
+# ---------------------------------------------------------------------------------------------
+
+SCHEMA_ADOPT = "nyairo.day.adopt.v1"
+_MEMORY_OWNER_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+
+def _adopt_day_root(source: Path) -> Path:
+    """``<archive>/day`` when present, else the archive root itself if it *is* a day root."""
+
+    if (source / "day" / "one-day").is_dir():
+        return source / "day"
+    if (source / "one-day").is_dir():
+        return source
+    raise RuntimeError("ADOPT_SOURCE_LAYOUT_UNKNOWN")
+
+
+def _adopt_first(environment: Mapping[str, Any], names: tuple[str, ...]) -> Optional[str]:
+    for name in names:
+        value = str(environment.get(name) or "").strip()
+        if value:
+            return value
+    return None
+
+
+def _adopt_inside(path: Path, root: Path) -> bool:
+    try:
+        return path.resolve().is_relative_to(root.resolve())
+    except (OSError, ValueError):
+        return False
+
+
+def _adopt_source_volumes(source: Path, world_package: str) -> dict[str, Any]:
+    """Verify the frozen offline volumes *before* a single byte lands in the target.
+
+    The source is read-only and its recorded WSL paths/processes/endpoints are never used:
+    only the four governance files, the world state the owner actually wrote, and the owner
+    name are read.  A source that is still writable (WAL/SHM) or claims to be running is
+    refused rather than copied half-way.
+    """
+
+    from components.phone import demo, life as phone_life
+
+    day = _adopt_day_root(source)
+    one_day = day / "one-day"
+    authority_dir = source / "day-memory-authority"
+    if not authority_dir.is_dir():
+        authority_dir = day.parent / "day-memory-authority"
+    volumes: dict[str, Path] = {
+        "evidence": one_day / "life" / "memory" / "evidence.db",
+        "controls": one_day / "life" / "memory" / "controls.db",
+        "authority": authority_dir / "authority.db",
+        "floor": authority_dir / "authority.db.floor.json",
+        "world_state": one_day / "world-home" / "data" / "world" / "world_state.json",
+        "world_timeline": one_day / "world-home" / "data" / "world" / "world_timeline.json",
+    }
+    for label, path in volumes.items():
+        if not path.is_file():
+            raise RuntimeError("ADOPT_SOURCE_MISSING:%s" % label)
+    for label in ("evidence", "controls", "authority"):
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(str(volumes[label]) + suffix)
+            if sidecar.exists():
+                raise RuntimeError("ADOPT_SOURCE_NOT_FROZEN:%s%s" % (label, suffix))
+    record = _read_json(day / "run" / RECORD_NAME)
+    if str(record.get("status") or "").strip().upper() == "RUNNING":
+        raise RuntimeError("ADOPT_SOURCE_MAY_BE_RUNNING")
+
+    try:
+        package_dir = demo.resolve_world_package(world_package)
+        identity = demo.world_package_identity(package_dir)
+    except demo.PhoneDemoError as exc:
+        raise RuntimeError(str(exc)) from exc
+    state = _read_json(volumes["world_state"])
+    world_id = str(identity.get("world_id") or "")
+    if str(state.get("world_id") or "") != world_id:
+        raise RuntimeError("ADOPT_WORLD_ID_MISMATCH:source=%s package=%s"
+                           % (state.get("world_id"), world_id))
+    location = state.get("location")
+    if not isinstance(location, Mapping) or not str(location.get("place_id") or ""):
+        raise RuntimeError("ADOPT_WORLD_LOCATION_MISSING")
+
+    nested = _read_json(one_day / "instance.json")
+    environment = nested.get("environment") if isinstance(nested, Mapping) else None
+    environment = dict(environment) if isinstance(environment, Mapping) else {}
+    names = phone_life.memory_env_names()
+    owner = _adopt_first(environment, names["owner"]) or phone_life.MEMORY_DEFAULT_OWNER
+    if not _MEMORY_OWNER_RE.match(owner):
+        raise RuntimeError("ADOPT_MEMORY_OWNER_INVALID")
+
+    probe_env = {
+        names["database"][0]: str(volumes["evidence"]),
+        names["controls"][0]: str(volumes["controls"]),
+        names["authority"][0]: str(volumes["authority"]),
+        names["authority_min_seq"][0]: "0",
+        names["owner"][0]: owner,
+    }
+    health = phone_life.check_memory(probe_env, phone={"subject": owner})
+    if str(health.get("status")) != "READY":
+        raise RuntimeError("ADOPT_MEMORY_UNHEALTHY:%s"
+                           % (health.get("reason") or health.get("status")))
+    return {
+        "day": day, "one_day": one_day, "volumes": volumes, "owner": owner,
+        "package_dir": package_dir, "package_identity": dict(identity),
+        "world_state": state, "health": health,
+    }
+
+
+def _adopt_copy(src: Path, dest: Path) -> None:
+    """Atomic file replace into a target that is known not to be running."""
+
+    import shutil
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(str(dest) + suffix)
+        if sidecar.exists():
+            sidecar.unlink()
+    temporary = dest.with_name(dest.name + ".adopt-%d.tmp" % os.getpid())
+    shutil.copyfile(src, temporary)
+    os.replace(temporary, dest)
+
+
+def _adopt_snapshot(source: Path, target: Path, world_package: str,
+                    authority: Optional[Path] = None, *,
+                    prepare_target: Optional[Any] = None) -> dict[str, Any]:
+    """Bind one already-migrated offline snapshot into a brand-new instance at ``target``.
+
+    Steps, in this order: verify the frozen source volumes and the explicitly named world
+    package; prepare a *new* root through the existing owner initialisation path
+    (``_ensure_instance``); only then atomically replace the fresh empty Memory/world files
+    with the verified originals and re-read the target with the same read-only probe.  The
+    source is never written to, and a non-empty or running target is refused untouched.
+    """
+
+    from components.phone import life as phone_life, service as phone_service
+
+    source = Path(source).expanduser()
+    target = Path(target).expanduser()
+    if not source.is_absolute():
+        raise RuntimeError("ADOPT_SOURCE_NOT_ABSOLUTE")
+    if not target.is_absolute():
+        raise RuntimeError("ADOPT_TARGET_NOT_ABSOLUTE")
+    if not source.is_dir():
+        raise RuntimeError("ADOPT_SOURCE_MISSING:root")
+    if target == source or source in target.parents or target in source.parents:
+        raise RuntimeError("ADOPT_PATH_OVERLAP")
+
+    snapshot = _adopt_source_volumes(source, world_package)
+
+    # A target is only ever a path that does not exist yet: never an existing live archive,
+    # never a non-empty directory, never a running root.
+    if _record_running(target):
+        raise RuntimeError("ADOPT_TARGET_RUNNING")
+    if _is_instance(target):
+        raise RuntimeError("ADOPT_TARGET_EXISTS")
+    if target.exists():
+        if not target.is_dir():
+            raise RuntimeError("ADOPT_TARGET_NOT_A_DIRECTORY")
+        if any(target.iterdir()):
+            raise RuntimeError("ADOPT_TARGET_NOT_EMPTY")
+        raise RuntimeError("ADOPT_TARGET_EXISTS")
+
+    if prepare_target is None:
+        def prepare_target() -> dict[str, Any]:
+            return _ensure_instance(target, authority=authority,
+                                    world_package=str(snapshot["package_dir"]))
+    prepared = prepare_target()
+    if not prepared.get("ok"):
+        memory = dict(prepared.get("memory") or {})
+        raise RuntimeError("ADOPT_TARGET_PREPARE_FAILED:%s"
+                           % (prepared.get("reason") or memory.get("reason")
+                              or memory.get("status") or "UNKNOWN"))
+    if _record_running(target):
+        raise RuntimeError("ADOPT_TARGET_RUNNING")
+
+    target_instance = phone_service.load_instance(target)
+    nested = _read_json(target / "one-day" / "instance.json")
+    environment = nested.get("environment") if isinstance(nested, Mapping) else None
+    environment = dict(environment) if isinstance(environment, Mapping) else {}
+    names = phone_life.memory_env_names()
+    dest_evidence = _adopt_first(environment, names["database"])
+    dest_controls = _adopt_first(environment, names["controls"])
+    dest_authority = _adopt_first(environment, names["authority"])
+    target_owner = _adopt_first(environment, names["owner"]) or phone_life.MEMORY_DEFAULT_OWNER
+    world_home = str(target_instance.get("world_home") or "").strip()
+    if not (dest_evidence and dest_controls and dest_authority and world_home):
+        raise RuntimeError("ADOPT_BINDING_INCOMPLETE")
+    if str(target_instance.get("world_id") or "") != str(
+            snapshot["package_identity"].get("world_id") or ""):
+        raise RuntimeError("ADOPT_TARGET_WORLD_MISMATCH")
+    if target_owner != snapshot["owner"]:
+        raise RuntimeError("ADOPT_MEMORY_OWNER_MISMATCH:source=%s target=%s"
+                           % (snapshot["owner"], target_owner))
+    for label, value in (("database", dest_evidence), ("controls", dest_controls),
+                         ("world_home", world_home)):
+        if not _adopt_inside(Path(value), target):
+            raise RuntimeError("ADOPT_BINDING_OUTSIDE_TARGET:%s" % label)
+    # The retained deletion authority is deliberately *outside* the instance business root,
+    # so it outlives a rollback of the instance; it must also not point into the read-only source.
+    if (_adopt_inside(Path(dest_authority), target)
+            or _adopt_inside(Path(dest_authority), source)):
+        raise RuntimeError("ADOPT_BINDING_OUTSIDE_TARGET:authority")
+
+    restored: list[str] = []
+
+    def restore(src: Path, dest: Path) -> None:
+        _adopt_copy(src, dest)
+        restored.append(str(dest))
+
+    world_dir = Path(world_home) / "data" / "world"
+    try:
+        restore(snapshot["volumes"]["evidence"], Path(dest_evidence))
+        restore(snapshot["volumes"]["controls"], Path(dest_controls))
+        restore(snapshot["volumes"]["authority"], Path(dest_authority))
+        restore(snapshot["volumes"]["floor"], Path(str(dest_authority) + ".floor.json"))
+        restore(snapshot["volumes"]["world_state"], world_dir / "world_state.json")
+        restore(snapshot["volumes"]["world_timeline"], world_dir / "world_timeline.json")
+    except OSError as exc:
+        raise RuntimeError("ADOPT_RESTORE_FAILED:%s: %s" % (type(exc).__name__, exc)) from exc
+
+    health = phone_life.check_memory(environment, phone=target_instance)
+    if str(health.get("status")) != "READY":
+        raise RuntimeError("ADOPT_VERIFY_FAILED:%s"
+                           % (health.get("reason") or health.get("status")))
+    restored_state = _read_json(world_dir / "world_state.json")
+    location = restored_state.get("location") if isinstance(restored_state, Mapping) else None
+    if (str(restored_state.get("world_id") or "")
+            != str(snapshot["package_identity"].get("world_id") or "")
+            or not isinstance(location, Mapping)
+            or not str(location.get("place_id") or "")):
+        raise RuntimeError("ADOPT_VERIFY_FAILED:world")
+
+    return {
+        "schema": SCHEMA_ADOPT,
+        "ok": True,
+        "status": "ADOPTED",
+        "source": str(source),
+        "target": str(target),
+        "created": True,
+        "llm_calls": 0,
+        "package": dict(snapshot["package_identity"]),
+        "world": {
+            "world_id": restored_state.get("world_id"),
+            "place_id": location.get("place_id"),
+            "area_id": location.get("area_id"),
+            "revision": restored_state.get("revision"),
+            "scene_id": (restored_state.get("scene") or {}).get("scene_id")
+            if isinstance(restored_state.get("scene"), Mapping) else None,
+        },
+        "memory": {
+            "status": health.get("status"),
+            "owner": health.get("owner"),
+            "life_outcomes": health.get("life_outcomes"),
+            "governance_healthy": health.get("governance_healthy"),
+            "authority_healthy": health.get("authority_healthy"),
+            "authority_seq": health.get("authority_seq"),
+            "database": dest_evidence,
+            "controls_database": dest_controls,
+            "authority_database": dest_authority,
+        },
+        "restored": restored,
+        "note": ("source and target are both explicit; the source is read-only and its recorded "
+                 "WSL paths/processes/endpoints were not used; a new root was prepared by this "
+                 "entry before the verified volumes were restored"),
+    }
+
+
+def _adopt_text(report: Mapping[str, Any]) -> str:
+    world = dict(report.get("world") or {})
+    memory = dict(report.get("memory") or {})
+    return "\n".join([
+        "旧档已绑定到新实例：%s" % report.get("target"),
+        "来源（只读）：%s" % report.get("source"),
+        "街区：%s（%s；位置 %s/%s，revision %s）"
+        % (world.get("world_id"), (report.get("package") or {}).get("name"),
+           world.get("area_id"), world.get("place_id"), world.get("revision")),
+        "Memory：%s（owner %s，M0 记录 %s，authority seq %s）"
+        % (memory.get("status"), memory.get("owner"), memory.get("life_outcomes"),
+           memory.get("authority_seq")),
+        "下一步：python3 scripts/nyairo_day.py start --root %s" % report.get("target"),
+    ])
 
 
 def _prepare_text(report: Mapping[str, Any]) -> str:
@@ -1171,6 +1662,9 @@ def _prepare_text(report: Mapping[str, Any]) -> str:
         lines.append("实例已准备好：%s" % root)
     else:
         lines.append("这个目录已经是实例：%s（没有重建、没有覆盖）" % root)
+    recovered = str(report.get("recovered_interrupted_root") or "").strip()
+    if recovered:
+        lines.append("上次首次准备被中断，原目录已完整保留到：%s（未删除、未覆盖）" % recovered)
     package = dict(config.get("world_package") or {})
     if package.get("world_id"):
         lines.append("街区：%s（%s）" % (package.get("name") or package.get("world_id"),
@@ -1205,6 +1699,27 @@ def _prepare_text(report: Mapping[str, Any]) -> str:
     else:
         lines.append("先修好 Memory（原因见上），再运行 start；实例目录不会再重建。")
     return "\n".join(lines)
+
+
+def cmd_adopt(args: argparse.Namespace) -> int:
+    """Bind one explicitly named offline migrated snapshot into one brand-new root."""
+
+    json_output = bool(getattr(args, "json", False))
+    authority = (Path(args.memory_authority).expanduser()
+                 if getattr(args, "memory_authority", None) else None)
+    if authority is not None and not authority.is_absolute():
+        return _refuse("MEMORY_AUTHORITY_PATH_REQUIRED", "删除底账要写绝对路径",
+                       as_json=json_output)
+    try:
+        report = _adopt_snapshot(
+            Path(args.source), Path(args.target), args.world_package, authority)
+    except Exception as exc:
+        return _refuse(_reason_of(exc), str(exc), as_json=json_output,
+                       extra={"source": str(getattr(args, "source", "")),
+                              "target": str(getattr(args, "target", "")),
+                              "llm_calls": 0})
+    _emit(report, as_json=json_output, text=None if json_output else _adopt_text(report))
+    return EXIT_OK
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -1256,12 +1771,88 @@ def _http_json(port: int, path: str, timeout: float = 2.0) -> dict[str, Any]:
     return dict(payload) if isinstance(payload, Mapping) else {}
 
 
-def _port_answers(port: int) -> bool:
+def _port_answers(port: int, timeout: float = 1.5) -> bool:
     try:
-        _http_json(port, "/api/phone/state", timeout=1.5)
+        _http_json(port, "/api/phone/state", timeout=timeout)
     except Exception:
         return False
     return True
+
+
+def _http_head_ok(port: int, path: str = READY_PROBE_PATH,
+                  timeout: float = 2.0) -> bool:
+    """One real HTTP ``HEAD`` answer from *this* instance's loopback endpoint.
+
+    A raw ``HTTPConnection`` to ``127.0.0.1`` is used instead of
+    ``urllib.request.urlopen`` so the probe never picks up proxy settings and
+    never follows a redirect; a non-2xx answer is rejected as-is.  The reply must
+    also carry the existing ``PhoneRequestHandler`` ``Server`` identity
+    (``chiyo-phone/0.4``, optionally with the stdlib's trailing version token)
+    so an arbitrary HTTP 200/3xx on the port is not mistaken for this instance.
+    No body is read and the public HTTP contract is unchanged.
+    """
+
+    connection = http.client.HTTPConnection("127.0.0.1", int(port), timeout=timeout)
+    try:
+        connection.request("HEAD", path)
+        response = connection.getresponse()
+        server = str(response.getheader("Server") or "")
+        # ``PhoneRequestHandler`` sets ``server_version="chiyo-phone/0.4"`` with an
+        # empty ``sys_version``; allow only an optional trailing stdlib version.
+        if server.split()[:1] != ["chiyo-phone/0.4"]:
+            return False
+        return 200 <= int(response.status) < 300
+    except Exception:
+        return False
+    finally:
+        connection.close()
+
+
+def _ready_generation(root: Path, *, port: int, nonce: str,
+                      allow_legacy_root: bool = False) -> bool:
+    """Is *this* start's own generation the one that published ready?
+
+    Both files are written by the serving process itself.  The ready file's
+    ``pid`` is the real serve PID (on the Windows install the ``Popen`` handle
+    may be a wrapper, so equality with it is never assumed).  The same root,
+    port, nonce and live PID must appear in both files; a stale ready file, an
+    empty file, or a foreign generation can never satisfy it.
+
+    ``allow_legacy_root`` is only for ``_record_running`` reading an *existing*
+    RUNNING record: an old candidate wrote ready v1 without ``root``.  The
+    runtime record must still name this exact root, and both files must agree on
+    schema, PID/liveness, nonce and port; an explicit conflicting ``ready.root``
+    is still rejected.  A fresh ``_wait_ready`` keeps this strict (default off),
+    so a new start must publish its own ``root``.
+    """
+
+    expected = str(nonce or "")
+    if not expected:
+        return False
+    root_text = str(root)
+    port_text = str(int(port))
+    ready = _read_json(_ready_path(root))
+    record = _read_json(_record_path(root))
+    if ready.get("schema") != SCHEMA_READY or record.get("schema") != SCHEMA_RECORD:
+        return False
+    if str(record.get("root") or "") != root_text:
+        return False
+    ready_root = ready.get("root")
+    if not ready_root:
+        if not allow_legacy_root:
+            return False
+    elif str(ready_root) != root_text:
+        return False
+    if str(ready.get("port")) != port_text or str(record.get("port")) != port_text:
+        return False
+    if str(ready.get("nonce") or "") != expected:
+        return False
+    if str(record.get("stop_nonce") or "") != expected:
+        return False
+    pid = ready.get("pid")
+    if str(record.get("pid")) != str(pid):
+        return False
+    return _pid_alive(pid)
 
 
 def _port_open(port: int) -> bool:
@@ -1274,8 +1865,24 @@ def _record_running(root: Path) -> dict[str, Any]:
     record = _read_json(_record_path(root))
     if not record or not _pid_alive(record.get("pid")):
         return {}
-    port = record.get("port")
-    if not _port_answers(int(port or 0)):
+    port = int(record.get("port") or 0)
+    if _IS_WINDOWS:
+        # Only a generation whose own ready file names the same root/port/pid/
+        # nonce is "ours"; a stale record or a foreign service on the same port
+        # is not.  An existing RUNNING record written by the previous candidate
+        # may carry a ready v1 without ``root``; accept that only here, with a
+        # correct runtime record root and every other identity field matching.
+        if not _ready_generation(root, port=port,
+                                 nonce=str(record.get("stop_nonce") or ""),
+                                 allow_legacy_root=True):
+            return {}
+        # The static route is enough to prove the endpoint answers; the slow
+        # business state projection is not rebuilt just to detect "running".
+        if not _http_head_ok(port, READY_PROBE_PATH,
+                             timeout=WINDOWS_READY_PROBE_SECONDS):
+            return {}
+    elif not _port_answers(port):
+        # POSIX keeps the original short state probe unchanged.
         return {}
     return record
 
@@ -5257,6 +5864,19 @@ def _start_v03_clock_heartbeat(
     return worker
 
 
+def _watch_stop_request(root: Path, stop: threading.Event, nonce: str) -> None:
+    """Stop this serve when *its own* stop request (same pid + nonce) appears."""
+
+    path = _stop_request_path(root)
+    while not stop.is_set():
+        record = _read_json(path)
+        if (record and str(record.get("pid")) == str(os.getpid())
+                and str(record.get("nonce")) == nonce):
+            stop.set()
+            return
+        time.sleep(0.2)
+
+
 def _serve_forever(root: Path, port: int, *, room_living: bool = False,
                    world_gate: str = DEFAULT_WORLD_GATE,
                    ambient_events: bool = False,
@@ -5277,10 +5897,17 @@ def _serve_forever(root: Path, port: int, *, room_living: bool = False,
             except (OSError, ValueError):
                 pass
 
+    stop_nonce = _stop_nonce()
+    if os.name == "nt" and stop_nonce:
+        threading.Thread(target=_watch_stop_request, args=(root, stop, stop_nonce),
+                         daemon=True).start()
+
     def _on_ready(announcement: Mapping[str, Any]) -> None:
         _write_json(_ready_path(root), {
-            "schema": SCHEMA_READY, "pid": os.getpid(), "port": int(announcement["port"]),
+            "schema": SCHEMA_READY, "root": str(root), "pid": os.getpid(),
+            "port": int(announcement["port"]),
             "url": announcement.get("url"), "ready_at": _now_iso(),
+            "nonce": stop_nonce,
         })
         # The foreground process owns the same bounded service record as the
         # background one, so status can see it and a later stop can close it
@@ -5293,6 +5920,7 @@ def _serve_forever(root: Path, port: int, *, room_living: bool = False,
             "world_gate": str(world_gate), "world_actions": str(world_gate) != "off",
             "ambient_events": bool(ambient_events),
             "foreground": True,
+            "stop_nonce": stop_nonce,
             "log": str(_log_path(root)),
         })
         sys.stdout.write("服务就绪，尚未开始自主活动。\n")
@@ -5353,6 +5981,24 @@ def _serve_forever(root: Path, port: int, *, room_living: bool = False,
     return EXIT_OK
 
 
+def _background_environment(base: Optional[Mapping[str, str]] = None) -> dict[str, str]:
+    """后台 serve 子进程的启动环境；Windows 上强制 UTF-8 模式。
+
+    父入口由调用方用 ``-X utf8`` 启动，但那个命令行开关不会传给这里拉起的
+    后台子进程。英文 Windows 的默认 charmap（cp1252/GBK）会让子进程打印中文
+    日志时抛 ``UnicodeEncodeError``，日志停在 ``{"ok": true}`` 之后、端口起不来。
+    这里覆盖继承来的 ``PYTHONUTF8``（即便父环境设成 ``0``），只影响这一个后台
+    子进程；Linux/WSL、父进程和普通系统环境保持原样。
+    """
+    child_env = dict(os.environ if base is None else base)
+    if _IS_WINDOWS:
+        # 两个都设：PYTHONUTF8 关掉 locale 回退，PYTHONIOENCODING 盖过任何从父进程
+        # 继承来的旧 IO 编码（它优先于 PYTHONUTF8，实测 cp1252 会再次压回 charmap）。
+        child_env["PYTHONUTF8"] = "1"
+        child_env["PYTHONIOENCODING"] = "utf-8"
+    return child_env
+
+
 def _spawn_background(root: Path, port: int, *, room_living: bool = False,
                       world_gate: str = DEFAULT_WORLD_GATE,
                       ambient_events: bool = False,
@@ -5370,7 +6016,7 @@ def _spawn_background(root: Path, port: int, *, room_living: bool = False,
         command.append("--ambient-events")
     if v03_clock_interval is not None:
         command.extend(["--v03-clock-interval", str(float(v03_clock_interval))])
-    child_env = dict(os.environ)
+    child_env = _background_environment()
     child_env.setdefault("NYAIRO_V02_CONTROL_ROOT", str(_default_v02_control_root(root)))
     try:
         child = subprocess.Popen(
@@ -5385,19 +6031,48 @@ def _spawn_background(root: Path, port: int, *, room_living: bool = False,
         "room_living": bool(room_living), "world_gate": str(world_gate),
         "world_actions": str(world_gate) != "off",
         "ambient_events": bool(ambient_events),
+        "stop_nonce": _stop_nonce(child_env),
         "log": str(log_path),
     })
     return child, str(log_path)
 
 
-def _wait_ready(child: Optional[subprocess.Popen], root: Path, port: int) -> bool:
+def _wait_ready(child: Optional[subprocess.Popen], root: Path, port: int,
+                nonce: Optional[str] = None) -> bool:
+    """Wait (bounded) for *this* start to become ready.
+
+    POSIX keeps the existing short state probe.  Native Windows uses the
+    identity handshake instead: the serving process must have published its own
+    ready/runtime record for this root, port and per-start nonce with a live
+    serve PID, *and* the bound loopback endpoint must answer one real
+    lightweight HTTP request.  An open port, an empty file, a stale nonce or a
+    foreign HTTP service therefore cannot pass.
+    """
+
+    expected = _stop_nonce() if nonce is None else str(nonce or "")
     deadline = time.monotonic() + READY_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
-        if _port_answers(port):
+        if _IS_WINDOWS:
+            if (child is None or child.poll() is None) and _ready_generation(
+                    root, port=port, nonce=expected):
+                # Identity is not enough: prove the endpoint really answers.
+                probe_timeout = min(WINDOWS_READY_PROBE_SECONDS,
+                                    deadline - time.monotonic())
+                if probe_timeout > 0 and _http_head_ok(
+                        port, READY_PROBE_PATH, timeout=probe_timeout):
+                    # A handshake that only wins because the spawned child just
+                    # exited is a race, not readiness.
+                    if child is not None and child.poll() is not None:
+                        return False
+                    return True
+        elif _port_answers(port, timeout=1.5):
             return True
         if child is not None and child.poll() is not None:
             return False
-        time.sleep(0.5)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(0.5, remaining))
     return False
 
 
@@ -5482,12 +6157,43 @@ def _cleanup_stale_supply_sockets(root: Path) -> list[str]:
     return removed
 
 
+def _windows_supply_available() -> tuple[bool, str]:
+    """Whether the Life Supply owner can even be imported on this platform.
+
+    The day service starts Supply before World/Body.  Checking the real import
+    keeps a missing owner dependency as a named refusal and leaves the directory
+    untouched.  With the Windows fencing/pipe port in place this precheck passes;
+    if a future change breaks the owner's import it still refuses before preparing.
+    """
+
+    supply_root = REPO_ROOT / "components" / "supply"
+    if str(supply_root) not in sys.path:
+        sys.path.insert(0, str(supply_root))
+    try:
+        import lifesupply.fencing  # noqa: F401
+    except Exception as exc:  # noqa: BLE001 - any import failure is the refusal
+        return False, "%s: %s" % (type(exc).__name__, exc)
+    return True, ""
+
+
 def cmd_start(args: argparse.Namespace) -> int:
-    if os.name != "posix":
+    if os.name not in ("posix", "nt"):
         return _refuse("PLATFORM_UNSUPPORTED",
-                       "这个入口在 WSL/Linux 上运行；Windows 原生没有 Life 需要的 POSIX 能力。")
+                       "这个入口在 WSL/Linux 或 Windows 原生上运行。")
+    if os.name == "nt":
+        available, detail = _windows_supply_available()
+        if not available:
+            return _refuse(
+                "PLATFORM_UNSUPPORTED",
+                "Life Supply owner 仍依赖 POSIX（%s）；日常服务在原生 Windows 上先停在 Supply。"
+                % detail,
+                text="这个入口在 WSL/Linux 上运行；Windows 原生没有 Life 需要的 POSIX 能力"
+                     "（Life Supply：%s）。" % detail)
     root = Path(args.root).expanduser()
     json_output = bool(getattr(args, "json", False))
+    # One bounded stop credential per start.  Native Windows uses it instead of a
+    # signal; POSIX ignores it.
+    os.environ[STOP_NONCE_ENV] = secrets.token_hex(16)
     running = _record_running(root)
     if running:
         _emit(running, as_json=json_output,
@@ -5599,6 +6305,49 @@ def _own_service(pid: Any, root: Path) -> bool:
     return "nyairo_day.py" in text and "_serve" in text and str(root) in text
 
 
+def _stop_windows(root: Path, record: Mapping[str, Any], pid: int, *,
+                  json_output: bool) -> int:
+    """Ask this generation's serve to stop through its own nonce, never by killing a pid.
+
+    The ready file is written by the serving process itself; a matching pid + nonce
+    proves the record still names *our* live serve.  Anything else refuses instead
+    of guessing (pid reuse, an old record, a foreign process).
+    """
+
+    nonce = str(record.get("stop_nonce") or "")
+    ready = _read_json(_ready_path(root))
+    if (not nonce or str(ready.get("pid")) != str(pid)
+            or str(ready.get("nonce") or "") != nonce):
+        return _refuse("STOP_REFUSED",
+                       "记录里的进程不是本入口为这个目录启动的，不会去动它。",
+                       as_json=json_output)
+    _write_json(_stop_request_path(root), {
+        "schema": "nyairo.day.stop.v1", "pid": int(pid), "nonce": nonce,
+        "requested_at": _now_iso(),
+    })
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline and _pid_alive(pid):
+        time.sleep(0.3)
+    alive = _pid_alive(pid)
+    record = dict(record)
+    record.update({"status": "STOP_REQUESTED" if alive else "STOPPED",
+                   "stopped_at": _now_iso()})
+    _write_json(_record_path(root), record)
+    try:
+        _stop_request_path(root).unlink()
+    except OSError:
+        pass
+    if alive:
+        return _refuse("STOP_TIMEOUT",
+                       "已经发出停止请求，但进程 30 秒内还没退出；过一会儿再看 status。",
+                       as_json=json_output)
+    _cleanup_stale_supply_sockets(root)
+    _emit(record, as_json=json_output,
+          text="已停止。材料和记录都在，不会重置。\n"
+               "下次继续：python3 scripts/nyairo_day.py start --root %s" % root)
+    return EXIT_OK
+
+
 def cmd_stop(args: argparse.Namespace) -> int:
     root = Path(args.root).expanduser()
     json_output = bool(getattr(args, "json", False))
@@ -5615,6 +6364,8 @@ def cmd_stop(args: argparse.Namespace) -> int:
         _emit(record, as_json=json_output,
               text="服务已经不在了。下次继续：python3 scripts/nyairo_day.py start --root %s" % root)
         return EXIT_OK
+    if os.name == "nt":
+        return _stop_windows(root, record, int(pid), json_output=json_output)
     if record.get("foreground") and not _own_service(pid, root):
         return _refuse("FOREGROUND_NEEDS_CTRL_C",
                        "the recorded service runs in the foreground",
@@ -6131,9 +6882,14 @@ def cmd_import(args: argparse.Namespace) -> int:
 
 
 def cmd_run_day(args: argparse.Namespace) -> int:
-    if os.name != "posix":
+    # Native Windows is a supported runtime for this one explicit, bounded segment: the same
+    # ``live_day.run_segment`` chain that passed the native timeline/memory smoke runs here.
+    # Every other guard stays exactly where it was (explicit --live-model, instance, both
+    # bounds, provider configuration, the persisted switch/ceiling).  Only the blanket
+    # POSIX-only refusal is narrowed; POSIX behaviour is unchanged.
+    if os.name not in ("posix", "nt"):
         return _refuse("PLATFORM_UNSUPPORTED",
-                       "这个入口在 WSL/Linux 上运行；Windows 原生没有 Life 需要的 POSIX 能力。")
+                       "这个入口在 WSL/Linux 或 Windows 原生上运行。")
     root = Path(args.root).expanduser()
     json_output = bool(getattr(args, "json", False))
     if not getattr(args, "live_model", False):
@@ -6299,6 +7055,20 @@ def build_parser() -> argparse.ArgumentParser:
     _add_creation_options(init)
     init.add_argument("--json", action="store_true")
     init.set_defaults(handler=cmd_init)
+
+    adopt = sub.add_parser(
+        "adopt",
+        help="把一个明确的离线迁移旧档绑定进一个全新的本入口实例（源与目标必须显式给出）")
+    adopt.add_argument("--source", required=True,
+                       help="只读的离线迁移旧档根（含 day/one-day 与 day-memory-authority）")
+    adopt.add_argument("--target", required=True,
+                       help="全新的实例目录（必须不存在；不会覆盖任何既有实例）")
+    adopt.add_argument("--world-package", required=True, dest="world_package",
+                       help="显式给出的世界包目录或包名；其 world_id 必须与旧档世界状态一致")
+    adopt.add_argument("--memory-authority", default=None, dest="memory_authority",
+                       help="可选的 Memory 删除底账路径；必须在目标实例目录之外（默认在同级目录）")
+    adopt.add_argument("--json", action="store_true")
+    adopt.set_defaults(handler=cmd_adopt)
 
     start = sub.add_parser("start", help="启动手机与 Supply/World 服务（默认不发模型请求）")
     start.add_argument("--root", required=True)

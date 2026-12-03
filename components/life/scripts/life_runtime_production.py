@@ -64,6 +64,7 @@ import agency_decision_ag1 as ag1
 import candidate_sources_ag0 as ag0
 import life_integration_ag2 as ag2
 import result_settlement_ar1 as ar1
+import win_private_dir as wpd
 
 #: The versioned install root this release lives under.
 INSTALL_ROOT = Path(os.environ.get('CHIYO_LIFE_INSTALL_ROOT') or "./data/life")
@@ -211,6 +212,12 @@ def assert_no_test_support_imported() -> dict[str, Any]:
     return {"offenders": offenders, "tests_support_imports": len([o for o in offenders if o.startswith("support")])}
 
 
+def _posix_mode_is_private(mode: int) -> bool:
+    """The original POSIX permission rule, kept exact and testable on any host."""
+
+    return (mode & 0o777) == 0o700
+
+
 def resolve_state_root(state_root: Path | str | None = None, *, install_root=None) -> Path:
     """Resolve and vet the Life production state root. Fail closed."""
     root = Path(state_root or DEFAULT_STATE_ROOT).expanduser().resolve()
@@ -224,9 +231,26 @@ def resolve_state_root(state_root: Path | str | None = None, *, install_root=Non
         raise ProductionRootRejected(
             f"refused: {root} is outside the Life Runtime install root {install}"
         )
+    if os.name == "nt":
+        # Native Windows synthesizes 0o777 for every directory and has no POSIX permission
+        # bits, so the equivalent proof is the directory's actual NTFS DACL.  A brand-new
+        # directory is created with mode 0o700 (Python 3.13 gives it a protected DACL that
+        # grants only this user, SYSTEM and Administrators); an existing directory is only
+        # inspected -- this function never rewrites an ACL.  Unreadable security
+        # descriptors and any cross-user grant are refused, never treated as "no POSIX mode,
+        # therefore anything goes".
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            wpd.assert_private_ntfs_directory(root)
+        except wpd.PrivateDirectoryRejected as exc:
+            raise ProductionRootRejected(
+                f"refused: {root} is not a private NTFS directory ({exc.reason})"
+            ) from exc
+        return root
     root.mkdir(parents=True, exist_ok=True)
+    # POSIX keeps the exact bit check: these bits are real there.
     mode = root.stat().st_mode & 0o777
-    if mode != 0o700:
+    if not _posix_mode_is_private(mode):
         raise ProductionRootRejected(f"refused: {root} has mode {oct(mode)}, expected 0o700")
     return root
 

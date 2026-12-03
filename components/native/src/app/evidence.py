@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-import fcntl
+from .file_lock import lock as _file_lock, unlock as _file_unlock
 import hashlib
 import json
 import logging
@@ -713,26 +713,26 @@ class MetricsStore:
     def increment(self, key: str, amount: int = 1) -> None:
         with self.lock_path.open("a+", encoding="utf-8") as lock:
             os.chmod(self.lock_path, 0o600)
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            _file_lock(lock)
             data = self._read()
             data[key] = data.get(key, 0) + amount
             self._write(data)
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            _file_unlock(lock)
 
     def set_value(self, key: str, value: int) -> None:
         with self.lock_path.open("a+", encoding="utf-8") as lock:
             os.chmod(self.lock_path, 0o600)
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            _file_lock(lock)
             data = self._read()
             data[key] = int(value)
             self._write(data)
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            _file_unlock(lock)
 
     def snapshot(self) -> dict[str, int]:
         with self.lock_path.open("a+", encoding="utf-8") as lock:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_SH)
+            _file_lock(lock, shared=True)
             data = self._read()
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            _file_unlock(lock)
             return data
 
 
@@ -758,12 +758,12 @@ class RetrySpool:
     def queue(self, event: EvidenceEvent, error: str) -> None:
         with self.lock_path.open("a+", encoding="utf-8") as lock:
             os.chmod(self.lock_path, 0o600)
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            _file_lock(lock)
             self._append_line(
                 self.pending_path,
                 {"event": event.to_dict(), "queued_at": utc_now(), "error": error},
             )
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            _file_unlock(lock)
 
     def _records(self) -> list[dict[str, Any]]:
         if not self.pending_path.exists():
@@ -798,7 +798,7 @@ class RetrySpool:
     def mark_committed(self, event: EvidenceEvent, status: str) -> None:
         with self.lock_path.open("a+", encoding="utf-8") as lock:
             os.chmod(self.lock_path, 0o600)
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            _file_lock(lock)
             self._append_line(
                 self.committed_path,
                 {
@@ -809,7 +809,7 @@ class RetrySpool:
                     "committed_at": utc_now(),
                 },
             )
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            _file_unlock(lock)
 
     def pending_count(self) -> int:
         return len(self.pending_records())

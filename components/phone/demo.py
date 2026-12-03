@@ -15,7 +15,9 @@
 """
 from __future__ import annotations
 
+import calendar
 import json
+import math
 import os
 import re
 import secrets
@@ -33,6 +35,17 @@ from . import service as phone_service
 
 REPO_ROOT = phone_service.REPO_ROOT
 CLI_SCRIPT = REPO_ROOT / "scripts" / "phone.py"
+
+# The World/Body owner endpoint is a named pipe on native Windows; the same module
+# projects the local-owner identity used by the binding documents.
+_WORLD_SERVICE = REPO_ROOT / "components" / "world" / "service"
+if str(_WORLD_SERVICE) not in sys.path:
+    sys.path.insert(0, str(_WORLD_SERVICE))
+import win_owner_pipe  # noqa: E402
+
+# Native-Windows process evidence (argv / owner SID / creation time / handle-bound stop).
+# POSIX keeps proving ownership with ``/proc``; this module is only exercised on Windows.
+from . import win_process  # noqa: E402
 
 SUBJECT = "chiyo"
 DEFAULT_SEED = 929711
@@ -305,7 +318,7 @@ def supply_socket_for(root: Path, generation: str) -> Path:
 def _supply_child(root: Path, *, writer_instance: str, generation: str) -> ChildService:
     socket_path = supply_socket_for(root, generation)
     data_root = root.joinpath(*SUPPLY_DATA_RELATIVE)
-    uid = str(os.geteuid())
+    uid = str(win_owner_pipe.local_owner_uid())
     environment = _child_environment({
         "LIFE_SUPPLY_SOCKET": str(socket_path),
         "LIFE_SUPPLY_DATA_ROOT": str(data_root),
@@ -358,6 +371,8 @@ def retire_socket(path: Path, generation: str) -> Optional[Path]:
 
 
 def _proc_argv(pid: Any) -> list[str]:
+    if win_process.IS_WINDOWS:
+        return win_process.process_command_line(pid) or []
     try:
         raw = Path("/proc/%d/cmdline" % int(pid)).read_bytes()
     except (OSError, TypeError, ValueError):
@@ -366,6 +381,8 @@ def _proc_argv(pid: Any) -> list[str]:
 
 
 def _proc_uid(pid: Any) -> Optional[int]:
+    if win_process.IS_WINDOWS:
+        return win_process.process_owner_uid(pid)
     try:
         return int(Path("/proc/%d" % int(pid)).stat().st_uid)
     except (OSError, TypeError, ValueError):
@@ -379,6 +396,9 @@ def _pid_alive(pid: Any) -> bool:
         return False
     if value <= 0:
         return False
+    if win_owner_pipe.IS_WINDOWS:
+        # ``os.kill(pid, 0)`` would terminate the process on Windows.
+        return win_owner_pipe.process_alive(value)
     try:
         # A zombie still answers ``kill(pid, 0)`` but holds no lock and can do no work.
         # ``/proc/<pid>/stat`` says so explicitly; the fallback below is for non-Linux.
@@ -397,17 +417,143 @@ def _pid_alive(pid: Any) -> bool:
     return True
 
 
-def _argv_option(argv: list[str], option: str, value: str) -> bool:
+def _argv_option(argv: list[str], option: str, value: str,
+                 *, normalize_path: bool = False) -> bool:
     if not value:
         return False
-    return any(argv[index] == option and argv[index + 1] == value
+    def _same(item: str) -> bool:
+        if item == value:
+            return True
+        if not normalize_path:
+            return False
+        try:
+            return (os.path.normcase(os.path.abspath(item))
+                    == os.path.normcase(os.path.abspath(value)))
+        except (OSError, ValueError):
+            return False
+    return any(argv[index] == option and _same(argv[index + 1])
                for index in range(len(argv) - 1))
 
 
+_SERVE_SCRIPTS = ("usable_day.py", "nyairo_day.py", "phone.py")
+
+
+def _argv_is_our_serve(argv: list[str], root: Path) -> bool:
+    """Whether *argv* is one of the real serve entrypoints for *root*.
+
+    Recognises ``usable_day.py serve``, ``nyairo_day.py _serve`` and ``phone.py serve``.  On
+    Windows the recorded root and the ``--root``/``--instance`` argument are compared as
+    normalised absolute paths, since the marker and the child's own serialisation can differ in
+    case / separators.
+    """
+
+    if not argv:
+        return False
+    is_serve = (("serve" in argv) or ("_serve" in argv)) and any(
+        str(part).endswith(_SERVE_SCRIPTS) for part in argv)
+    if not is_serve:
+        return False
+    text_root = str(root)
+    normalize = win_process.IS_WINDOWS
+    return (_argv_option(argv, "--root", text_root, normalize_path=normalize)
+            or _argv_option(argv, "--instance", text_root, normalize_path=normalize))
+
+
 def _pid_is_our_serve(pid: Any, root: Path) -> bool:
-    argv = _proc_argv(pid)
-    return (any(part.endswith("usable_day.py") for part in argv)
-            and "serve" in argv and _argv_option(argv, "--root", str(root)))
+    """Whether *pid* is a live serve entry for *root* (a marker's ``pid`` that is still up)."""
+
+    return _argv_is_our_serve(_proc_argv(pid), root)
+
+
+def _parse_started_at(value: Any) -> Optional[float]:
+    """``phone.serve.json`` ``started_at`` -> unix seconds, or ``None`` if unusable."""
+
+    try:
+        return float(calendar.timegm(time.strptime(str(value), "%Y-%m-%dT%H:%M:%SZ")))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _created_no_later_than_marker(created_at: Optional[float],
+                                  started_at_second: Optional[float]) -> bool:
+    """Whether ``created_at`` is consistent with a child created *before* this marker.
+
+    ``phone.serve.json`` stores ``started_at`` truncated to the whole second and is written
+    only *after* both owners are ready, so a legitimate child was created strictly before the
+    write and its creation time floors to at most the marker's second:
+    ``floor(created_at) <= started_at_second``.  Comparing at that same whole-second precision
+    has no false negatives and excludes a pid reused in any *later* second (a newer
+    same-root/role instance) -- with no arbitrary padding.
+    """
+
+    if created_at is None or started_at_second is None:
+        return False
+    return math.floor(float(created_at)) <= int(started_at_second)
+
+
+def _reclaim_windows_child(name: str, pid: Any, kind: str, option: str, value: str,
+                           *, started_at: Optional[float]) -> Optional[dict[str, Any]]:
+    """Prove custody of one recorded Windows child, then stop it through the *same* handle.
+
+    Custody is: exact role token in its argv, the exact normalised socket / world-home path,
+    the same user SID, and a creation time no later than the generation marker's second -- the
+    last is the pid-reuse guard (a pid reused in a later second fails it).  A child that is
+    still *alive* but cannot be read/opened is refused by name, never treated as gone; only an
+    OS-confirmed exited pid is skipped.
+    """
+
+    status, evidence = win_process.probe_process(pid)
+    if status == win_process.PROBE_GONE:
+        # The OS says no live process owns this pid: nothing left to reclaim.
+        return None
+    if status != win_process.PROBE_ALIVE or evidence is None:
+        # A process may own this pid but could not be opened/verified (access denied, another
+        # user, a protected process).  That is *unknown*, not gone: refuse, and leave it running.
+        raise PhoneDemoError("PREVIOUS_CHILD_OWNERSHIP_UNVERIFIED:%s" % name)
+    try:
+        argv = evidence.command_line
+        verified = (
+            argv is not None
+            and kind in argv
+            and _argv_option(argv, option, value, normalize_path=True)
+            and bool(evidence.owner_sid)
+            and evidence.owner_sid == win_owner_pipe.current_user_sid_string()
+            and _created_no_later_than_marker(evidence.created_at, started_at)
+        )
+        if not verified:
+            raise PhoneDemoError("PREVIOUS_CHILD_OWNERSHIP_UNVERIFIED:%s" % name)
+        if not evidence.terminate_and_wait(CHILD_STOP_TIMEOUT):
+            # Never escalate or re-resolve by pid for a process this generation did not start.
+            raise PhoneDemoError("PREVIOUS_CHILD_STILL_ALIVE:%s" % name)
+    finally:
+        evidence.close()
+    return {"child": name, "pid": int(pid),
+            "how": "TERMINATE_VERIFIED_PREVIOUS_SERVE_GENERATION"}
+
+
+def _windows_previous_serve_state(pid: Any, root: Path) -> str:
+    """Classify the marker's recorded serve pid: ``running`` / ``gone`` / ``unverified`` / ``other``.
+
+    A live previous serve must stop the restart; a serve whose pid is alive but *unreadable* is
+    unknown and must also stop it (an unknown live serve is never a safe reclaim precondition).
+    Only an OS-confirmed exit (``gone``) or a readable, different process (``other``, a reused
+    pid) lets the restart proceed to reclaim the recorded children.
+    """
+
+    status, evidence = win_process.probe_process(
+        pid, access=win_process.PROCESS_QUERY_LIMITED_INFORMATION)
+    if status == win_process.PROBE_GONE:
+        return "gone"
+    if status != win_process.PROBE_ALIVE or evidence is None:
+        return "unverified"
+    try:
+        argv = evidence.command_line
+    finally:
+        evidence.close()
+    if argv is None:
+        # Alive, but its command line could not be read: cannot rule out that it is our serve.
+        return "unverified"
+    return "running" if _argv_is_our_serve(argv, root) else "other"
 
 
 def _reclaim_previous_generation(root: Path, instance: Mapping[str, Any]
@@ -432,7 +578,15 @@ def _reclaim_previous_generation(root: Path, instance: Mapping[str, Any]
     if not isinstance(record, Mapping) or str(record.get("instance") or "") != str(root):
         return []
     previous_pid = record.get("pid")
-    if _pid_alive(previous_pid) and _pid_is_our_serve(previous_pid, root):
+    if win_process.IS_WINDOWS:
+        # An unknown-but-live previous serve is not a safe reclaim precondition: a serve we can
+        # read and that is *our* serve, or one we could not read at all, both stop the restart.
+        state = _windows_previous_serve_state(previous_pid, root)
+        if state == "running":
+            raise PhoneDemoError("PREVIOUS_SERVE_STILL_RUNNING")
+        if state == "unverified":
+            raise PhoneDemoError("PREVIOUS_SERVE_UNVERIFIED")
+    elif _pid_alive(previous_pid) and _pid_is_our_serve(previous_pid, root):
         raise PhoneDemoError("PREVIOUS_SERVE_STILL_RUNNING")
 
     expected = {
@@ -441,6 +595,18 @@ def _reclaim_previous_generation(root: Path, instance: Mapping[str, Any]
     }
     children = record.get("children")
     children = children if isinstance(children, Mapping) else {}
+    if win_process.IS_WINDOWS:
+        # The marker's ``started_at`` is the only pid-reuse bound an already-produced record
+        # carries; without it a still-alive child is refused explicitly (bounded, no signal).
+        started_at = _parse_started_at(record.get("started_at"))
+        reclaimed_windows: list[dict[str, Any]] = []
+        for name in ("supply", "world"):
+            kind, option, value = expected[name]
+            row = _reclaim_windows_child(name, children.get(name), kind, option, value,
+                                         started_at=started_at)
+            if row is not None:
+                reclaimed_windows.append(row)
+        return reclaimed_windows
     reclaimed: list[dict[str, Any]] = []
     for name in ("supply", "world"):
         pid = children.get(name)
@@ -1093,7 +1259,7 @@ def _instance_payload(root: Path, prepared: Mapping[str, Any], *,
         "name": root.name,
         "mode": "local_owner",
         "subject": str(data["subject_id"]),
-        "local_owner_uid": int(os.geteuid()),
+        "local_owner_uid": int(win_owner_pipe.local_owner_uid()),
         "profile_home": str(root),
         "root": str(root),
         "world_home": str(world_home),
@@ -1175,7 +1341,7 @@ def serve_instance(
 
     root_path = Path(str(root)).expanduser().resolve()
     instance = phone_service.load_instance(root_path)
-    if int(instance.get("local_owner_uid", -1)) != int(os.geteuid()):
+    if int(instance.get("local_owner_uid", -1)) != int(win_owner_pipe.local_owner_uid()):
         raise PhoneDemoError("LOCAL_OWNER_UID_MISMATCH")
 
     # A previous serve that was killed hard can leave its two owners alive.  They hold the

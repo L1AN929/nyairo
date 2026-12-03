@@ -49,6 +49,11 @@ try:
 except ImportError:  # pragma: no cover - production is POSIX
     fcntl = None
 
+try:  # Windows equivalent of ``flock``: lock one byte of the same lock file.
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    msvcrt = None
+
 try:
     from . import world_control, world_journey
 except ImportError:  # pragma: no cover - 直接以脚本路径导入时的回退
@@ -326,30 +331,55 @@ def feature_gates(environment: Mapping[str, str]) -> dict[str, bool]:
 # ---------------------------------------------------------------------------
 
 
+def _lease_acquire(handle, *, blocking: bool) -> None:
+    """Exclusive lease lock: ``flock`` on POSIX, one-byte ``msvcrt`` lock on Windows."""
+    if fcntl is not None:
+        mode = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+        fcntl.flock(handle.fileno(), mode)
+        return
+    if msvcrt is None:  # pragma: no cover - neither backend
+        raise RunnerError("LEASE_UNAVAILABLE", "run lease requires a file-lock backend")
+    handle.seek(0, os.SEEK_END)
+    if handle.tell() == 0:
+        handle.write(b"\0")
+        handle.flush()
+    handle.seek(0)
+    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
+
+
+def _lease_release(handle) -> None:
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        return
+    if msvcrt is not None:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 @contextmanager
 def run_lease(hermes_home: Optional[Path | str]) -> Iterator[str]:
     """排它 run lease；已被占用时立刻抛 RunnerError（不等待）。"""
-    if fcntl is None:
-        raise RunnerError("LEASE_UNAVAILABLE", "run lease requires POSIX file locks")
+    if fcntl is None and msvcrt is None:
+        raise RunnerError("LEASE_UNAVAILABLE", "run lease requires a file-lock backend")
     path = lease_path(hermes_home)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+") as handle:
+    with path.open("a+b") as handle:
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _lease_acquire(handle, blocking=False)
         except OSError as exc:
             raise RunnerError("RUN_LEASE_HELD", "another runner holds the lease") from exc
         try:
             yield str(path)
         finally:
             try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                _lease_release(handle)
             except OSError:  # pragma: no cover - 解锁失败即进程退出释放
                 pass
 
 
 def probe_lease(hermes_home: Optional[Path | str]) -> str:
     """只读探测 lease 归属：held / free / unknown。**不创建任何文件。**"""
-    if fcntl is None:
+    if fcntl is None and msvcrt is None:
         return LIVENESS_UNKNOWN
     path = lease_path(hermes_home)
     try:
@@ -357,16 +387,23 @@ def probe_lease(hermes_home: Optional[Path | str]) -> str:
             return LIVENESS_FREE
     except OSError:
         return LIVENESS_UNKNOWN
+    # Windows 需要一个可写句柄才能加字节锁；空文件说明尚无（Windows）runner
+    # 写过锁字节，按 free 处理，且不写文件。
+    mode = "r" if fcntl is not None else "a+b"
     try:
-        handle = path.open("r")
+        handle = path.open(mode)
     except OSError:
         return LIVENESS_UNKNOWN
     try:
+        if fcntl is None:
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                return LIVENESS_FREE
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _lease_acquire(handle, blocking=False)
         except OSError:
             return LIVENESS_HELD
-        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        _lease_release(handle)
         return LIVENESS_FREE
     except OSError:  # pragma: no cover
         return LIVENESS_UNKNOWN

@@ -19,9 +19,16 @@ import json
 import os
 import pathlib
 import socket
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional
+
+try:  # the native-Windows owner transport (components/world/service/)
+    import win_owner_pipe
+except ImportError:  # pragma: no cover - flat/imported-from-bridge layouts
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+    import win_owner_pipe  # type: ignore[no-redef]
 
 SCHEMA_CLIENT = "world.body.gateway.client.v1"
 
@@ -197,16 +204,20 @@ class WorldBodyClient:
         started = time.monotonic()
         request = json.dumps({"command": command, "argument": argument}) + "\n"
         try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-                client.settimeout(limit)
-                client.connect(str(self.socket_path))
-                client.sendall(request.encode())
-                buffer = b""
-                while b"\n" not in buffer:
-                    chunk = client.recv(65536)
-                    if not chunk:
-                        break
-                    buffer += chunk
+            if os.name == "nt":
+                buffer = win_owner_pipe.call(
+                    self.socket_path, request.encode(), timeout=limit)
+            else:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    client.settimeout(limit)
+                    client.connect(str(self.socket_path))
+                    client.sendall(request.encode())
+                    buffer = b""
+                    while b"\n" not in buffer:
+                        chunk = client.recv(65536)
+                        if not chunk:
+                            break
+                        buffer += chunk
         except socket.timeout:
             return ClientResult(TIMEOUT, reason="socket_timeout",
                                 latency_ms=(time.monotonic() - started) * 1000)
