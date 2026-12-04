@@ -42,7 +42,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../style.css?v=20261129-v090-72">
+  <link rel="stylesheet" href="../style.css?v=20261204-v092-75">
   <link rel="icon" href="../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../assets/favicon-16.png">
@@ -1811,10 +1811,9 @@
       }
     }
   </style>
-  <link rel="stylesheet" href="../collage.css?v=20261129-v090-72">
-  <link rel="preload" as="image" href="../assets/collage/centerpiece.webp?v=20261125-v080-64" fetchpriority="high">
+  <link rel="stylesheet" href="../collage.css?v=20261204-v092-75">
 </head>
-<body class="ny-variant-topright ny-style-ink ny-lang-ja">
+<body class="ny-clean-home ny-lang-ja">
   <a href="#main-focus" id="skip-to-main" class="skip-link">本文へスキップ</a>
 
   <!-- ======================================================================
@@ -2036,7 +2035,7 @@
 
       <!-- Left-Aligned Sumi & Washi Editorial Hero -->
       <div class="ja-hero">
-        <a href="#weekly-release-bar" class="hero-kicker-pill" id="hero-release-pill">
+        <a href="docs/?doc=changelog" class="hero-kicker-pill" id="hero-release-pill">
           <span class="hero-kicker-dot" aria-hidden="true"></span>
           <span class="font-mono">v0.9.2</span>
           <span class="hero-kicker-sep" aria-hidden="true">·</span>
@@ -2049,7 +2048,7 @@
         </h1>
 
         <p class="ja-hero-subtitle">
-          ウィンドウを閉じても、向こうの時間は止まりません。名前や口調は自由に決められ、歩き回れる街と部屋、手元の PC に残る長期記憶、昼夜のリズムを備えたオープンソースの AI 個体フレームワークです。
+          ウィンドウを閉じても、向こうの時間は止まりません。部屋と街の暮らし、手元の PC に残る記憶を備えた AI 個体フレームワークです。
         </p>
 
         <div class="hero-cta-row">
@@ -2059,12 +2058,11 @@
             </svg>
             <span>Windows 版をダウンロード</span>
           </a>
-          <a href="#ja-downloads" class="magpie-btn-ghost">ターミナルで導入</a>
-          <a href="#ja-tryout" class="magpie-btn-ghost">30秒ブラウザ体験 ↓</a>
+          <a href="#ja-downloads" class="magpie-btn-ghost">その他の導入方法</a>
         </div>
 
         <p class="hero-meta-line">
-          バージョン 0.9.2 · 約 6.2 MB（管理者権限不要） · Apache-2.0 オープンソース · Windows 10/11（WSL 2・初回自動案内） &amp; Linux
+          v0.9.2 · 約 6.2 MB (管理者不要) · <a href="https://github.com/L1AN929/nyairo" target="_blank" rel="noopener noreferrer">Apache-2.0</a> · ローカル完結
         </p>
 
         <div class="hero-spec-rail" aria-label="主な特徴">
@@ -2128,35 +2126,35 @@
             <div class="stage-screen-wrap" id="stage-screen-wrap" role="button" tabindex="0" aria-label="クリックして高解像度 2x Retina 画面を拡大表示">
               <!-- Scene 0: Silent 60fps Walkthrough Video -->
               <div class="stage-scene is-active" data-scene-panel="0">
-                <video id="stage-video-dark" class="stage-video on-dark" muted loop playsinline preload="none" src="../assets/screenshots/desktop-demo-dark.mp4?v=20261118-v070-36" poster="../assets/screenshots/desktop-overview-dark.webp?v=20261118-v070-35" width="2560" height="1600" aria-label="nyairo 60fps 実機デモ：室内の姿勢変化、凪浦の道路マップ、ストリーミング対話、原稿の行単位差分"></video>
-                <video id="stage-video-light" class="stage-video on-light" muted loop playsinline preload="none" src="../assets/screenshots/desktop-demo-light.mp4?v=20261118-v070-36" poster="../assets/screenshots/desktop-overview-light.webp?v=20261118-v070-35" width="2560" height="1600" aria-label="nyairo 60fps 実機デモ：室内の姿勢変化、凪浦の道路マップ、ストリーミング対話、原稿の行単位差分"></video>
-                <img class="stage-reduced-still on-dark" src="../assets/screenshots/desktop-overview-dark.webp?v=20261118-v070-35" alt="nyairo デスクトップ概要：現在地・姿勢・生活状態" width="2560" height="1600" loading="lazy">
-                <img class="stage-reduced-still on-light" src="../assets/screenshots/desktop-overview-light.webp?v=20261118-v070-35" alt="nyairo デスクトップ概要：現在地・姿勢・生活状態" width="2560" height="1600" loading="lazy">
+                <video id="stage-video-dark" class="stage-video on-dark" muted loop playsinline preload="none" src="../assets/screenshots/desktop-demo-dark.mp4?v=20261204-v092-75" poster="../assets/screenshots/desktop-overview-dark.webp?v=20261204-v092-75" width="2560" height="1600" aria-label="nyairo v0.9.2 実機デモ：部屋のライブキャンバスと四季光影、町の歩行マップ、ストリーミング対話、共読ノート差分、ワールドエディタ"></video>
+                <video id="stage-video-light" class="stage-video on-light" muted loop playsinline preload="none" src="../assets/screenshots/desktop-demo-light.mp4?v=20261204-v092-75" poster="../assets/screenshots/desktop-overview-light.webp?v=20261204-v092-75" width="2560" height="1600" aria-label="nyairo v0.9.2 実機デモ：部屋のライブキャンバスと四季光影、町の歩行マップ、ストリーミング対話、共読ノート差分、ワールドエディタ"></video>
+                <img class="stage-reduced-still on-dark" src="../assets/screenshots/desktop-overview-dark.webp?v=20261204-v092-75" alt="nyairo デスクトップ概要：部屋のライブキャンバス、3 モード同居、ポケット端末と 24 時間スケジュール" width="2560" height="1600" loading="lazy">
+                <img class="stage-reduced-still on-light" src="../assets/screenshots/desktop-overview-light.webp?v=20261204-v092-75" alt="nyairo デスクトップ概要：部屋のライブキャンバス、3 モード同居、ポケット端末と 24 時間スケジュール" width="2560" height="1600" loading="lazy">
               </div>
               <!-- Scene 1: Overview -->
               <div class="stage-scene" data-scene-panel="1">
-                <img class="on-dark" src="../assets/screenshots/desktop-overview-dark.webp?v=20261118-v070-35" alt="nyairo ステータス画面：部屋での立ち位置、姿勢、クイック対話" width="2560" height="1600" loading="lazy">
-                <img class="on-light" src="../assets/screenshots/desktop-overview-light.webp?v=20261118-v070-35" alt="nyairo ステータス画面：部屋での立ち位置、姿勢、クイック対話" width="2560" height="1600" loading="lazy">
+                <img class="on-dark" src="../assets/screenshots/desktop-overview-dark.webp?v=20261204-v092-75" alt="nyairo 概要画面：部屋のライブキャンバス、3 モード同居、ポケット端末の 4 冊収納、24 時間スケジュール" width="2560" height="1600" loading="lazy">
+                <img class="on-light" src="../assets/screenshots/desktop-overview-light.webp?v=20261204-v092-75" alt="nyairo 概要画面：部屋のライブキャンバス、3 モード同居、ポケット端末の 4 冊収納、24 時間スケジュール" width="2560" height="1600" loading="lazy">
               </div>
               <!-- Scene 2: Town & Rooms + 4-Town Switcher -->
               <div class="stage-scene" data-scene-panel="2">
-                <img id="stage-world-img-dark" class="on-dark" src="../assets/screenshots/desktop-world-dark.webp?v=20261118-v070-35" alt="nyairo 街と部屋マップ：海辺の町・凪浦の道路網と店舗" width="2560" height="1600" loading="lazy">
-                <img id="stage-world-img-light" class="on-light" src="../assets/screenshots/desktop-world-light.webp?v=20261118-v070-35" alt="nyairo 街と部屋マップ：海辺の町・凪浦の道路網と店舗" width="2560" height="1600" loading="lazy">
+                <img id="stage-world-img-dark" class="on-dark" src="../assets/screenshots/desktop-world-dark.webp?v=20261204-v092-75" alt="nyairo 街と部屋マップ：海辺の町・凪浦の夕暮れ街並み、6 基の街灯、道路網と店舗" width="2560" height="1600" loading="lazy">
+                <img id="stage-world-img-light" class="on-light" src="../assets/screenshots/desktop-world-light.webp?v=20261204-v092-75" alt="nyairo 街と部屋マップ：海辺の町・凪浦の夕暮れ街並み、6 基の街灯、道路網と店舗" width="2560" height="1600" loading="lazy">
               </div>
               <!-- Scene 3: Streaming Talk -->
               <div class="stage-scene" data-scene-panel="3">
-                <img class="on-dark" src="../assets/screenshots/desktop-talk-dark.webp?v=20261118-v070-35" alt="nyairo ストリーミング対話、引用返信、行動レシート表示" width="2560" height="1600" loading="lazy">
-                <img class="on-light" src="../assets/screenshots/desktop-talk-light.webp?v=20261118-v070-35" alt="nyairo ストリーミング対話、引用返信、行動レシート表示" width="2560" height="1600" loading="lazy">
+                <img class="on-dark" src="../assets/screenshots/desktop-talk-dark.webp?v=20261204-v092-75" alt="nyairo ストリーミング対話、3 モード切替、引用返信と行動レシート表示" width="2560" height="1600" loading="lazy">
+                <img class="on-light" src="../assets/screenshots/desktop-talk-light.webp?v=20261204-v092-75" alt="nyairo ストリーミング対話、3 モード切替、引用返信と行動レシート表示" width="2560" height="1600" loading="lazy">
               </div>
               <!-- Scene 4: Drafts & Diff -->
               <div class="stage-scene" data-scene-panel="4">
-                <img class="on-dark" src="../assets/screenshots/desktop-notes-dark.webp?v=20261118-v070-35" alt="nyairo 共読本棚、共有原稿スナップショット、行単位の差分比較" width="2560" height="1600" loading="lazy">
-                <img class="on-light" src="../assets/screenshots/desktop-notes-light.webp?v=20261118-v070-35" alt="nyairo 共読本棚、共有原稿スナップショット、行単位の差分比較" width="2560" height="1600" loading="lazy">
+                <img class="on-dark" src="../assets/screenshots/desktop-notes-dark.webp?v=20261204-v092-75" alt="nyairo 共読本棚、版をまたぐ要約質問、原稿スナップショットと行単位の差分比較" width="2560" height="1600" loading="lazy">
+                <img class="on-light" src="../assets/screenshots/desktop-notes-light.webp?v=20261204-v092-75" alt="nyairo 共読本棚、版をまたぐ要約質問、原稿スナップショットと行単位の差分比較" width="2560" height="1600" loading="lazy">
               </div>
               <!-- Scene 5: World Editor -->
               <div class="stage-scene" data-scene-panel="5">
-                <img class="on-dark stage-editor-still" src="../assets/screenshots/desktop-editor-dark.webp?v=20261118-v070-37" alt="nyairo オフライン視覚マップエディタ：壁・扉・家具の配置とワールド出力" width="2880" height="1800" loading="lazy">
-                <img class="on-light stage-editor-still" src="../assets/screenshots/desktop-editor-light.webp?v=20261118-v070-37" alt="nyairo オフライン視覚マップエディタ：壁・扉・家具の配置とワールド出力" width="2880" height="1800" loading="lazy">
+                <img class="on-dark stage-editor-still" src="../assets/screenshots/desktop-editor-dark.webp?v=20261204-v092-75" alt="nyairo オフライン視覚マップエディタ 0.4：壁・扉・家具プロパティ編集とワールド検証出力" width="2880" height="1800" loading="lazy">
+                <img class="on-light stage-editor-still" src="../assets/screenshots/desktop-editor-light.webp?v=20261204-v092-75" alt="nyairo オフライン視覚マップエディタ 0.4：壁・扉・家具プロパティ編集とワールド検証出力" width="2880" height="1800" loading="lazy">
               </div>
             </div>
 
@@ -2173,19 +2171,19 @@
 
             <div class="stage-caption-grid" id="stage-captions">
               <div class="stage-caption-cell">
-                <span class="caption-label" id="cap-kicker-1">01 · 途切れない空間連続性</span>
-                <span class="caption-title" id="cap-title-1">机のランプから街角まで、瞬間移動せず歩いて向かう</span>
-                <p class="caption-text" id="cap-desc-1">姿勢の切り替え、道路グラフに沿った徒歩移動、店舗の営業時間や室内の棚・照明をリアルタイムに確認できます。</p>
+                <span class="caption-label" id="cap-kicker-1">01 · 部屋のライブキャンバス</span>
+                <span class="caption-title" id="cap-title-1">東窓の光影と四季の移ろいがポケット端末と画面連動</span>
+                <p class="caption-text" id="cap-desc-1">時間帯と季節で部屋の採光が変わり、机・寝台・キッチン・ラジオを直接クリック可能。ポケット端末では手紙・想い・アルバム・しおりを静かに保管します。</p>
               </div>
               <div class="stage-caption-cell">
-                <span class="caption-label" id="cap-kicker-2">02 · 立ち位置に根ざした対話</span>
-                <span class="caption-title" id="cap-title-2">いま立っている場所と手元の物から自然に始まる会話</span>
-                <p class="caption-text" id="cap-desc-2">直前の散歩、机の上のマグカップ、開いたままの原稿が会話の文脈にそのまま息づき、引用返信にも対応します。</p>
+                <span class="caption-label" id="cap-kicker-2">02 · 3モード同居と24h生活</span>
+                <span class="caption-title" id="cap-title-2">同じ部屋・遠隔チャット・作業台モードが真夜中まで自然に接続</span>
+                <p class="caption-text" id="cap-desc-2">「扉を開けて同居 / WeChat 遠隔 / 並走作業台」を切り替えながら、日付をまたぐ24時間作息や「今日は臨時休暇」にも対応します。</p>
               </div>
               <div class="stage-caption-cell">
-                <span class="caption-label" id="cap-kicker-3">03 · 共読本棚と行単位の差分</span>
-                <span class="caption-title" id="cap-title-3">同じ本にしおりを挟み、原稿の推敲履歴を並べて比較</span>
-                <p class="caption-text" id="cap-desc-3">読書メモや原稿の版管理スナップショットをローカルに蓄積。SOUL.md や日常対話は日本語でそのまま記述・利用できます。</p>
+                <span class="caption-label" id="cap-kicker-3">03 · 共読本棚と行単位差分</span>
+                <span class="caption-title" id="cap-title-3">同じ本にしおりを挟み、原稿改訂の前後差を並べて比較</span>
+                <p class="caption-text" id="cap-desc-3">版をまたいだノート照会や行単位差分をダーク／ライト両対応でローカル PC に保存。SOUL.md や日常対話も日本語のまま楽しめます。</p>
               </div>
             </div>
           </div>
@@ -2501,7 +2499,7 @@
       <section class="section-block" id="ja-capabilities" aria-labelledby="cap-heading">
         <div class="section-head" data-reveal>
           <div>
-            <div class="section-eyebrow">機能一覧 · v0.9.0</div>
+            <div class="section-eyebrow">機能一覧 · v0.9.2</div>
             <h2 class="section-title" id="cap-heading">静かな日常を支える、8つの実装済み機能。</h2>
             <p class="section-desc">誇張のない実働機能だけを収録。空間・物性・記憶・予算保護がひとつのローカル基盤で噛み合います。</p>
           </div>
@@ -2599,10 +2597,10 @@
               <span class="bento-icon" aria-hidden="true">
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
               </span>
-              <h3 class="bento-title">日次トークン上限 · マルチチャネル同期</h3>
-              <p class="bento-desc">バックグラウンドの自律起床は初期状態でオフになっており、1日あたりのトークン・リクエスト上限で厳密に保護。Windows・WeChat・Telegram・CLI で同じ相手と話せます。</p>
+              <h3 class="bento-title">24時間生活・5幕の願望・50k事前上限</h3>
+              <p class="bento-desc">24時間＆日またぎスケジュール、5幕で進む願望メインライン、日ごとに育つ空き地、1日 50,000 トークンの事前上限チェックを統合。Windows・WeChat・Telegram・CLI で同期できます。</p>
             </div>
-            <div class="bento-meta">DAILY BUDGET GATE · MULTI-SYNC</div>
+            <div class="bento-meta">24H RHYTHM · 5-ACT ARC · 50K CAP</div>
           </article>
         </div>
       </section>
@@ -2783,7 +2781,7 @@
                 </div>
                 <span class="byok-badge">推奨 · 管理者不要</span>
               </div>
-              <p class="dl-card-desc" style="margin-top:10px;">ユーザー領域へクリーンに導入され、WSL 2 環境のセットアップも画面上で案内。タスクトレイに静かに常駐します。</p>
+              <p class="dl-card-desc" style="margin-top:10px;">v0.9.2 本番リリースはユーザー領域へクリーン導入（WSL 2 ガイド付き）＋タスクトレイ常駐。WSL 不要のネイティブ候補版（<code>windows-native-v092</code> ブランチ）も公開中で、既存環境と並行検証できます。</p>
               <div class="dl-meta-bar" style="margin-top:12px;">
                 <span class="dl-meta-lbl">ファイル</span>
                 <code class="dl-meta-code">nyairo-0.9.2-setup.exe</code>
@@ -3138,10 +3136,10 @@ WSL のないネイティブ Windows の場合は公式デスクトップ版（h
       </div>
       <div class="lightbox-canvas" id="lightbox-canvas">
         <button type="button" class="lightbox-nav prev" id="lightbox-prev" aria-label="前のシーン">‹</button>
-        <video id="lightbox-video-dark" class="lightbox-video on-dark" muted loop playsinline controls preload="none" src="../assets/screenshots/desktop-demo-dark.mp4?v=20261118-v070-36" poster="../assets/screenshots/desktop-overview-dark.webp?v=20261118-v070-35" width="2560" height="1600" aria-label="nyairo 60fps 実機デモ"></video>
-        <video id="lightbox-video-light" class="lightbox-video on-light" muted loop playsinline controls preload="none" src="../assets/screenshots/desktop-demo-light.mp4?v=20261118-v070-36" poster="../assets/screenshots/desktop-overview-light.webp?v=20261118-v070-35" width="2560" height="1600" aria-label="nyairo 60fps 実機デモ"></video>
-        <img id="lightbox-img-dark" class="on-dark" src="../assets/screenshots/desktop-overview-dark.webp?v=20261118-v070-35" alt="nyairo 高解像度デスクトッププレビュー" hidden>
-        <img id="lightbox-img-light" class="on-light" src="../assets/screenshots/desktop-overview-light.webp?v=20261118-v070-35" alt="nyairo 高解像度デスクトッププレビュー" hidden>
+        <video id="lightbox-video-dark" class="lightbox-video on-dark" muted loop playsinline controls preload="none" src="../assets/screenshots/desktop-demo-dark.mp4?v=20261204-v092-75" poster="../assets/screenshots/desktop-overview-dark.webp?v=20261204-v092-75" width="2560" height="1600" aria-label="nyairo 60fps 実機デモ"></video>
+        <video id="lightbox-video-light" class="lightbox-video on-light" muted loop playsinline controls preload="none" src="../assets/screenshots/desktop-demo-light.mp4?v=20261204-v092-75" poster="../assets/screenshots/desktop-overview-light.webp?v=20261204-v092-75" width="2560" height="1600" aria-label="nyairo 60fps 実機デモ"></video>
+        <img id="lightbox-img-dark" class="on-dark" src="../assets/screenshots/desktop-overview-dark.webp?v=20261204-v092-75" alt="nyairo 高解像度デスクトッププレビュー" hidden>
+        <img id="lightbox-img-light" class="on-light" src="../assets/screenshots/desktop-overview-light.webp?v=20261204-v092-75" alt="nyairo 高解像度デスクトッププレビュー" hidden>
         <button type="button" class="lightbox-nav next" id="lightbox-next" aria-label="次のシーン">›</button>
       </div>
     </div>
@@ -3169,63 +3167,63 @@ WSL のないネイティブ Windows の場合は公式デスクトップ版（h
 
       var STAGE_CAPTIONS = [
         [
-          { kicker: '01 · 途切れない空間連続性', title: '机のランプから街角まで、瞬間移動せず歩いて向かう', desc: '姿勢の切り替え、道路グラフに沿った徒歩移動、店舗の営業時間や室内の棚・照明をリアルタイムに確認できます。' },
-          { kicker: '02 · 立ち位置に根ざした対話', title: 'いま立っている場所と手元の物から自然に始まる会話', desc: '直前の散歩、机の上のマグカップ、開いたままの原稿が会話の文脈にそのまま息づき、引用返信にも対応します。' },
-          { kicker: '03 · 共読本棚と行単位の差分', title: '同じ本にしおりを挟み、原稿の推敲履歴を並べて比較', desc: '読書メモや原稿の版管理スナップショットをダーク／ライト両対応でローカル PC に静かに蓄積します。' }
+          { kicker: '01 · 部屋のライブキャンバス', title: '東窓の光影と四季の移ろいがポケット端末と画面連動', desc: '時間帯と季節で部屋の採光が変わり、机・寝台・キッチン・ラジオを直接クリック可能。ポケット端末では手紙・想い・アルバム・しおりを静かに保管します。' },
+          { kicker: '02 · 3モード同居と24h生活', title: '同じ部屋・遠隔チャット・作業台モードが真夜中まで自然に接続', desc: '「扉を開けて同居 / WeChat 遠隔 / 並走作業台」を切り替えながら、日付をまたぐ24時間作息や「今日は臨時休暇」にも対応します。' },
+          { kicker: '03 · 共読本棚と行単位差分', title: '同じ本にしおりを挟み、原稿改訂の前後差を並べて比較', desc: '版をまたいだノート照会や行単位差分をダーク／ライト両対応でローカル PC に保存。SOUL.md や日常対話も日本語のまま楽しめます。' }
         ],
         [
-          { kicker: '01 · 現在の様子をひと目で', title: 'いまどの部屋にいて、何をしているかがすぐわかる', desc: 'ウィンドウを開いた瞬間、滞在中の部屋・立ち座りの姿勢・外の天気・最近の記憶が穏やかに並びます。' },
-          { kicker: '02 · 閉じても進む時計', title: 'アプリを閉じていても、向こうの日常は静かに続く', desc: '生活状態と SQLite 記憶はローカルディスクに保たれ、次に開いたときはその続きから自然に再開します。' },
-          { kicker: '03 · 軽やかな室内操作', title: '部屋間の移動やデスクランプの点灯もワンクリック', desc: '寝室から書斎へ歩いたり、手元の照明を切り替えたり、そのままストリーミング対話を始められます。' }
+          { kicker: '01 · 部屋と持ち物管理', title: '2D部屋キャンバス、所持品一覧、ポケット端末の 4 冊収納', desc: '東窓の部屋に座る位置から、気温・着替え・財布と多層バッグの中身、非急用の返信待ち箱まで一画面で見渡せます。' },
+          { kicker: '02 · 24h 作息と計画バー', title: '日付をまたぐスケジュール編集、臨時休暇、急用のドアノック', desc: '今日の予定バーをドラッグ調整できるほか、就寝・外出中の緊急メッセージはドアをノックして優先伝達できます。' },
+          { kicker: '03 · 診断と状態管理', title: 'デスクトップが端末環境・WSL・モデル接続を一括セルフチェック', desc: '問題が起きた際も画面右上の診断ボタンやログ書き出しからそのまま切り分けでき、黒い端末画面を探し回る必要はありません。' }
         ],
         [
-          { kicker: '01 · 7つの内蔵街＋ランダム生成', title: '海辺・温泉街・里山・住宅街、あるいは世界にひとつの街', desc: '凪浦・湯川・穂村・栞沢などの内蔵ワールドを切り替えられるほか、完全ランダム専用ワールドも生成できます。' },
-          { kicker: '02 · 室内の間取りと可視性', title: '部屋ごとの家具配置と、閉じた収納のリアルな視界ルール', desc: '自宅の間取りを展開して寝室・リビング・書斎を行き来でき、閉じたバッグや箱の中身は勝手に透視されません。' },
-          { kicker: '03 · 12業種の時間差営業', title: '古書店・純喫茶・銭湯・コンビニがそれぞれの時間で営業', desc: '朝から夕暮れへと時間が進むにつれ、店主ごとのスケジュールでシャッターが開閉します。' }
+          { kicker: '01 · 海辺・温泉・田園・商店街', title: '7 種の内蔵ワールド、昼夜照明、6 基の街灯が灯る夕暮れ', desc: '海辺の凪浦、温泉街・湯川、田園の穂村、街角の栞沢に加え、風景指定なしの一発ランダム生成ワールドも開けます。' },
+          { kicker: '02 · 路上時間と商店街店舗', title: '12 業種の個人商店とオープンカウンター注文を徒歩移動で繋ぐ', desc: '徒歩ルート・所要分・信号や営業時間・商店街の個人店メニューまで、瞬間移動なしの一本道でつながります。' },
+          { kicker: '03 · 五幕の願いと荒地開拓', title: '小さな願いの積み重ねや荒地の整備が毎日の記憶として定着', desc: '店主との思い出の品交換や秘密の場所づくりも、ローカルの出来事記録として自然なリズムで残り続けます。' }
         ],
         [
-          { kicker: '01 · ストリーミング対話', title: '一文字ずつ自然に流れ、いつでも途中で言い直せる', desc: '返信はリアルタイムにストリーミング表示され、話題を変えたいときは Esc や停止ボタンですぐ止められます。' },
-          { kicker: '02 · 引用返信と履歴検索', title: '前の発言をピンポイントに引用して深掘りできる', desc: '気になる一文を選んで引用返信したり、ローカルの会話履歴を高速に全文検索したりできます。' },
-          { kicker: '03 · スマホからも同じ相手へ', title: 'WeChat QR 同期や Telegram から同じ記憶スレッドを継続', desc: '外出先から送ったメッセージも同じ ~/.nyairo の記憶帳簿とスマホ返信トレイに統合されます。' }
+          { kicker: '01 · 文脈連動のストリーム対話', title: '3 モード状態・手元の小物・直前の散歩から自然に始まる会話', desc: '立ち上がって窓辺から戻った直後の会話や長い文章の特定箇所を引用して返すやり取りも途切れません。' },
+          { kicker: '02 · 透明な行動レシート', title: '買い物・移動距離・天気の体感が 1 行の行動メモで一目瞭然', desc: 'ブラックボックスな作り話ではなく、店内のレシートや持ち歩いた手紙、冷めたお茶の温度まで誠実に反映されます。' },
+          { kicker: '03 · 自律的な境界線', title: '都合が悪い頼みは率直に断り、非急用は後で丁寧に返信', desc: '過度なおべっかや強制服従を排し、作業集中時や休息時間帯はスマホの返信待ち箱で静かに受け止めます。' }
         ],
         [
-          { kicker: '01 · 観察ノートと共有原稿', title: '日々の小さな記録も共同執筆の下書きも自動保存', desc: '相手が書き留めたメモや一緒に推敲した原稿は、版ごとのスナップショットとしてローカルに残ります。' },
-          { kicker: '02 · 行単位の差分ビュー', title: '任意の2つのバージョンを並べて変更箇所を確認', desc: '以前の表現を誤って消してしまう心配なく、どの行がどう書き換わったかを視覚的に比較できます。' },
-          { kicker: '03 · 共読本棚としおり', title: 'お気に入りの .txt / .md 書籍を読み進め、余白にメモを残す', desc: '挟んだしおりの位置や感想メモを相手も覚えており、後日の雑談にふと顔を出します。' }
+          { kicker: '01 · 本棚と版をまたぐ質問', title: '共通で読んだ本と執筆ノートの変遷を一画面で確認', desc: '読了ページ・しおりメモ・版ごとの書き換え方針を「過去の版も含めて振り返る質問」でそのまま引き出せます。' },
+          { kicker: '02 · 行単位スナップショット差分', title: 'v1・v2・v3 の追加と削除をカラーハイライトで並列比較', desc: '創作ノートや共有メモのどこがどう育ったかをいつでも振り返れ、古い版を丸ごと消してしまう心配がありません。' },
+          { kicker: '03 · 長期記憶の透明管理', title: '二層メモリランプが元の台詞を守りつつ、訂正や忘却にも対応', desc: '記憶一覧からの事実訂正や想起停止ができ、個人データ丸ごとの引っ越しスーツケース出力にも対応します。' }
         ],
         [
-          { kicker: '01 · 壁と道路を直感描画', title: '設定ファイル不要、2D キャンバス上で部屋と道を設計', desc: 'ドラッグ操作で部屋を広げ、木の床や石畳の路地を敷いて自分だけの書斎や街角を作れます。' },
-          { kicker: '02 · 扉・照明・店舗メニュー', title: '本棚や読書灯、オープンカウンターの品揃えまで配置', desc: '家具の向きや店舗の営業時間、カウンターに並ぶおでんや珈琲の品目もオフラインで編集可能です。' },
-          { kicker: '03 · 経路検証とパック出力', title: '道路から室内までの到達可能性を自動チェックして共有', desc: '保存前に扉や通路のつながりを自動検証し、完成したワールドパックを書き出して共有できます。' }
+          { kicker: '01 · Visual Editor 0.4', title: '壁・扉・家具プロパティから商店街まで視覚的に直接配置', desc: 'コードを書かずに部屋の間取り、扉の開閉属性、店内の備品や街の道路ノードをキャンバス上で組み立てられます。' },
+          { kicker: '02 · 経路検証と即時公開', title: '歩行経路と入室判定を自動検証し、そのまま世界パックに出力', desc: 'マップ変更後すぐに到達可能性と店舗設定をチェックし、同じデータ契約のままデスクトップ版へ読み込めます。' },
+          { kicker: '03 · 無損失スーツケース互換', title: '作った街やインテリア、手書きメモごと .nyairo-suitcase.zip へ', desc: 'マシン引っ越し時も自作ワールドの断面・記憶帳簿・移転チェックリストをまとめて安全に持ち歩けます。' }
         ]
       ];
 
       var STAGE_WORLD_PRESETS = {
         nagiura: {
           title: '街と部屋 · 凪浦（海辺の町）',
-          dark: '../assets/screenshots/desktop-world-dark.webp?v=20261118-v070-35',
-          light: '../assets/screenshots/desktop-world-light.webp?v=20261118-v070-35',
+          dark: '../assets/screenshots/desktop-world-dark.webp?v=20261204-v092-75',
+          light: '../assets/screenshots/desktop-world-light.webp?v=20261204-v092-75',
           alt: 'nyairo ワールドマップ：海辺の町・凪浦と防波堤の道路グラフ',
           desc: '初期街の「凪浦」は海沿いの坂道や防波堤、文峰堂古書店、カモメ珈琲など17ノードを実際の徒歩分数で結びます。'
         },
         onsawa: {
           title: '街と部屋 · 湯川（温泉街）',
-          dark: '../assets/screenshots/desktop-world-onsawa-dark.webp?v=20261118-v070-35',
-          light: '../assets/screenshots/desktop-world-onsawa-light.webp?v=20261118-v070-35',
+          dark: '../assets/screenshots/desktop-world-onsawa-dark.webp?v=20261204-v092-75',
+          light: '../assets/screenshots/desktop-world-onsawa-light.webp?v=20261204-v092-75',
           alt: 'nyairo ワールドマップ：山あいの温泉街・湯川と翠沢露天湯',
           desc: '山あいの温泉街「湯川」は杉木立の石段と翠沢露天湯を含む15ノード構成。ワンクリックで引っ越し可能です。'
         },
         inobe: {
           title: '街と部屋 · 穂村（水車の里）',
-          dark: '../assets/screenshots/desktop-world-inobe-dark.webp?v=20261118-v070-35',
-          light: '../assets/screenshots/desktop-world-inobe-light.webp?v=20261118-v070-35',
+          dark: '../assets/screenshots/desktop-world-inobe-dark.webp?v=20261204-v092-75',
+          light: '../assets/screenshots/desktop-world-inobe-light.webp?v=20261204-v092-75',
           alt: 'nyairo ワールドマップ：水車の里・穂村の用水路とあぜ道',
           desc: '里山集落「穂村」は用水路や田んぼのあぜ道、水車公園など14ノードが広がり、穏やかな徒歩時間が流れます。'
         },
         wakaba: {
           title: '街と部屋 · 栞沢（暮らしの街角）',
-          dark: '../assets/screenshots/desktop-world-wakaba-dark.webp?v=20261118-v070-35',
-          light: '../assets/screenshots/desktop-world-wakaba-light.webp?v=20261118-v070-35',
+          dark: '../assets/screenshots/desktop-world-wakaba-dark.webp?v=20261204-v092-75',
+          light: '../assets/screenshots/desktop-world-wakaba-light.webp?v=20261204-v092-75',
           alt: 'nyairo ワールドマップ：暮らしの街角・栞沢の商店街アーケード',
           desc: '日常の住宅街「栞沢」は商店街アーケードやひなた喫茶店、街角書店など16ノードをつないでいます。'
         }
@@ -3235,16 +3233,16 @@ WSL のないネイティブ Windows の場合は公式デスクトップ版（h
         {
           title: '実機デモ',
           kind: 'video',
-          dark: '../assets/screenshots/desktop-demo-dark.mp4?v=20261118-v070-36',
-          light: '../assets/screenshots/desktop-demo-light.mp4?v=20261118-v070-36',
-          stillDark: '../assets/screenshots/desktop-overview-dark.webp?v=20261118-v070-35',
-          stillLight: '../assets/screenshots/desktop-overview-light.webp?v=20261118-v070-35'
+          dark: '../assets/screenshots/desktop-demo-dark.mp4?v=20261204-v092-75',
+          light: '../assets/screenshots/desktop-demo-light.mp4?v=20261204-v092-75',
+          stillDark: '../assets/screenshots/desktop-overview-dark.webp?v=20261204-v092-75',
+          stillLight: '../assets/screenshots/desktop-overview-light.webp?v=20261204-v092-75'
         },
-        { title: 'ステータス', dark: '../assets/screenshots/desktop-overview-dark.webp?v=20261118-v070-35', light: '../assets/screenshots/desktop-overview-light.webp?v=20261118-v070-35' },
-        { title: '街と部屋', dark: '../assets/screenshots/desktop-world-dark.webp?v=20261118-v070-35', light: '../assets/screenshots/desktop-world-light.webp?v=20261118-v070-35' },
-        { title: 'ストリーミング対話', dark: '../assets/screenshots/desktop-talk-dark.webp?v=20261118-v070-35', light: '../assets/screenshots/desktop-talk-light.webp?v=20261118-v070-35' },
-        { title: '原稿と差分', dark: '../assets/screenshots/desktop-notes-dark.webp?v=20261118-v070-35', light: '../assets/screenshots/desktop-notes-light.webp?v=20261118-v070-35' },
-        { title: 'マップ編集', dark: '../assets/screenshots/desktop-editor-dark.webp?v=20261118-v070-37', light: '../assets/screenshots/desktop-editor-light.webp?v=20261118-v070-37' }
+        { title: 'ステータス', dark: '../assets/screenshots/desktop-overview-dark.webp?v=20261204-v092-75', light: '../assets/screenshots/desktop-overview-light.webp?v=20261204-v092-75' },
+        { title: '街と部屋', dark: '../assets/screenshots/desktop-world-dark.webp?v=20261204-v092-75', light: '../assets/screenshots/desktop-world-light.webp?v=20261204-v092-75' },
+        { title: 'ストリーミング対話', dark: '../assets/screenshots/desktop-talk-dark.webp?v=20261204-v092-75', light: '../assets/screenshots/desktop-talk-light.webp?v=20261204-v092-75' },
+        { title: '原稿と差分', dark: '../assets/screenshots/desktop-notes-dark.webp?v=20261204-v092-75', light: '../assets/screenshots/desktop-notes-light.webp?v=20261204-v092-75' },
+        { title: 'マップ編集', dark: '../assets/screenshots/desktop-editor-dark.webp?v=20261204-v092-75', light: '../assets/screenshots/desktop-editor-light.webp?v=20261204-v092-75' }
       ];
 
       var CONTRAST_SCENARIOS = [
@@ -3333,6 +3331,8 @@ WSL のないネイティブ Windows の場合は公式デスクトップ版（h
         var thumb = bar.querySelector('.seg-thumb');
         var active = bar.querySelector('.seg-btn.is-active, .contrast-tab.is-active');
         if (!thumb || !active || active.offsetWidth === 0) return;
+        var first = !thumb.dataset.segInit;
+        if (first) thumb.style.transition = 'none';
         bar.classList.add('has-glider');
         thumb.style.width = active.offsetWidth + 'px';
         if (bar.classList.contains('contrast-tabs')) {
@@ -3340,6 +3340,11 @@ WSL のないネイティブ Windows の場合は公式デスクトップ版（h
           thumb.style.transform = 'translate3d(' + active.offsetLeft + 'px, ' + active.offsetTop + 'px, 0)';
         } else {
           thumb.style.transform = 'translate3d(' + active.offsetLeft + 'px, 0, 0)';
+        }
+        if (first) {
+          void thumb.offsetWidth;
+          thumb.style.transition = '';
+          thumb.dataset.segInit = '1';
         }
       }
 
@@ -4949,19 +4954,17 @@ WSL のないネイティブ Windows の場合は公式デスクトップ版（h
         var todayMidnightShifted = Date.UTC(bj.getUTCFullYear(), bj.getUTCMonth(), bj.getUTCDate());
         var daysToThisSun = dow === 0 ? 0 : 7 - dow;
         var thisSunMidnightShifted = todayMidnightShifted + daysToThisSun * DAY_MS;
-        var weekStartMonShifted = thisSunMidnightShifted - 6 * DAY_MS;
 
         var relMidnightShifted = parseBjtDateMidnightShifted(releasedDateStr);
         var isReleasedToday = relMidnightShifted !== null && relMidnightShifted === todayMidnightShifted;
-        var isThisWeekAlreadyReleased =
+        var isThisSundayReleased =
           relMidnightShifted !== null &&
-          relMidnightShifted >= weekStartMonShifted &&
-          relMidnightShifted <= thisSunMidnightShifted;
+          relMidnightShifted >= thisSunMidnightShifted;
 
-        var targetMidnightShifted = isThisWeekAlreadyReleased
+        var targetMidnightShifted = isThisSundayReleased
           ? (thisSunMidnightShifted + WEEK_MS)
           : thisSunMidnightShifted;
-        var isShippingWindow = !isThisWeekAlreadyReleased && dow === 0 && bjHour >= RELEASE_HOUR;
+        var isShippingWindow = !isThisSundayReleased && dow === 0 && bjHour >= RELEASE_HOUR;
         var mode = isReleasedToday ? 'released_today' : (isShippingWindow ? 'shipping' : 'countdown');
         var isReleaseDay = mode !== 'countdown';
 
@@ -5120,6 +5123,6 @@ WSL のないネイティブ Windows の場合は公式デスクトップ版（h
       }
     })();
   </script>
-  <script src="../collage.js?v=20261129-v090-72" defer></script>
+  <script src="../collage.js?v=20261204-v092-75" defer></script>
 </body>
 </html>

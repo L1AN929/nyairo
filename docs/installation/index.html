@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>安装前准备与系统要求 · nyairo 文档</title>
-  <meta name="description" content="装之前花一分钟确认系统环境、磁盘空间与目录结构，省去后面来回折腾。">
+  <meta name="description" content="装之前花一分钟确认系统环境、磁盘空间与目录结构（含纯 Windows 免 WSL 候选分支说明），省去后面来回折腾。">
   <meta name="author" content="nyairo contributors">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
   <link rel="canonical" href="https://nyairo.com/docs/installation/">
@@ -16,13 +16,13 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="nyairo">
   <meta property="og:title" content="安装前准备与系统要求 · nyairo 文档">
-  <meta property="og:description" content="装之前花一分钟确认系统环境、磁盘空间与目录结构，省去后面来回折腾。">
+  <meta property="og:description" content="装之前花一分钟确认系统环境、磁盘空间与目录结构（含纯 Windows 免 WSL 候选分支说明），省去后面来回折腾。">
   <meta property="og:url" content="https://nyairo.com/docs/installation/">
   <meta property="og:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <meta property="og:locale" content="zh_CN">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="安装前准备与系统要求 · nyairo 文档">
-  <meta name="twitter:description" content="装之前花一分钟确认系统环境、磁盘空间与目录结构，省去后面来回折腾。">
+  <meta name="twitter:description" content="装之前花一分钟确认系统环境、磁盘空间与目录结构（含纯 Windows 免 WSL 候选分支说明），省去后面来回折腾。">
   <meta name="twitter:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <script type="application/ld+json">
 {
@@ -31,10 +31,10 @@
     {
       "@type": "TechArticle",
       "headline": "安装前准备与系统要求",
-      "description": "装之前花一分钟确认系统环境、磁盘空间与目录结构，省去后面来回折腾。",
+      "description": "装之前花一分钟确认系统环境、磁盘空间与目录结构（含纯 Windows 免 WSL 候选分支说明），省去后面来回折腾。",
       "url": "https://nyairo.com/docs/installation/",
       "inLanguage": "zh-CN",
-      "dateModified": "2026-11-29",
+      "dateModified": "2026-12-04",
       "isPartOf": {
         "@type": "WebSite",
         "name": "nyairo",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../style.css?v=20261129-v090-72">
+  <link rel="stylesheet" href="../../style.css?v=20261204-v092-75">
   <link rel="icon" href="../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../assets/favicon-16.png">
@@ -468,10 +468,10 @@
               <span>/</span>
               <span class="crumb-cur">安装前准备与系统要求</span>
             </div>
-            <span class="doc-meta-pill">约 2 分钟阅读 · 3 节</span>
+            <span class="doc-meta-pill">约 3 分钟阅读 · 3 节</span>
           </div>
           <h1 class="page-title">安装前准备与系统要求</h1>
-          <p class="page-summary">装之前花一分钟确认系统环境、磁盘空间与目录结构，省去后面来回折腾。</p>
+          <p class="page-summary">装之前花一分钟确认系统环境、磁盘空间与目录结构（含纯 Windows 免 WSL 候选分支说明），省去后面来回折腾。</p>
         </header>
 
         <details class="mobile-toc-bar">
@@ -484,7 +484,7 @@
         <article class="markdown-body">
           <h2 id="installation-section-0">支持哪些操作系统</h2>
 <ul>
-<li><strong>Windows 10 / 11</strong>：提供原生桌面客户端（<code>nyairo-0.9.2-setup.exe</code>），生活与记忆后端运行在 Windows 官方自带的 WSL 2（Ubuntu）里。操作步骤见 <a href="../windows/">在 Windows 上安装</a>。</li>
+<li><strong>Windows 10 / 11（默认推荐正式版 + 纯原生候选分支）</strong>：日常使用推荐官网默认的原生桌面安装包（<code>nyairo-0.9.2-setup.exe</code>），生活与记忆后端运行在 Windows 自带的 WSL 2（Ubuntu）里，步骤最省心。如果你希望彻底免装 WSL 2、纯在 Windows 原生环境下抢先体验，也可在对应文档查看来自官方 <code>windows-native-v092</code> 分支的并行候选构建（详见 <a href="../windows/#windows-native-candidate">纯 Windows 免 WSL 原生候选</a>），详见 <a href="../windows/">在 Windows 上安装</a>。</li>
 <li><strong>Linux 桌面或服务器</strong>：在 Ubuntu / Debian 环境下验证最完整，直接运行一行引导命令即可。其他发行版需自行安装基础解压与编译工具。</li>
 <li><strong>macOS</strong>：目前还没有做完完整的打包与流程验证，暂不承诺开箱即用；熟悉命令行的用户可以参考源码手动尝试，或等后续专门适配。</li>
 </ul>
@@ -492,16 +492,15 @@
 <h2 id="installation-section-1">程序与个人数据存在哪</h2>
 <p>为了避免升级软件时误伤你的聊天记录，nyairo 把「程序文件」和「个人数据」彻底分在两个目录里：</p>
 <ul>
-<li><strong>程序目录</strong>：Linux / WSL 下位于 <code>~/.local/share/nyairo/releases/v0.9.2</code>（Windows 桌面端界面程序位于 <code>%LOCALAPPDATA%\Programs\nyairo</code>），升级时只替换这一块；</li>
-<li><strong>个人数据目录</strong>：位于 <code>~/.nyairo</code>，里面放着你的人设（<code>SOUL.md</code>）、模型配置、聊天记录和本地 SQLite 长期记忆数据库。</li>
+<li><strong>默认正式版（桌面端 + WSL 2）</strong>：Linux / WSL 程序位于 <code>~/.local/share/nyairo/releases/v0.9.2</code>（Windows 桌面界面位于 <code>%LOCALAPPDATA%\Programs\nyairo</code>），个人数据（<code>SOUL.md</code>、模型配置、聊天记录与 SQLite 长期记忆库）统一放在 <code>~/.nyairo</code>；卸载桌面端或回滚版本都不碰个人数据。</li>
+<li><strong>纯 Windows 原生候选版（<code>windows-native-v092</code> 分支，与默认版严格并行隔离）</strong>：程序放在 <code>%LOCALAPPDATA%\Programs\NyairoNativeCandidate</code>，个人数据与运行状态独立存放在 <code>%LOCALAPPDATA%\NyairoNativeCandidate\appdata</code>，并使用专用端口（<code>18642</code> / <code>13831</code> / <code>18766</code>），<strong>绝不覆盖默认版的 <code>%LOCALAPPDATA%\Programs\nyairo</code> 与 <code>~/.nyairo</code></strong>，支持单向只读导入原有 WSL 档案。</li>
 </ul>
-<p>哪怕卸载重装客户端或回滚版本，只要不手动删掉 <code>~/.nyairo</code>，之前的记忆和设置就都在。</p>
 
 <h2 id="installation-section-2">硬件与网络要求</h2>
 <ul>
-<li><strong>硬件要求</strong>：使用在线模型 API（如 DeepSeek、OpenAI 等）时，推理计算在云端完成，本机只负责跑轻量服务和本地数据库，<strong>不需要独立显卡</strong>。建议留出至少 <strong>3 GB</strong> 可用磁盘空间（用于存放 Python 环境、程序包与后续数据备份）。</li>
+<li><strong>硬件要求</strong>：使用在线模型 API（如 DeepSeek、OpenAI 等）时，推理计算在云端完成，本机只负责跑轻量服务和本地数据库，<strong>不需要独立显卡</strong>。建议留出至少 <strong>3 GB</strong> 可用磁盘空间（用于存放 Python 环境、程序包与后续数据备份；纯 Windows 原生分支已内置 <code>uv 0.11.6</code> 运行管理工具）。</li>
 <li><strong>网络要求</strong>：首次安装需要从 GitHub 和 <code>astral.sh</code> 下载发行包与 Python 运行工具；日常使用时，只需要本机能正常连上你所选的模型 API（以及微信或 Telegram，如果你启用了它们）。</li>
-<li><strong>离线表现说明</strong>：关掉电脑、系统休眠或执行 <code>wsl --shutdown</code> 后，后台生活进程也会随之停下；想让 TA 24 小时在线，需要跑在常开的电脑或 Linux 云服务器上。</li>
+<li><strong>离线表现说明</strong>：关掉电脑、系统休眠或执行 <code>wsl --shutdown</code>（默认版）后，后台生活进程也会随之停下；想让 TA 24 小时在线，需要跑在常开的电脑或 Linux 云服务器上。</li>
 </ul>
         </article>
 
@@ -529,12 +528,13 @@
         <li class="toc-item">
       <a href="#installation-section-0" class="toc-link active" data-anchor="installation-section-0">支持哪些操作系统</a>
     </li>
-    <li class="toc-item">
+            <li class="toc-item">
       <a href="#installation-section-1" class="toc-link" data-anchor="installation-section-1">程序与个人数据存在哪</a>
     </li>
-    <li class="toc-item">
+            <li class="toc-item">
       <a href="#installation-section-2" class="toc-link" data-anchor="installation-section-2">硬件与网络要求</a>
-    </li></ul>
+    </li>
+      </ul>
     </aside>
   </div>
 

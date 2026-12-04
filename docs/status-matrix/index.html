@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>已完成与未完成清单 · nyairo 文档</title>
-  <meta name="description" content="不画饼、不掺水：一页看清当前 v0.9.0 公开测试版哪些已经能用、哪些要手动开、哪些还只是规划。">
+  <meta name="description" content="不画饼、不掺水：一页看清当前 v0.9.2 公开测试版哪些已经能用、哪些要手动开、以及纯 Windows 原生候选分支 windows-native-v092 的最新进展与边界。">
   <meta name="author" content="nyairo contributors">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
   <link rel="canonical" href="https://nyairo.com/docs/status-matrix/">
@@ -16,13 +16,13 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="nyairo">
   <meta property="og:title" content="已完成与未完成清单 · nyairo 文档">
-  <meta property="og:description" content="不画饼、不掺水：一页看清当前 v0.9.0 公开测试版哪些已经能用、哪些要手动开、哪些还只是规划。">
+  <meta property="og:description" content="不画饼、不掺水：一页看清当前 v0.9.2 公开测试版哪些已经能用、哪些要手动开、以及纯 Windows 原生候选分支 windows-native-v092 的最新进展与边界。">
   <meta property="og:url" content="https://nyairo.com/docs/status-matrix/">
   <meta property="og:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <meta property="og:locale" content="zh_CN">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="已完成与未完成清单 · nyairo 文档">
-  <meta name="twitter:description" content="不画饼、不掺水：一页看清当前 v0.9.0 公开测试版哪些已经能用、哪些要手动开、哪些还只是规划。">
+  <meta name="twitter:description" content="不画饼、不掺水：一页看清当前 v0.9.2 公开测试版哪些已经能用、哪些要手动开、以及纯 Windows 原生候选分支 windows-native-v092 的最新进展与边界。">
   <meta name="twitter:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <script type="application/ld+json">
 {
@@ -31,10 +31,10 @@
     {
       "@type": "TechArticle",
       "headline": "已完成与未完成清单",
-      "description": "不画饼、不掺水：一页看清当前 v0.9.0 公开测试版哪些已经能用、哪些要手动开、哪些还只是规划。",
+      "description": "不画饼、不掺水：一页看清当前 v0.9.2 公开测试版哪些已经能用、哪些要手动开、以及纯 Windows 原生候选分支 windows-native-v092 的最新进展与边界。",
       "url": "https://nyairo.com/docs/status-matrix/",
       "inLanguage": "zh-CN",
-      "dateModified": "2026-11-29",
+      "dateModified": "2026-12-04",
       "isPartOf": {
         "@type": "WebSite",
         "name": "nyairo",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../style.css?v=20261129-v090-72">
+  <link rel="stylesheet" href="../../style.css?v=20261204-v092-75">
   <link rel="icon" href="../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../assets/favicon-16.png">
@@ -471,26 +471,26 @@
             <span class="doc-meta-pill">约 5 分钟阅读 · 4 节</span>
           </div>
           <h1 class="page-title">已完成与未完成清单</h1>
-          <p class="page-summary">不画饼、不掺水：一页看清当前 v0.9.0 公开测试版哪些已经能用、哪些要手动开、哪些还只是规划。</p>
+          <p class="page-summary">不画饼、不掺水：一页看清当前 v0.9.2 公开测试版哪些已经能用、哪些要手动开、以及纯 Windows 原生候选分支 windows-native-v092 的最新进展与边界。</p>
         </header>
 
         <details class="mobile-toc-bar">
          <summary><span>本页目录（4 节）</span><span>▾</span></summary>
          <ul class="mobile-toc-list">
-           <li><a href="#status-matrix-section-0">已经跑通、直接可用的功能</a></li><li><a href="#status-matrix-section-1">需要手动开启或配置的功能</a></li><li><a href="#status-matrix-section-2">有意保持的边界与尚未完成的规划</a></li><li><a href="#status-matrix-section-3">发行包来源与验证说明</a></li>
+           <li><a href="#status-matrix-section-0">已经跑通、直接可用的功能（v0.9.2）</a></li><li><a href="#status-matrix-section-1">需要手动开启或配置的功能</a></li><li><a href="#status-matrix-section-2">有意保持的边界与尚未完成的规划</a></li><li><a href="#status-matrix-section-3">发行包来源与验证说明</a></li>
          </ul>
        </details>
 
         <article class="markdown-body">
-          <h2 id="status-matrix-section-0">已经跑通、直接可用的功能（v0.9.0）</h2>
+          <h2 id="status-matrix-section-0">已经跑通、直接可用的功能（v0.9.2）</h2>
 <ul>
 <li><strong>双层回忆灯与本地长期记忆闭环</strong>：跨会话自动沉淀重要事实进本机 SQLite，双层回忆灯严格保护原始记录零篡改，支持 <code>/chiyo_memory list</code> 查看、<code>correct</code> 纠错与 <code>delete</code> 停止召回。</li>
+<li><strong>房间活画布、三模共处与 24 小时跨午夜作息</strong>：桌面端「总览」提供六热点二维室内画布（随晨昏与四季切换日光与灯影）、随身小手机四册收纳与「推门同屋 / 微信远聊 / 工作台并肩」三模切换；支持跨午夜 24h 自定义作息条与「今日临时放假」，睡眠/外出/专注时将非急事收入手机待回匣异步回应，真急事可敲门找 TA。</li>
 <li><strong>连续出行、12 类街区店铺与包袋物态</strong>：支持多段路网寻路、真实步行计时与断点续走；覆盖 12 类街区店铺与开放柜台自由点单（如去便利店买热关东煮），旧书店与咖啡屋店主独立错峰作息与吧台杯垫留言；随身包袋最多 3 层嵌套收纳，具备热茶放凉、窗边纸条遇雨微潮晕字等冷热干湿物态。</li>
-<li><strong>免选风貌全随机专属世界、7 套内置世界与深浅双色离线编辑器</strong>：除海滨「凪浦」（凪读作「止」zhǐ）、温泉「汤川」、田园「穗村」、街区「栞泽」（栞读作「刊」kān）等 7 套世界与 4 种主题风格外，支持<strong>免选风貌的全随机专属世界一键生成</strong>（6 种地貌混搭、4 种异构路网、8 类商业店铺与多房间住宅）及深浅双色离线可视化地图编辑器。</li>
-<li><strong>去工具人化拒绝边界、异步回信与无损搬家旅行箱</strong>：不想帮的忙干脆拒绝，不念客服式道歉模板也不记仇；按真实日程隔几小时异步回信，睡眠/外出/专注时将非急事收入手机待回匣，真急事可敲门找 TA；支持导出 <code>.nyairo-suitcase.zip</code> 无损搬家旅行箱连同世界切片与迁移损失清单整套带走。</li>
-<li><strong>相册、双人共读与文稿对比</strong>：支持旅途相册查看、导入读物或示范书同步记录页码批注，以及文稿多版本历史快照与差异比对。</li>
-<li><strong>24 小时起居、五幕愿望主线与荒地演化</strong>：支持 24 小时及跨午夜自定义作息、开放抽屉三层愿望五幕推进（诱惑/预算仲裁、店主心头好交换、秘密据点与传家纪念物、不重复季节巡回）及荒地生长演化，内置 50,000 Token 每日预算前检。</li>
-<li><strong>多端入口</strong>：提供免管理员 Windows 原生桌面端（<code>nyairo-0.9.2-setup.exe</code>）、Linux / WSL 命令行，支持手机微信扫码直连与 Telegram 机器人绑定。</li>
+<li><strong>7 套内置世界、免选风貌全随机世界与编辑器 0.4</strong>：除海滨「凪浦」（凪读作「止」zhǐ）、温泉「汤川」、田园「穗村」、街区「栞泽」（栞读作「刊」kān）等 7 套世界与 4 种主题风格外，支持<strong>免选风貌的全随机专属世界一键生成</strong>（6 种地貌混搭、4 种异构路网、8 类商业店铺与多房间住宅）及深浅双色离线可视化世界编辑器 0.4（Interactive Canvas 拖拽编辑、家具属性配置、路径校验与打包导出）。</li>
+<li><strong>去工具人化拒绝边界、五幕愿望主线与荒地演化</strong>：不想帮的忙干脆拒绝，不念客服式道歉模板也不记仇；支持开放抽屉三层愿望五幕推进（诱惑/预算仲裁、店主心头好交换、秘密据点与传家纪念物、不重复季节巡回）及荒地生长演化，内置 50,000 Token 每日预算前检。</li>
+<li><strong>相册、双人共读、跨版本提问与无损搬家旅行箱</strong>：支持旅途相册查看、共读书签批注、文稿多版本历史快照对比与<strong>跨版本总结提问</strong>，以及导出自动剥离密钥的 <code>.nyairo-suitcase.zip</code> 无损搬家旅行箱（含世界切片与迁移损失清单）。</li>
+<li><strong>多端入口（含纯 Windows 原生候选分支）</strong>：官网默认分发免管理员 Windows 桌面安装包 <code>nyairo-0.9.2-setup.exe</code>（WSL 2 引导）与 Linux / WSL 命令行，支持微信扫码直连与 Telegram 绑定；同时在 <code>windows-native-v092</code> 分支推出<strong>纯 Windows 免 WSL 原生候选运行时</strong>（<code>NyairoNativeCandidate</code> 独立目录与端口 <code>18642 / 13831 / 18766</code> 并行隔离，支持单向只读迁移原 WSL 档案）。</li>
 <li><strong>平滑升级与回滚</strong>：支持 <code>nyairo update</code> 整包更新与 <code>--rollback</code> 保留新聊天记录回退。</li>
 </ul>
 
@@ -507,13 +507,13 @@
 <ul>
 <li><strong>无交互时不主动向微信 / Telegram 弹窗推送（有意保持的防打扰边界）</strong>：虽然支持手机待回匣异步回信与后台自主起居，但不会在未交互、未约定前提下主动往微信、Telegram 或 QQ 推送消息打扰你。</li>
 <li><strong>后台自主生活经历不支持直接改写正文（真实性边界）</strong>：对话记忆可通过 <code>correct</code> 纠正，但后台自主生活沉淀的经历仅支持 <code>delete</code> 停止后续召回，不支持直接篡改正文。</li>
-<li><strong>首次启动零配置初遇向导、跨季节物候与世界工坊（规划中）</strong>：全随机专属世界一键生成与无损搬家旅行箱已就位；首次打开免点选的沉浸式初遇向导、更深层的跨季节物候节律以及社区世界包分享仍在后续路线图中（见 <a href="../roadmap/">未来规划</a>）。</li>
+<li><strong>纯 Windows 原生运行时合入主线、零配置初遇向导与跨季节律（推进与规划中）</strong>：<code>windows-native-v092</code> 免 WSL 候选分支现已公开可测并待后续合入主线发正式单包；首次打开免点选的沉浸式初遇向导、更深层的跨季节物候节律以及社区世界包分享仍在后续路线图中（见 <a href="../roadmap/">未来规划</a>）。</li>
 <li><strong>不做生存数值游戏与物理磁盘粉碎</strong>：当前的休息与补给只是四档轻量日常节律，关机不倒扣惩罚；<code>/chiyo_memory delete</code> 的作用是停止后续检索召回，原始会话日志与历史备份仍保留在你的本机磁盘上。</li>
 <li><strong>macOS 与 Docker 整包方案</strong>：尚未完成独立打包与全流程验证。</li>
 </ul>
 
 <h2 id="status-matrix-section-3">发行包来源与验证说明</h2>
-<p>当前公开测试版源码与校验压缩包均发布在 <a href="https://github.com/L1AN929/nyairo/releases/tag/v0.9.0" target="_blank" rel="noopener noreferrer">GitHub Releases v0.9.0</a>，Windows 桌面安装器由官网同源分发并附 SHA256 校验文件。历史版本（<code>v0.6.0</code>、<code>v0.5.1</code>、<code>v0.4.0</code>、<code>v0.3.0</code>、<code>v0.2.0-rc3</code> 等）保留原样供对比或回退。各版本具体跑过哪些测试、没跑哪些测试，详见 <a href="../testing/">测试范围与发行说明</a>。</p>
+<p>当前公开测试版源码与校验压缩包均发布在 <a href="https://github.com/L1AN929/nyairo/releases/tag/v0.9.2" target="_blank" rel="noopener noreferrer">GitHub Releases v0.9.2</a>，Windows 默认桌面安装器 <code>nyairo-0.9.2-setup.exe</code> 由官网同源分发并附 SHA256 校验文件；免 WSL 纯 Windows 原生候选代码托管在双仓库 <code>windows-native-v092</code> 分支（详见 <a href="../windows/#windows-native-candidate">原生候选试用说明</a>）。历史版本保留原样供对比或回退，测试范围详见 <a href="../testing/">测试范围与发行说明</a>。</p>
         </article>
 
         <nav class="page-pager" aria-label="Chapter navigation">
@@ -538,17 +538,18 @@
       <div class="aside-title">本页目录</div>
       <ul id="toc-list" class="toc-list"><li class="toc-active-rail" id="toc-active-rail" aria-hidden="true"></li>
         <li class="toc-item">
-      <a href="#status-matrix-section-0" class="toc-link active" data-anchor="status-matrix-section-0">已经跑通、直接可用的功能</a>
+      <a href="#status-matrix-section-0" class="toc-link active" data-anchor="status-matrix-section-0">已经跑通、直接可用的功能（v0.9.2）</a>
     </li>
-    <li class="toc-item">
+            <li class="toc-item">
       <a href="#status-matrix-section-1" class="toc-link" data-anchor="status-matrix-section-1">需要手动开启或配置的功能</a>
     </li>
-    <li class="toc-item">
+            <li class="toc-item">
       <a href="#status-matrix-section-2" class="toc-link" data-anchor="status-matrix-section-2">有意保持的边界与尚未完成的规划</a>
     </li>
-    <li class="toc-item">
+            <li class="toc-item">
       <a href="#status-matrix-section-3" class="toc-link" data-anchor="status-matrix-section-3">发行包来源与验证说明</a>
-    </li></ul>
+    </li>
+      </ul>
     </aside>
   </div>
 

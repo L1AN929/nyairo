@@ -43,9 +43,8 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=20261129-v090-72">
-  <link rel="stylesheet" href="collage.css?v=20261129-v090-72">
-  <link rel="preload" as="image" href="assets/collage/centerpiece.webp?v=20261125-v080-64" fetchpriority="high">
+  <link rel="stylesheet" href="style.css?v=20261204-v092-75">
+  <link rel="stylesheet" href="collage.css?v=20261204-v092-75">
   <link rel="icon" href="assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="assets/favicon-16.png">
@@ -164,7 +163,7 @@
   }
   </script>
 </head>
-<body class="ny-variant-topright ny-style-ink ny-lang-zh">
+<body class="ny-clean-home ny-lang-zh">
   <button type="button" id="skip-to-main" class="skip-link">跳至主要内容</button>
 
   <!-- ======================================================================
@@ -388,7 +387,7 @@
           </h1>
 
           <p class="hero-subtitle hero-stagger" style="--stagger: 1">
-            离开聊天窗口后，TA 的时间不会静止——名字、称呼（默认 TA，可自定任意代词）与性格完全由你来定，拥有可走动的房间与生活街区、存在本机的长期记忆，以及随昼夜流转的起居节律。
+            离开聊天窗口后，TA 的时间不会静止——住在可走动的房间与生活街区里，长期记忆留在你的电脑中，昼夜起居自然流转。
           </p>
 
           <div class="hero-cta-wrap hero-stagger" style="--stagger: 2">
@@ -400,15 +399,12 @@
                 <span>下载 Windows 版</span>
               </a>
               <a href="#home-downloads" class="hero-secondary-btn" data-home-scroll="home-downloads">
-                <span>用终端安装</span>
-              </a>
-              <a href="#home-tryout" class="hero-secondary-btn" data-home-scroll="home-tryout">
-                <span>30 秒免装试玩 ↓</span>
+                <span>其他安装方式</span>
               </a>
             </div>
 
             <p class="hero-meta-line">
-              版本 0.9.2 · 约 6.2 MB 免管理员 · <a href="docs/changelog/#changelog-v0-9-2">v0.9.2 更新说明</a> · <a href="https://github.com/L1AN929/nyairo" target="_blank" rel="noopener noreferrer">Apache-2.0 开源</a> · Windows 10/11（需 WSL2，向导自动配好） &amp; Linux
+              v0.9.2 · 约 6.2 MB · <a href="#changelog-v0-9-2">更新说明</a> · <a href="https://github.com/L1AN929/nyairo" target="_blank" rel="noopener noreferrer">开源 · 纯存本机</a>
             </p>
 
             <div class="hero-spec-rail" aria-label="核心日常特征">
@@ -472,37 +468,37 @@
           </div>
 
           <div class="stage-screen-wrap" id="stage-screen-wrap" role="button" tabindex="0" aria-label="点击放大查看桌面端实机截图">
-            <!-- Scene 0: Silent 60fps Walkthrough Video -->
+            <!-- Scene 0: v0.9.2 Walkthrough Video -->
             <div class="stage-scene is-active" data-scene-panel="0">
-              <video id="stage-video-dark" class="stage-video on-dark" muted loop playsinline preload="none" src="assets/screenshots/desktop-demo-dark.mp4?v=20261118-v070-36" poster="assets/screenshots/desktop-overview-dark.webp?v=20261118-v070-35" width="2560" height="1600" aria-label="nyairo 桌面端 60 帧实机交互演示：切换姿态、点选凪浦街区、流式对话与文稿历史对比"></video>
-              <video id="stage-video-light" class="stage-video on-light" muted loop playsinline preload="none" src="assets/screenshots/desktop-demo-light.mp4?v=20261118-v070-36" poster="assets/screenshots/desktop-overview-light.webp?v=20261118-v070-35" width="2560" height="1600" aria-label="nyairo 桌面端 60 帧实机交互演示：切换姿态、点选凪浦街区、流式对话与文稿历史对比"></video>
-              <img class="stage-reduced-still on-dark" src="assets/screenshots/desktop-overview-dark.webp?v=20261118-v070-35" alt="nyairo 桌面端：状态总览、身体姿态与快捷对话" width="2560" height="1600" loading="lazy">
-              <img class="stage-reduced-still on-light" src="assets/screenshots/desktop-overview-light.webp?v=20261118-v070-35" alt="nyairo 桌面端：状态总览、身体姿态与快捷对话" width="2560" height="1600" loading="lazy">
+              <video id="stage-video-dark" class="stage-video on-dark" muted loop playsinline preload="none" src="assets/screenshots/desktop-demo-dark.mp4?v=20261204-v092-75" poster="assets/screenshots/desktop-overview-dark.webp?v=20261204-v092-75" width="2560" height="1600" aria-label="nyairo v0.9.2 桌面端实机演示：房间光影活画布、24 小时作息、随身小手机、街区切换、流式对话、版本差异与地图编辑器"></video>
+              <video id="stage-video-light" class="stage-video on-light" muted loop playsinline preload="none" src="assets/screenshots/desktop-demo-light.mp4?v=20261204-v092-75" poster="assets/screenshots/desktop-overview-light.webp?v=20261204-v092-75" width="2560" height="1600" aria-label="nyairo v0.9.2 桌面端实机演示：房间光影活画布、24 小时作息、随身小手机、街区切换、流式对话、版本差异与地图编辑器"></video>
+              <img class="stage-reduced-still on-dark" src="assets/screenshots/desktop-overview-dark.webp?v=20261204-v092-75" alt="nyairo v0.9.2 桌面端：房间光影活画布、三模共处对话台与随身小手机" width="2560" height="1600" loading="lazy">
+              <img class="stage-reduced-still on-light" src="assets/screenshots/desktop-overview-light.webp?v=20261204-v092-75" alt="nyairo v0.9.2 桌面端：房间光影活画布、三模共处对话台与随身小手机" width="2560" height="1600" loading="lazy">
             </div>
             <!-- Scene 1: Overview -->
             <div class="stage-scene" data-scene-panel="1">
-              <img class="on-dark" src="assets/screenshots/desktop-overview-dark.webp?v=20261118-v070-35" alt="nyairo 桌面端：状态总览、身体姿态与快捷对话" width="2560" height="1600" loading="lazy">
-              <img class="on-light" src="assets/screenshots/desktop-overview-light.webp?v=20261118-v070-35" alt="nyairo 桌面端：状态总览、身体姿态与快捷对话" width="2560" height="1600" loading="lazy">
+              <img class="on-dark" src="assets/screenshots/desktop-overview-dark.webp?v=20261204-v092-75" alt="nyairo v0.9.2 桌面端：房间光影活画布、节气光照与三模共处对话台" width="2560" height="1600" loading="lazy">
+              <img class="on-light" src="assets/screenshots/desktop-overview-light.webp?v=20261204-v092-75" alt="nyairo v0.9.2 桌面端：房间光影活画布、节气光照与三模共处对话台" width="2560" height="1600" loading="lazy">
             </div>
             <!-- Scene 2: World & Multi-Town Switcher -->
             <div class="stage-scene" data-scene-panel="2">
-              <img id="stage-world-img-dark" class="on-dark" src="assets/screenshots/desktop-world-dark.webp?v=20261118-v070-35" alt="nyairo 桌面端：凪浦海滨小镇街区总图" width="2560" height="1600" loading="lazy">
-              <img id="stage-world-img-light" class="on-light" src="assets/screenshots/desktop-world-light.webp?v=20261118-v070-35" alt="nyairo 桌面端：凪浦海滨小镇街区总图" width="2560" height="1600" loading="lazy">
+              <img id="stage-world-img-dark" class="on-dark" src="assets/screenshots/desktop-world-dark.webp?v=20261204-v092-75" alt="nyairo v0.9.2 桌面端：凪浦黄昏街灯总图、节气氛围条与图层筛选" width="2560" height="1600" loading="lazy">
+              <img id="stage-world-img-light" class="on-light" src="assets/screenshots/desktop-world-light.webp?v=20261204-v092-75" alt="nyairo v0.9.2 桌面端：凪浦黄昏街灯总图、节气氛围条与图层筛选" width="2560" height="1600" loading="lazy">
             </div>
             <!-- Scene 3: Streaming Talk & Quote -->
             <div class="stage-scene" data-scene-panel="3">
-              <img class="on-dark" src="assets/screenshots/desktop-talk-dark.webp?v=20261118-v070-35" alt="nyairo 桌面端：流式对话、消息引用追问与历史会话" width="2560" height="1600" loading="lazy">
-              <img class="on-light" src="assets/screenshots/desktop-talk-light.webp?v=20261118-v070-35" alt="nyairo 桌面端：流式对话、消息引用追问与历史会话" width="2560" height="1600" loading="lazy">
+              <img class="on-dark" src="assets/screenshots/desktop-talk-dark.webp?v=20261204-v092-75" alt="nyairo v0.9.2 桌面端：在场状态条、流式对话、引用追问与动作回执" width="2560" height="1600" loading="lazy">
+              <img class="on-light" src="assets/screenshots/desktop-talk-light.webp?v=20261204-v092-75" alt="nyairo v0.9.2 桌面端：在场状态条、流式对话、引用追问与动作回执" width="2560" height="1600" loading="lazy">
             </div>
             <!-- Scene 4: Managed Projects & Version Diff -->
             <div class="stage-scene" data-scene-panel="4">
-              <img class="on-dark" src="assets/screenshots/desktop-notes-dark.webp?v=20261118-v070-35" alt="nyairo 桌面端：受管文稿、历史版本快照与差异对比" width="2560" height="1600" loading="lazy">
-              <img class="on-light" src="assets/screenshots/desktop-notes-light.webp?v=20261118-v070-35" alt="nyairo 桌面端：受管文稿、历史版本快照与差异对比" width="2560" height="1600" loading="lazy">
+              <img class="on-dark" src="assets/screenshots/desktop-notes-dark.webp?v=20261204-v092-75" alt="nyairo v0.9.2 桌面端：随笔与创作跨版本留问、逐行增删对比" width="2560" height="1600" loading="lazy">
+              <img class="on-light" src="assets/screenshots/desktop-notes-light.webp?v=20261204-v092-75" alt="nyairo v0.9.2 桌面端：随笔与创作跨版本留问、逐行增删对比" width="2560" height="1600" loading="lazy">
             </div>
             <!-- Scene 5: Offline Visual World Editor -->
             <div class="stage-scene" data-scene-panel="5">
-              <img class="on-dark stage-editor-still" src="assets/screenshots/desktop-editor-dark.webp?v=20261118-v070-37" alt="nyairo 离线世界编辑器：可视化画墙、开门窗、摆放家具并导出世界包" width="2880" height="1800" loading="lazy">
-              <img class="on-light stage-editor-still" src="assets/screenshots/desktop-editor-light.webp?v=20261118-v070-37" alt="nyairo 离线世界编辑器：可视化画墙、开门窗、摆放家具并导出世界包" width="2880" height="1800" loading="lazy">
+              <img class="on-dark stage-editor-still" src="assets/screenshots/desktop-editor-dark.webp?v=20261204-v092-75" alt="nyairo 世界编辑器 0.4：空间画布、家具布局与通用物理交互属性面板" width="2880" height="1800" loading="lazy">
+              <img class="on-light stage-editor-still" src="assets/screenshots/desktop-editor-light.webp?v=20261204-v092-75" alt="nyairo 世界编辑器 0.4：空间画布、家具布局与通用物理交互属性面板" width="2880" height="1800" loading="lazy">
             </div>
           </div>
 
@@ -519,19 +515,19 @@
 
           <div class="stage-caption-grid" id="stage-captions">
             <div class="stage-caption-cell">
-              <span class="caption-label" id="cap-kicker-1">01 · 一次推门</span>
-              <span class="caption-title" id="cap-title-1">从站坐切换到推门出门，全程连在同一条线上</span>
-              <p class="caption-text" id="cap-desc-1">实时切换姿态并查看街区路网步程，选中文浜堂书店就能看门面介绍、营业状态与室内陈设。</p>
+              <span class="caption-label" id="cap-kicker-1">01 · 房间活画布</span>
+              <span class="caption-title" id="cap-title-1">东窗日光、四季物候与随身小手机同屏联动</span>
+              <p class="caption-text" id="cap-desc-1">房间光影随节气与时段流动，书桌、卧榻、餐厨与收音机皆可点击交互；右下角随时收纳慢信、心事与时光回忆。</p>
             </div>
             <div class="stage-caption-cell">
-              <span class="caption-label" id="cap-kicker-2">02 · 逐字回复</span>
-              <span class="caption-title" id="cap-title-2">流式交谈自然接住刚才的话题</span>
-              <p class="caption-text" id="cap-desc-2">刚才点的地点和动作都会带进对话，消息逐字流式出现，说好的事会稳稳落进日程。</p>
+              <span class="caption-label" id="cap-kicker-2">02 · 三模共处与 24h 作息</span>
+              <span class="caption-title" id="cap-title-2">同屋共处、跨午夜作息与流式交谈自然衔接</span>
+              <p class="caption-text" id="cap-desc-2">支持在「推门同屋 / 微信远聊 / 工作台并肩」间切换，作息条支持跨午夜安排与「今日临时放假」。</p>
             </div>
             <div class="stage-caption-cell">
-              <span class="caption-label" id="cap-kicker-3">03 · 文稿留痕</span>
-              <span class="caption-title" id="cap-title-3">共同写过的草稿每次修订都可对比</span>
-              <p class="caption-text" id="cap-desc-3">切到随笔与创作即可展开跨版本留问与历史快照差异，深浅主题随时一键切换。</p>
+              <span class="caption-label" id="cap-kicker-3">03 · 街区、文稿与编辑器</span>
+              <span class="caption-title" id="cap-title-3">灯火街区地图、版本差异对照与咖啡馆编辑器实景</span>
+              <p class="caption-text" id="cap-desc-3">浏览内置风貌小镇与室内平面、逐行比对历史手记增删差异，或在深浅双色离线编辑器中自由布置空间。</p>
             </div>
           </div>
         </div>
@@ -1035,7 +1031,7 @@
         </div>
       </section>
 
-      <!-- 已实装功能目录（v0.9.0 双栏八大块能力矩阵） -->
+      <!-- 已实装功能目录（v0.9.2 双栏八大块能力矩阵） -->
       <section class="section-block" id="home-capabilities" aria-labelledby="cap-heading">
         <div class="section-head" data-reveal>
           <div>
@@ -1053,15 +1049,15 @@
             </span>
             <div class="cap-card-body">
               <div class="cap-card-top">
-                <h3>流式对话、异步回信与动作回执</h3>
+                <h3>房间活画布、三模共处与 24h 作息</h3>
                 <a href="#desktop-guide" class="cap-where-link">桌面「总览 / 对话」页 →</a>
               </div>
-              <p class="cap-card-desc">平时回答逐字浮现并带动作跳转胶囊；熟睡、外出或专注时将非紧急来信收入待回匣，按真实日程隔几小时异步回信。</p>
+              <p class="cap-card-desc">「总览」同屏呈现六热点二维房间与随身小手机四册收纳，支持跨午夜 24 小时作息与「今日临时放假」；非急事自动收入待回匣异步回应。</p>
               <div class="cap-chips">
-                <span class="cap-chip">划句引用追问</span>
-                <span class="cap-chip">按日程隔几小时异步回信</span>
-                <span class="cap-chip">急事敲门即时唤醒</span>
-                <span class="cap-chip">模型接口直连测速</span>
+                <span class="cap-chip">房间光影活画布</span>
+                <span class="cap-chip">推门 / 远聊 / 工作台三模</span>
+                <span class="cap-chip">跨午夜作息与急事敲门</span>
+                <span class="cap-chip">划句引用与动作回执</span>
               </div>
             </div>
           </article>
@@ -1186,14 +1182,14 @@
             </span>
             <div class="cap-card-body">
               <div class="cap-card-top">
-                <h3>起居节律、预算闸门与多端直连</h3>
+                <h3>24 小时起居、愿望主线与多端直连</h3>
                 <a href="#windows" class="cap-where-link">桌面端 · 微信 / TG / QQ →</a>
               </div>
-              <p class="cap-card-desc">随在线时长呈现困倦饮水节律与早晚天色；默认设好每日模型用量双闸门防偷跑费用，出门扫码连个人微信或 Telegram。</p>
+              <p class="cap-card-desc">支持 24 小时及跨午夜自定义作息、开放抽屉五幕愿望推进与荒地随天生长；内置每日 50k 用量前检封顶，并支持个人微信扫码或 TG 直连。</p>
               <div class="cap-chips">
-                <span class="cap-chip">每日用量双闸门封顶</span>
-                <span class="cap-chip">约 6.2 MB 免管理员桌面端</span>
-                <span class="cap-chip">个人微信扫码直连</span>
+                <span class="cap-chip">24h 跨午夜与 50k 前检</span>
+                <span class="cap-chip">五幕愿望与荒地演化</span>
+                <span class="cap-chip">约 6.2 MB 桌面端 &amp; 微信直连</span>
                 <span class="cap-chip">脱敏诊断 · --rollback 回滚</span>
               </div>
             </div>
@@ -1537,7 +1533,7 @@
               </div>
             </div>
 
-            <!-- Phase 4: v0.9.0 (Default Active) -->
+            <!-- Phase 4: v0.9.2 (Default Active) -->
             <div class="evo-panel" data-evo-panel="4">
               <div class="evo-panel-top">
                 <span class="evo-status-badge now">当前公开测试版 · v0.9.2</span>
@@ -1562,7 +1558,7 @@
                 </div>
               </div>
               <div class="evo-honest-bar">
-                <strong>当前边界说明：</strong>v0.9.2 为公开测试版，全随机专属世界、街区点单、异步回信、无损旅行箱与 Windows 桌面端均已实装跑通；原生 macOS 桌面安装包（<code>.dmg</code>）与跨季节长线街坊演化尚未实现，详见 <a href="docs/changelog/#changelog-v0-9-2">v0.9.2 更新说明</a>。
+                <strong>当前边界说明：</strong>v0.9.2 为公开测试版，全随机专属世界、街区点单、异步回信、无损旅行箱与 Windows 桌面端均已实装跑通；原生 macOS 桌面安装包（<code>.dmg</code>）与跨季节长线街坊演化尚未实现，详见 <a href="#changelog-v0-9-2">v0.9.2 更新说明</a>。
               </div>
             </div>
 
@@ -1584,14 +1580,14 @@
         </div>
 
         <div class="release-feed" id="home-release-feed" data-reveal aria-label="最近公开测试版本">
-          <a href="docs/changelog/#changelog-v0-9-2" class="release-row">
+          <a href="#changelog-v0-9-2" class="release-row">
             <span class="release-ver font-mono">v0.9.2</span>
             <span class="release-badge is-current">当前最新</span>
             <span class="release-title">Windows 升级与设置保留</span>
             <span class="release-summary">Windows 与 WSL 同步升级，保留原有会话和设置</span>
             <span class="release-link">查看记录 →</span>
           </a>
-          <a href="docs/changelog/#changelog-v0-9-1" class="release-row">
+          <a href="#changelog-v0-9-1" class="release-row">
             <span class="release-ver font-mono">v0.9.1</span>
             <span class="release-badge">公开测试</span>
             <span class="release-title">手机服务与记忆保护修复</span>
@@ -1762,7 +1758,7 @@
               </div>
               <span class="win-badge">推荐 · 免管理员</span>
             </div>
-            <p class="dl-card-desc">双击装好自动引导环境，支持自定 TA 的名字、称呼与性格；填入自带密钥即可常驻托盘陪你对话、看地图、共读与接微信。</p>
+            <p class="dl-card-desc">默认推荐带 WSL 2 自动引导的安装包；官方另有免 WSL 原生分支（<code>windows-native-v092</code>）可独立并行试用。</p>
             <div class="dl-meta-bar">
               <span class="dl-meta-lbl">安装包</span>
               <code class="dl-meta-code">nyairo-0.9.2-setup.exe</code>
@@ -1808,7 +1804,7 @@
             </div>
             <div class="dl-card-foot">
               <span>适用于 Ubuntu / Debian / WSL2</span>
-              <a href="docs/changelog/#changelog-v0-9-2">v0.9.2 更新说明 →</a>
+              <a href="#changelog-v0-9-2">v0.9.2 更新说明 →</a>
             </div>
           </div>
 
@@ -1967,7 +1963,7 @@
         </div>
 
         <p class="downloads-platform-note">
-          <strong>macOS 用户提示：</strong>目前 <code>v0.9.0</code> 暂未推出原生 <code>.dmg</code> 桌面端与苹果环境完整验收；熟悉终端的开发者可前往 <a href="https://github.com/L1AN929/nyairo" target="_blank" rel="noopener noreferrer">GitHub 仓库</a> 按源码自行尝试，日常主力使用推荐首选 Windows 10/11 或 Ubuntu / WSL2。
+          <strong>macOS 用户提示：</strong>目前 <code>v0.9.2</code> 暂未推出原生 <code>.dmg</code> 桌面端与苹果环境完整验收；熟悉终端的开发者可前往 <a href="https://github.com/L1AN929/nyairo" target="_blank" rel="noopener noreferrer">GitHub 仓库</a> 按源码自行尝试，日常主力使用推荐首选 Windows 10/11 或 Ubuntu / WSL2。
         </p>
       </section>
 
@@ -2038,7 +2034,7 @@
             <h3 class="footer-col-title">透明边界与开源</h3>
             <ul class="footer-col-list">
               <li><a href="https://github.com/L1AN929/nyairo-desktop" target="_blank" rel="noopener noreferrer">Windows 桌面端源码 ↗</a></li>
-              <li><a href="docs/changelog/#changelog-v0-9-2">v0.9.2 更新说明</a></li>
+              <li><a href="#changelog-v0-9-2">v0.9.2 更新说明</a></li>
               <li><a href="#status-matrix">已完成与未完成清单</a></li>
               <li><a href="#roadmap">未来规划（跨季风物与多平台）</a></li>
               <li><a href="#privacy">隐私与数据边界</a></li>
@@ -2132,10 +2128,10 @@
       </div>
       <div class="lightbox-canvas" id="lightbox-canvas">
         <button type="button" class="lightbox-nav prev" id="lightbox-prev" aria-label="上一张截图">‹</button>
-        <video id="lightbox-video-dark" class="lightbox-video on-dark" muted loop playsinline controls preload="none" src="assets/screenshots/desktop-demo-dark.mp4?v=20261118-v070-36" poster="assets/screenshots/desktop-overview-dark.webp?v=20261118-v070-35" width="2560" height="1600" aria-label="nyairo 桌面端 60 帧实机交互演示"></video>
-        <video id="lightbox-video-light" class="lightbox-video on-light" muted loop playsinline controls preload="none" src="assets/screenshots/desktop-demo-light.mp4?v=20261118-v070-36" poster="assets/screenshots/desktop-overview-light.webp?v=20261118-v070-35" width="2560" height="1600" aria-label="nyairo 桌面端 60 帧实机交互演示"></video>
-        <img id="lightbox-img-dark" class="on-dark" src="assets/screenshots/desktop-overview-dark.webp?v=20261118-v070-35" alt="nyairo 桌面客户端高清实机预览" hidden>
-        <img id="lightbox-img-light" class="on-light" src="assets/screenshots/desktop-overview-light.webp?v=20261118-v070-35" alt="nyairo 桌面客户端高清实机预览" hidden>
+        <video id="lightbox-video-dark" class="lightbox-video on-dark" muted loop playsinline controls preload="none" src="assets/screenshots/desktop-demo-dark.mp4?v=20261204-v092-75" poster="assets/screenshots/desktop-overview-dark.webp?v=20261204-v092-75" width="2560" height="1600" aria-label="nyairo 桌面端 60 帧实机交互演示"></video>
+        <video id="lightbox-video-light" class="lightbox-video on-light" muted loop playsinline controls preload="none" src="assets/screenshots/desktop-demo-light.mp4?v=20261204-v092-75" poster="assets/screenshots/desktop-overview-light.webp?v=20261204-v092-75" width="2560" height="1600" aria-label="nyairo 桌面端 60 帧实机交互演示"></video>
+        <img id="lightbox-img-dark" class="on-dark" src="assets/screenshots/desktop-overview-dark.webp?v=20261204-v092-75" alt="nyairo 桌面客户端高清实机预览" hidden>
+        <img id="lightbox-img-light" class="on-light" src="assets/screenshots/desktop-overview-light.webp?v=20261204-v092-75" alt="nyairo 桌面客户端高清实机预览" hidden>
         <button type="button" class="lightbox-nav next" id="lightbox-next" aria-label="下一张截图">›</button>
       </div>
     </div>
@@ -2184,8 +2180,8 @@
     </svg>
   </button>
 
-  <script src="app.js?v=20261130-v091" data-docs-src="docs-data.js?v=20261130-v091" defer></script>
-  <script src="collage.js?v=20261129-v090-72" defer></script>
+  <script src="app.js?v=20261204-v092-75" data-docs-src="docs-data.js?v=20261204-v092-75" defer></script>
+  <script src="collage.js?v=20261204-v092-75" defer></script>
 
   <noscript>
     <div style="max-width: 880px; margin: 40px auto; padding: 24px; border: 1px solid #333; border-radius: 10px; line-height: 1.7;">

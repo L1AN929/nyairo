@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>Windows へのインストール（デスクトップ版 + WSL 2） · nyairo ドキュメント</title>
-  <meta name="description" content="管理者権限不要のネイティブ Windows デスクトップ版の利用をおすすめします（SmartScreen の 2 ステップ図解と自動環境セットアップ付き）。WSL 2 ターミナルのみでのコマンドライン導入にも対応しています。">
+  <title>Windows へのインストール（デスクトップ版 + WSL 2 / ネイティブ候補） · nyairo ドキュメント</title>
+  <meta name="description" content="管理者権限不要の公式 v0.9.2 デスクトップ版（SmartScreen 2 ステップ図解＋WSL 2 自動構築付き）に加え、WSL 不要の windows-native-v092 並行検証手順をまとめています。">
   <meta name="author" content="nyairo contributors">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
   <link rel="canonical" href="https://nyairo.com/ja/docs/windows/">
@@ -15,14 +15,14 @@
   <meta name="theme-color" id="meta-theme-color" content="#f5efea">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="nyairo">
-  <meta property="og:title" content="Windows へのインストール（デスクトップ版 + WSL 2） · nyairo ドキュメント">
-  <meta property="og:description" content="管理者権限不要のネイティブ Windows デスクトップ版の利用をおすすめします（SmartScreen の 2 ステップ図解と自動環境セットアップ付き）。WSL 2 ターミナルのみでのコマンドライン導入にも対応しています。">
+  <meta property="og:title" content="Windows へのインストール（デスクトップ版 + WSL 2 / ネイティブ候補） · nyairo ドキュメント">
+  <meta property="og:description" content="管理者権限不要の公式 v0.9.2 デスクトップ版（SmartScreen 2 ステップ図解＋WSL 2 自動構築付き）に加え、WSL 不要の windows-native-v092 並行検証手順をまとめています。">
   <meta property="og:url" content="https://nyairo.com/ja/docs/windows/">
   <meta property="og:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <meta property="og:locale" content="ja_JP">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Windows へのインストール（デスクトップ版 + WSL 2） · nyairo ドキュメント">
-  <meta name="twitter:description" content="管理者権限不要のネイティブ Windows デスクトップ版の利用をおすすめします（SmartScreen の 2 ステップ図解と自動環境セットアップ付き）。WSL 2 ターミナルのみでのコマンドライン導入にも対応しています。">
+  <meta name="twitter:title" content="Windows へのインストール（デスクトップ版 + WSL 2 / ネイティブ候補） · nyairo ドキュメント">
+  <meta name="twitter:description" content="管理者権限不要の公式 v0.9.2 デスクトップ版（SmartScreen 2 ステップ図解＋WSL 2 自動構築付き）に加え、WSL 不要の windows-native-v092 並行検証手順をまとめています。">
   <meta name="twitter:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <script type="application/ld+json">
 {
@@ -30,11 +30,11 @@
   "@graph": [
     {
       "@type": "TechArticle",
-      "headline": "Windows へのインストール（デスクトップ版 + WSL 2）",
-      "description": "管理者権限不要のネイティブ Windows デスクトップ版の利用をおすすめします（SmartScreen の 2 ステップ図解と自動環境セットアップ付き）。WSL 2 ターミナルのみでのコマンドライン導入にも対応しています。",
+      "headline": "Windows へのインストール（デスクトップ版 + WSL 2 / ネイティブ候補）",
+      "description": "管理者権限不要の公式 v0.9.2 デスクトップ版（SmartScreen 2 ステップ図解＋WSL 2 自動構築付き）に加え、WSL 不要の windows-native-v092 並行検証手順をまとめています。",
       "url": "https://nyairo.com/ja/docs/windows/",
       "inLanguage": "ja",
-      "dateModified": "2026-11-29",
+      "dateModified": "2026-12-04",
       "isPartOf": {
         "@type": "WebSite",
         "name": "nyairo",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../../style.css?v=20261129-v090-72">
+  <link rel="stylesheet" href="../../../style.css?v=20261204-v092-75">
   <link rel="icon" href="../../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../../assets/favicon-16.png">
@@ -468,16 +468,16 @@
               <span>/</span>
               <span class="crumb-cur">Windows へのインストール（デスクトップ版 + WSL 2）</span>
             </div>
-            <span class="doc-meta-pill">読了目安 約 7 分 · 4 項目</span>
+            <span class="doc-meta-pill">読了目安 約 12 分 · 5 項目</span>
           </div>
-          <h1 class="page-title">Windows へのインストール（デスクトップ版 + WSL 2）</h1>
-          <p class="page-summary">管理者権限不要のネイティブ Windows デスクトップ版の利用をおすすめします（SmartScreen の 2 ステップ図解と自動環境セットアップ付き）。WSL 2 ターミナルのみでのコマンドライン導入にも対応しています。</p>
+          <h1 class="page-title">Windows へのインストール（デスクトップ版 + WSL 2 / ネイティブ候補）</h1>
+          <p class="page-summary">管理者権限不要の公式 v0.9.2 デスクトップ版（SmartScreen 2 ステップ図解＋WSL 2 自動構築付き）に加え、WSL 不要の windows-native-v092 並行検証手順をまとめています。</p>
         </header>
 
         <details class="mobile-toc-bar">
-         <summary><span>このページの内容（4 項目）</span><span>▾</span></summary>
+         <summary><span>このページの内容（5 項目）</span><span>▾</span></summary>
          <ul class="mobile-toc-list">
-           <li><a href="#windows-desktop">方法 1：Windows デスクトップクライアント（推奨）</a></li><li><a href="#windows-smartscreen">「Windows によって PC が保護されました」と表示された場合（SmartScreen 図解）</a></li><li><a href="#windows-section-0">事前準備：WSL 2 と Ubuntu を有効にする</a></li><li><a href="#windows-section-2">方法 2：WSL ターミナルのみでコマンドライン導入する</a></li>
+           <li><a href="#windows-desktop">方法 1：Windows デスクトップクライアント（推奨）</a></li><li><a href="#windows-smartscreen">「Windows によって PC が保護されました」と表示された場合（SmartScreen 図解）</a></li><li><a href="#windows-native-candidate">候補プレビュー：WSL 2 不要の純 Windows ネイティブ版（windows-native-v092）</a></li><li><a href="#windows-section-0">事前準備：WSL 2 と Ubuntu を有効にする</a></li><li><a href="#windows-section-2">方法 2：WSL ターミナルのみでコマンドライン導入する</a></li>
          </ul>
        </details>
 
@@ -485,9 +485,9 @@
           <h2 id="windows-desktop">方法 1：Windows デスクトップクライアント（推奨）</h2>
 <p>Windows 10 / 11 をご利用の方は、ネイティブのデスクトップ版をそのまま導入できます（約 6.2 MB・現在のユーザー領域にインストールされるため管理者権限は不要です）：</p>
 <ol>
-<li>インストーラーをダウンロード：<a href="../../downloads/nyairo-0.9.2-setup.exe" download="nyairo-0.9.2-setup.exe"><strong>nyairo-0.9.2-setup.exe</strong></a>（SHA256：<code>879ad17e14a962292b0c991a7677331580ff742e558c80b70c545d162dc649e8</code>）。</li>
+<li>インストーラーをダウンロード：<a href="../../../downloads/nyairo-0.9.2-setup.exe" download="nyairo-0.9.2-setup.exe"><strong>nyairo-0.9.2-setup.exe</strong></a>（SHA256：<code>879ad17e14a962292b0c991a7677331580ff742e558c80b70c545d162dc649e8</code>）。</li>
 <li>ダブルクリックしてインストールを完了し、<strong>nyairo</strong> を起動します（初回起動時に SmartScreen の警告が出た場合は、下の 2 ステップ図解どおり「詳細情報 → 実行」をクリックしてください）。起動後は画面右下のシステムトレイにアイコンが常駐します。</li>
-<li>初回起動時には 2 段階のセットアップウィザードが案内されます。<strong>ステップ 1 では環境を自動構築</strong>し（<code>v0.9.0</code> リリースアーカイブのダウンロードと検証 → Python 依存パッケージの導入 → 独立した個人ディレクトリの作成 → ローカル通信キーの生成 → ゲートウェイ起動 → ヘルスチェック）、<strong>ステップ 2 では初期設定を入力</strong>します（その場でパートナーの呼び名や代名詞、モデル名と API キーを設定でき、ローカルの Ollama にも接続可能です。詳しくは <a href="../configuration/#configuration-beginner-model">初心者向けモデル設定ガイド</a> をご覧ください）。</li>
+<li>初回起動時には 2 段階のセットアップウィザードが案内されます。<strong>ステップ 1 では環境を自動構築</strong>し（<code>v0.9.2</code> リリースアーカイブのダウンロードと検証 → Python 依存パッケージの導入 → 独立した個人ディレクトリの作成 → ローカル通信キーの生成 → ゲートウェイ起動 → ヘルスチェック）、<strong>ステップ 2 では初期設定を入力</strong>します（その場でパートナーの呼び名や代名詞、モデル名と API キーを設定でき、ローカルの Ollama にも接続可能です。詳しくは <a href="../configuration/#configuration-beginner-model">初心者向けモデル設定ガイド</a> をご覧ください）。</li>
 <li>「完了して始める」をクリックするとメイン画面が開きます。各画面の機能やショートカット操作については <a href="../desktop-guide/">デスクトップクライアント操作ガイド</a> をご覧ください。</li>
 </ol>
 <div class="callout callout-info"><div class="callout-title">アンインストールしても記憶は消えません</div><p>デスクトップ版の画面プログラムは <code>%LOCALAPPDATA%\Programs\nyairo</code> にインストールされますが、会話の記憶や人物設定は WSL 側の個人ディレクトリに独立して保存されています。デスクトップクライアントをアンインストールしても、停止されるのはゲートウェイと自動起動設定・ウィンドウキャッシュのみであり、個人データには一切触れません（詳細は <a href="../data/">データディレクトリ・バックアップ・アンインストール</a> をご覧ください）。</p></div>
@@ -541,6 +541,15 @@
   <text x="620" y="200" text-anchor="middle" fill="var(--muted)" font-size="11.5" font-family="var(--font-sans, sans-serif)">実行しない</text>
 </svg>
 </div>
+
+<h2 id="windows-native-candidate">候補プレビュー：WSL 2 不要の純 Windows ネイティブ版（windows-native-v092）</h2>
+<div class="callout callout-info"><div class="callout-title">候補ブランチについて · 標準推奨は引き続き nyairo-0.9.2-setup.exe です</div><p>両リポジトリ（<code>L1AN929/nyairo</code>・<code>L1AN929/nyairo-desktop</code>）にて、WSL 2 を使わず Windows 上で直接動作する公式 <strong><code>windows-native-v092</code></strong> ブランチを公開しました。<strong>メインライン統合と単一インストーラー公開までは標準版の <code>nyairo-0.9.2-setup.exe</code> を推奨</strong>しますが、WSL なしで先行検証したい場合は既存環境を壊さず並行検証できます。</p></div>
+<ul>
+<li><strong>WSL 2 不要で Windows ネイティブ動作</strong>：<code>scripts/bootstrap_windows.ps1</code> と <code>scripts/windows_runtime.py</code> および同梱の <code>uv 0.11.6</code> により Windows 10/11 上で直接エンジンを起動し、Unix ソケットの代わりに Windows 名前付きパイプとネイティブファイルロック（<code>win_owner_pipe.py</code>、<code>win_pipe_server.py</code>、<code>win_file_lock.py</code>、<code>win_private_dir.py</code>、<code>win_process.py</code>）でプロセス制御を行います。</li>
+<li><strong>既存 WSL 環境との完全並行隔離（上書きゼロ）</strong>：候補版は <code>NyairoNativeCandidate</code> として <code>%LOCALAPPDATA%\Programs\NyairoNativeCandidate</code> に導入され、データは <code>%LOCALAPPDATA%\NyairoNativeCandidate\appdata</code>、通信ポートも専用の <code>18642 / 13831 / 18766</code> を使うため、<strong>既存の <code>nyairo</code> 本体や <code>~/.nyairo</code> に一切干渉しません</strong>。</li>
+<li><strong>既存 WSL データの読み取り専用引き継ぎに対応</strong>：すでに WSL 2 版で育てた記憶がある場合でも、<code>--native-migrate</code> / <code>nyairo_day.py adopt</code> で <code>~/.nyairo</code> を読み取り専用コピーして試せます。元の WSL データは変更・削除されません。</li>
+<li><strong>ビルドと起動方法</strong>：両リポジトリで <code>windows-native-v092</code> ブランチを取得し、<code>nyairo-desktop</code> の <code>tools/build-native-candidate.ps1</code>（またはバックエンドの <code>scripts/bootstrap_windows.ps1</code>）を実行します。未署名のローカルビルドも初回起動時に SmartScreen が表示されるため、上記と同じ手順で「詳細情報 → 実行」で許可してください。</li>
+</ul>
 
 <h2 id="windows-section-0">事前準備：WSL 2 と Ubuntu を有効にする</h2>
 <p>お使いの PC でまだ WSL 2 を有効にしていない場合（デスクトップ版の初回起動時にも案内が表示されます）、次の 2 ステップで数分ほどかけて導入しておけば準備完了です。</p>
@@ -596,15 +605,19 @@ cd "$HOME/apps/nyairo-v0.9.2" &amp;&amp; bash scripts/bootstrap.sh</code></pre>
         <li class="toc-item">
       <a href="#windows-desktop" class="toc-link active" data-anchor="windows-desktop">方法 1：Windows デスクトップクライアント（推奨）</a>
     </li>
-    <li class="toc-item">
+            <li class="toc-item">
       <a href="#windows-smartscreen" class="toc-link" data-anchor="windows-smartscreen">「Windows によって PC が保護されました」と表示された場合（SmartScreen 図解）</a>
     </li>
-    <li class="toc-item">
+            <li class="toc-item">
+      <a href="#windows-native-candidate" class="toc-link" data-anchor="windows-native-candidate">候補プレビュー：WSL 2 不要の純 Windows ネイティブ版（windows-native-v092）</a>
+    </li>
+            <li class="toc-item">
       <a href="#windows-section-0" class="toc-link" data-anchor="windows-section-0">事前準備：WSL 2 と Ubuntu を有効にする</a>
     </li>
-    <li class="toc-item">
+            <li class="toc-item">
       <a href="#windows-section-2" class="toc-link" data-anchor="windows-section-2">方法 2：WSL ターミナルのみでコマンドライン導入する</a>
-    </li></ul>
+    </li>
+      </ul>
     </aside>
   </div>
 

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>桌面客户端使用指南 · nyairo 文档</title>
-  <meta name="description" content="把 Windows 桌面端的五个主栏目、12 类店铺点单与包袋物态、异步回信与拒绝边界、SOUL.md 保护以及无损搬家旅行箱一次讲清。">
+  <meta name="description" content="一页看懂 v0.9.2 桌面端界面升级：房间活画布与三模共处、24 小时跨午夜作息、7 套世界与世界编辑器 0.4、共读跨版本总结与行级差分，以及托盘诊断与搬家旅行箱。">
   <meta name="author" content="nyairo contributors">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
   <link rel="canonical" href="https://nyairo.com/docs/desktop-guide/">
@@ -16,13 +16,13 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="nyairo">
   <meta property="og:title" content="桌面客户端使用指南 · nyairo 文档">
-  <meta property="og:description" content="把 Windows 桌面端的五个主栏目、12 类店铺点单与包袋物态、异步回信与拒绝边界、SOUL.md 保护以及无损搬家旅行箱一次讲清。">
+  <meta property="og:description" content="一页看懂 v0.9.2 桌面端界面升级：房间活画布与三模共处、24 小时跨午夜作息、7 套世界与世界编辑器 0.4、共读跨版本总结与行级差分，以及托盘诊断与搬家旅行箱。">
   <meta property="og:url" content="https://nyairo.com/docs/desktop-guide/">
   <meta property="og:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <meta property="og:locale" content="zh_CN">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="桌面客户端使用指南 · nyairo 文档">
-  <meta name="twitter:description" content="把 Windows 桌面端的五个主栏目、12 类店铺点单与包袋物态、异步回信与拒绝边界、SOUL.md 保护以及无损搬家旅行箱一次讲清。">
+  <meta name="twitter:description" content="一页看懂 v0.9.2 桌面端界面升级：房间活画布与三模共处、24 小时跨午夜作息、7 套世界与世界编辑器 0.4、共读跨版本总结与行级差分，以及托盘诊断与搬家旅行箱。">
   <meta name="twitter:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <script type="application/ld+json">
 {
@@ -31,10 +31,10 @@
     {
       "@type": "TechArticle",
       "headline": "桌面客户端使用指南",
-      "description": "把 Windows 桌面端的五个主栏目、12 类店铺点单与包袋物态、异步回信与拒绝边界、SOUL.md 保护以及无损搬家旅行箱一次讲清。",
+      "description": "一页看懂 v0.9.2 桌面端界面升级：房间活画布与三模共处、24 小时跨午夜作息、7 套世界与世界编辑器 0.4、共读跨版本总结与行级差分，以及托盘诊断与搬家旅行箱。",
       "url": "https://nyairo.com/docs/desktop-guide/",
       "inLanguage": "zh-CN",
-      "dateModified": "2026-11-29",
+      "dateModified": "2026-12-04",
       "isPartOf": {
         "@type": "WebSite",
         "name": "nyairo",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../style.css?v=20261129-v090-72">
+  <link rel="stylesheet" href="../../style.css?v=20261204-v092-75">
   <link rel="icon" href="../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../assets/favicon-16.png">
@@ -471,58 +471,61 @@
             <span class="doc-meta-pill">约 5 分钟阅读 · 5 节</span>
           </div>
           <h1 class="page-title">桌面客户端使用指南</h1>
-          <p class="page-summary">把 Windows 桌面端的五个主栏目、12 类店铺点单与包袋物态、异步回信与拒绝边界、SOUL.md 保护以及无损搬家旅行箱一次讲清。</p>
+          <p class="page-summary">一页看懂 v0.9.2 桌面端界面升级：房间活画布与三模共处、24 小时跨午夜作息、7 套世界与世界编辑器 0.4、共读跨版本总结与行级差分，以及托盘诊断与搬家旅行箱。</p>
         </header>
 
         <details class="mobile-toc-bar">
          <summary><span>本页目录（5 节）</span><span>▾</span></summary>
          <ul class="mobile-toc-list">
-           <li><a href="#dg-overview-talk">总览与对话：接话、异步待回匣与急事敲门</a></li><li><a href="#dg-world-records">街区、12 类店铺、包袋物态与四类记忆</a></li><li><a href="#dg-identity-soul">自由称呼、代词与 SOUL.md 保护</a></li><li><a href="#dg-memory-boundary">实用细节：「新对话」与记忆召回窗口</a></li><li><a href="#dg-tray-diag">托盘常驻、快捷键、无损旅行箱与脱敏诊断包</a></li>
+           <li><a href="#dg-overview-talk">总览、房间活画布、三模共处与 24h 作息</a></li><li><a href="#dg-world-records">世界地图、12 类店铺物态、编辑器 0.4 与文稿对比</a></li><li><a href="#dg-identity-soul">自由称呼、代词、SOUL.md 保护与模型预算</a></li><li><a href="#dg-memory-boundary">实用细节：「新对话」窗口、记忆召回与拒绝边界</a></li><li><a href="#dg-tray-diag">托盘常驻、无损旅行箱、诊断包与原生候选说明</a></li>
          </ul>
        </details>
 
         <article class="markdown-body">
-          <h2 id="dg-overview-talk">总览与对话：接话、异步待回匣与急事敲门</h2>
-<p>桌面端把繁杂的后台运行参数收进了折叠栏，日常打开主要用到左侧前两个栏目：</p>
+          <h2 id="dg-overview-talk">总览、房间活画布、三模共处与 24h 作息</h2>
+<p>v0.9.2 桌面端把复杂的后台状态收进了可折叠抽屉，主视觉聚焦在「房间活着的时间感」与顺手就能接上的对话：</p>
 <ul>
-<li><strong>总览</strong>：顶部用一句干净的状态行告诉你 TA 是否在线、已运行多久、记住了多少条事；左栏摆着你们<strong>上一轮问答与快捷输入框</strong>，不用切页就能直接接着聊；右栏展示最近记住的几句原话（已自动过滤掉左栏刚显示过的那句，避免重复）。底部的「运行详情」默认收起，点开才能看到模块状态与后台事件。</li>
-<li><strong>对话与相处分寸</strong>：支持流式逐字回复、悬停复制单条消息、<strong>选中某句话引用追问</strong>、断网一键<strong>重试</strong>以及把当前会话<strong>导出为本地 Markdown 文件</strong>。日常交谈具备<strong>去工具人化的自主拒绝边界</strong>——不想帮的忙 TA 会干脆拒绝，不念客服式道歉模板也不记仇；遇到睡眠、外出或专注时段，非急事会先收入<strong>手机待回匣</strong>按真实日程隔几小时异步回信，真有急事可显式<strong>敲门找 TA</strong>。</li>
+<li><strong>总览与房间活画布</strong>：屏幕中央展开带<strong>东窗日光与四季物候变化</strong>的二维居家画布，窗边、书桌、卧榻、餐厨、收音机与书架 6 处热点可直接点击交互，直观看到 TA 此刻在哪、在做什么；右侧<strong>随身小手机四册收纳</strong>随时记录信件、心事、相册明信片与书签，顶部状态行标明在线状态、运行时长与记忆条目数，底栏默认收起运行详情。</li>
+<li><strong>三模共处与 24h 跨午夜作息</strong>：支持在「<strong>推门同屋 / 微信远聊 / 工作台并肩</strong>」三种相处模式间一键切换；作息时间表支持<strong>跨午夜 24 小时自定义排程</strong>与「<strong>今日临时放假</strong>」按钮，到了休息、外出或专注时段，非急事自动收入手机待回匣并按日程隔几小时异步回复，真急事可直接<strong>敲门找 TA</strong>。</li>
+<li><strong>对话与动作回执</strong>：支持流式逐字输出与随时叫停、悬停复制、<strong>划句引用追问</strong>、断网一键重试及导出本地记录；TA 具备<strong>去工具人化的自主拒绝边界</strong>——不愿帮的忙会干脆拒绝、不念客服套话也不记仇，每次外出或买东西还会给出透明的一行动作回执。</li>
 </ul>
 
-<h2 id="dg-world-records">街区、12 类店铺、包袋物态与四类记忆</h2>
+<h2 id="dg-world-records">世界地图、12 类店铺物态、编辑器 0.4 与文稿对比</h2>
 <ul>
-<li><strong>街区与随身物态</strong>：直观看到当前世界（支持免选风貌的全随机专属世界一键生成、7 套内置世界与 4 种主题风格）及房间平面。你可以点选地点让 TA 步行前往、开关灯具，查看<strong>随身包袋最多 3 层嵌套收纳</strong>与<strong>冷热干湿物态</strong>（桌边热茶自然放凉、窗边纸条遇雨微潮晕字），或打开深浅双色<a href="../world-editor/">离线地图编辑器</a>。</li>
-<li><strong>商店（12 类街区店铺开放点单）</strong>：支持 <strong>12 类街区店铺与开放柜台自由点单</strong>（例如去便利店买一份热关东煮），旧书店与咖啡屋店主各自按独立错峰作息出勤并支持吧台杯垫留言。注意商店遵循真实空间规则——<strong>只有 TA 真的走到了营业中的店面里才能逛店点单</strong>，待在家里点开会如实提示当前不在店内。</li>
-<li><strong>记忆（双层回忆灯与四个子栏目）</strong>：
+<li><strong>世界地图与全随机创世</strong>：支持 <strong>7 套内置世界</strong>（海滨「凪浦」、温泉「汤川」、田园「穗村」、街区「栞泽」等）与 <strong>4 种视觉主题</strong>，含昼夜光影与亮起 6 盏街灯的暮色街道；支持<strong>免选风貌的全随机专属世界一键生成</strong>（6 种地貌混搭、4 种异构路网、8 类商业店铺与多房间住宅）。支持五幕愿望主线（含诱惑/预算仲裁、店主心头好交换、秘密据点与传家纪念物、不重复季节巡回）与荒地生长演化。</li>
+<li><strong>12 类街区店铺、包袋 3 层嵌套与冷热干湿物态</strong>：走入营业中的旧书店、咖啡屋、便利店等 12 类店面可直接在开放柜台自由点单、留言吧台杯垫（遵循真实空间规则，必须真的走到营业店面里才能点单）；随身包袋支持最多 3 层嵌套与严格视界隔离，具备热茶放凉、窗边纸条遇雨微潮晕字等冷热干湿物态变化。</li>
+<li><strong>交互式世界编辑器 0.4</strong>：内置深浅双色<a href="../world-editor/">离线可视化地图编辑器 0.4</a>，可在画布上直接拖拽墙体与门洞、勾选家具属性（桌子、床榻、咖啡机、书架等）、设置街路拓扑并自动完成可达性校验与世界包导出，改完即刻接入桌面端运行。</li>
+<li><strong>记忆、共读与跨版本文稿 diff</strong>：
   <ul>
-    <li><strong>常驻记忆</strong>：底层由<strong>双层回忆灯</strong>机制严格保护对话原稿零篡改；右上角搜索框可按关键词实时过滤已记住的条目，支持手动纠错或停止召回；</li>
-    <li><strong>随笔与创作</strong>：集中查看 TA 写的随笔与受管文稿，对比不同历史版本的增删差异；</li>
-    <li><strong>相册与共读</strong>：翻看留存的明信片相册，或导入文本读物跟 TA 一起看（详见下一章 <a href="../daily-companions/">共读、文稿、相册与节律</a>）；</li>
-    <li><strong>共处与实践</strong>：查看近期的共同活动记录、未来留问、共同默契话头与待办安排。</li>
+    <li><strong>常驻记忆（双层回忆灯）</strong>：严格保护原始对话文本零篡改，支持右上角实时检索、<code>correct</code> 纠错与 <code>delete</code> 停止召回；</li>
+    <li><strong>随笔创作与跨版本总结</strong>：集中查看文稿历史版本（v1 / v2 / v3），支持<strong>跨版本总结提问</strong>及逐行增删对比，完整保留演进脉络；</li>
+    <li><strong>相册与共读</strong>：同步页码与书签批注，共读书籍可自然融入后续闲聊（详见 <a href="../daily-companions/">共读、文稿、相册与节律</a>）；</li>
+    <li><strong>共处与实践</strong>：查阅共同事件、未来留问与默契话头。</li>
   </ul>
 </li>
 </ul>
 
-<h2 id="dg-identity-soul">自由称呼、代词与 SOUL.md 保护</h2>
-<p>在左下角「<strong>设置 → 身份与偏好</strong>」里，你可以随时修改 TA 的名字和第三人称代词：</p>
+<h2 id="dg-identity-soul">自由称呼、代词、SOUL.md 保护与模型预算</h2>
+<p>在左下角「<strong>设置 → 身份与偏好</strong>」及模型配置区，可随时打理 TA 的人格与底层连接：</p>
 <ul>
-<li><strong>代词完全自由输入</strong>：除了提供 <code>TA</code>、<code>他</code>、<code>它</code> 等常用快捷按钮外，输入框接受任意不超过 8 个字的自定义称谓，客户端全界面文案也会跟着名字动态变化，不再硬塞固定性别代词。</li>
-<li><strong>手改 <code>SOUL.md</code> 不会被意外覆盖</strong>：客户端保存基础称呼时会记录一份内容指纹。如果你后来自己写了一篇详尽的自定义 <code>SOUL.md</code>（可在设置页在线编辑，也可直接改文件），桌面端检测到指纹变化后<strong>会自动开启保护</strong>——之后你再改界面显示名时，不会粗暴重写真正的 <code>SOUL.md</code> 正文，避免心血白费。若想推倒重来，点「恢复默认模板」即可。</li>
+<li><strong>代词完全自由输入</strong>：内置 <code>TA</code>、<code>他</code>、<code>它</code> 快捷切换，同时允许输入任意不超过 8 个字的自定义称谓，界面文案会跟着同步变化。</li>
+<li><strong>手改 <code>SOUL.md</code> 防误覆盖保护</strong>：保存基础称呼时会记录指纹，一旦检测到你手写了定制 <code>SOUL.md</code>（界面内编辑或直接改磁盘文件均算），桌面端会自动锁定正文保护，后续微调显示名不会覆盖你的文字；需要重置时点击「恢复默认模板」即可。</li>
+<li><strong>BYOK 模型与 50k 每日预算前检</strong>：不捆绑算力，可直连 DeepSeek / OpenAI 兼容接口或免费的本机 Ollama（<code>http://127.0.0.1:11434</code>），内置每日 50,000 Token 预算前检与微信扫码 / Telegram / QQ 绑定，支持 <code>nyairo update</code> 与 <code>--rollback</code> 无损回退。</li>
 </ul>
 
-<h2 id="dg-memory-boundary">实用细节：「新对话」与记忆召回窗口</h2>
-<p>用桌面端聊天时，有一个值得提前知道的底层脾气：</p>
+<h2 id="dg-memory-boundary">实用细节：「新对话」窗口、记忆召回与拒绝边界</h2>
+<p>了解下面两个日常运作习惯，用起来会更连贯自然：</p>
 <ul>
-<li><strong>顺着同一个会话聊（推荐）</strong>：只要你不点「新对话」，哪怕隔了一整天甚至关机重启再来聊，TA 都能靠本地持久保存的会话历史准确记得之前聊过的细节。</li>
-<li><strong>点了「新对话」之后</strong>：开启全新会话后的 <strong>15 分钟内</strong>，系统会自动从刚聊过的记录窗口里接上上下文；但如果距离上次说话已经<strong>超过 15 分钟</strong>才开新会话，为避免把零碎寒暄误塞进新话题，尚未归档的长对话细节可能暂时不会自动带入。因此平时像微信那样一直顺着聊下去体验最连贯，只有确实想彻底换个新话题重来时再点「新对话」。</li>
+<li><strong>顺着同一个会话聊（推荐）</strong>：不点「新对话」时，即使隔了一夜甚至关机重启，TA 都能依据本地 SQLite 与持久会话准确接上此前的细节。</li>
+<li><strong>点了「新对话」之后的 15 分钟窗口</strong>：开启新会话后 <strong>15 分钟内</strong> 会自动接续刚才的对话上下文；若距上次发言已超过 15 分钟才开新会话，未归档闲聊不会强行塞入新话题，避免串台。另外请记住：桌面端及服务关闭后后台时钟会随之静默暂停，且未交互前绝不会主动往微信/Telegram 弹私聊刷屏。</li>
 </ul>
 
-<h2 id="dg-tray-diag">托盘常驻、快捷键、无损旅行箱与脱敏诊断包</h2>
+<h2 id="dg-tray-diag">托盘常驻、无损旅行箱、诊断包与原生候选说明</h2>
 <ul>
-<li><strong>系统托盘与单实例保护</strong>：点窗口右上角关闭按钮默认收进右下角系统托盘，右键托盘图标可以随时「重启网关」、打开日志目录（<code>%LOCALAPPDATA%\nyairo\desktop.log</code>）或彻底退出。客户端内置单实例锁，防止不小心双开两个窗口争抢同一个后台网关。</li>
-<li><strong>全局快捷面板</strong>：在窗口内按 <code>Ctrl + K</code>（或点顶栏放大镜图标）可随时呼出快捷指令与街区地点搜索。</li>
-<li><strong>无损搬家旅行箱备份与恢复</strong>：在「<strong>设置 → 环境与诊断</strong>」（或总览页「迁居旅行箱」卡片）可一键导出自动剥离 API 密钥与本机路径的 <code>.nyairo-suitcase.zip</code> 无损搬家旅行箱，<strong>连同双层回忆灯账本、自定义/随机世界切片与迁移损失清单整套带走</strong>，在新电脑导入前自动完成双步安全预检。</li>
-<li><strong>一键导出脱敏诊断包</strong>：遇到奇怪问题需要找开发者帮忙看时，不用自己去 WSL 里翻配置——打开「<strong>设置 → 环境与诊断</strong>」点击导出诊断包，程序会在本地打包一份 <code>diagnose-时间戳.zip</code>（内含模块状态摘要、最后 300 行日志与配置副本），并<strong>自动把所有 <code>api_key</code>、<code>token</code>、<code>secret</code>、<code>password</code> 字段打码替换成 <code>&lt;redacted&gt;</code></strong>，也不会把你的私人聊天数据库和 <code>SOUL.md</code> 正文塞进去，发群里求助更安心。</li>
+<li><strong>系统托盘与单实例锁</strong>：点击右上角关闭按钮会最小化进系统托盘静默常驻，右键支持「重启网关」、查看日志（<code>%LOCALAPPDATA%\nyairo\desktop.log</code>）或彻底退出；单实例锁防止双开抢占同一端口。</li>
+<li><strong>快捷键 <code>Ctrl + K</code></strong>：窗口内随时呼出全局快捷面板，快速检索记忆与切换页面。</li>
+<li><strong><code>.nyairo-suitcase.zip</code> 无损搬家旅行箱</strong>：在「<strong>设置 → 环境与诊断</strong>」或总览卡片一键打包导出——自动剥离密钥与本机路径，将<strong>双层回忆灯账本、自定义/随机世界切片及透明迁移损失清单</strong>完整带往新机器，导入前自动执行两步安全预检。</li>
+<li><strong>一键脱敏诊断包与 <code>windows-native-v092</code> 并行测试入口</strong>：点击导出 <code>diagnose-时间戳.zip</code> 会把所有 <code>api_key</code> / <code>token</code> / <code>secret</code> / <code>password</code> 打码成 <code>&lt;redacted&gt;</code>，且不包含私聊库与 <code>SOUL.md</code>。若想尝试纯 Windows 免 WSL 候选分支（<code>windows-native-v092</code>），其会独立以 <code>NyairoNativeCandidate</code> 目录与端口 <code>18642 / 13831 / 18766</code> 运行，与现有桌面版完全隔离（详见 <a href="../windows/#windows-native-candidate">原生候选安装说明</a>）。</li>
 </ul>
         </article>
 
@@ -548,20 +551,21 @@
       <div class="aside-title">本页目录</div>
       <ul id="toc-list" class="toc-list"><li class="toc-active-rail" id="toc-active-rail" aria-hidden="true"></li>
         <li class="toc-item">
-      <a href="#dg-overview-talk" class="toc-link active" data-anchor="dg-overview-talk">总览与对话：接话、异步待回匣与急事敲门</a>
+      <a href="#dg-overview-talk" class="toc-link active" data-anchor="dg-overview-talk">总览、房间活画布、三模共处与 24h 作息</a>
     </li>
-    <li class="toc-item">
-      <a href="#dg-world-records" class="toc-link" data-anchor="dg-world-records">街区、12 类店铺、包袋物态与四类记忆</a>
+            <li class="toc-item">
+      <a href="#dg-world-records" class="toc-link" data-anchor="dg-world-records">世界地图、12 类店铺物态、编辑器 0.4 与文稿对比</a>
     </li>
-    <li class="toc-item">
-      <a href="#dg-identity-soul" class="toc-link" data-anchor="dg-identity-soul">自由称呼、代词与 SOUL.md 保护</a>
+            <li class="toc-item">
+      <a href="#dg-identity-soul" class="toc-link" data-anchor="dg-identity-soul">自由称呼、代词、SOUL.md 保护与模型预算</a>
     </li>
-    <li class="toc-item">
-      <a href="#dg-memory-boundary" class="toc-link" data-anchor="dg-memory-boundary">实用细节：「新对话」与记忆召回窗口</a>
+            <li class="toc-item">
+      <a href="#dg-memory-boundary" class="toc-link" data-anchor="dg-memory-boundary">实用细节：「新对话」窗口、记忆召回与拒绝边界</a>
     </li>
-    <li class="toc-item">
-      <a href="#dg-tray-diag" class="toc-link" data-anchor="dg-tray-diag">托盘常驻、快捷键、无损旅行箱与脱敏诊断包</a>
-    </li></ul>
+            <li class="toc-item">
+      <a href="#dg-tray-diag" class="toc-link" data-anchor="dg-tray-diag">托盘常驻、无损旅行箱、诊断包与原生候选说明</a>
+    </li>
+      </ul>
     </aside>
   </div>
 
