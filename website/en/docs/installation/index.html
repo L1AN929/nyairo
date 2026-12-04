@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>Prerequisites &amp; System Requirements · nyairo Docs</title>
-  <meta name="description" content="Take a minute before installing to confirm your OS environment, disk space, and directory layout so you can skip unnecessary troubleshooting later.">
+  <title>Prerequisites & System Requirements · nyairo Docs</title>
+  <meta name="description" content="Take a minute before installing to confirm OS compatibility, storage layout (including the WSL-free Windows native candidate branch), and network requirements.">
   <meta name="author" content="nyairo contributors">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
   <link rel="canonical" href="https://nyairo.com/en/docs/installation/">
@@ -16,13 +16,13 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="nyairo">
   <meta property="og:title" content="Prerequisites &amp; System Requirements · nyairo Docs">
-  <meta property="og:description" content="Take a minute before installing to confirm your OS environment, disk space, and directory layout so you can skip unnecessary troubleshooting later.">
+  <meta property="og:description" content="Take a minute before installing to confirm OS compatibility, storage layout (including the WSL-free Windows native candidate branch), and network requirements.">
   <meta property="og:url" content="https://nyairo.com/en/docs/installation/">
   <meta property="og:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <meta property="og:locale" content="en_US">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Prerequisites &amp; System Requirements · nyairo Docs">
-  <meta name="twitter:description" content="Take a minute before installing to confirm your OS environment, disk space, and directory layout so you can skip unnecessary troubleshooting later.">
+  <meta name="twitter:description" content="Take a minute before installing to confirm OS compatibility, storage layout (including the WSL-free Windows native candidate branch), and network requirements.">
   <meta name="twitter:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <script type="application/ld+json">
 {
@@ -31,10 +31,10 @@
     {
       "@type": "TechArticle",
       "headline": "Prerequisites & System Requirements",
-      "description": "Take a minute before installing to confirm your OS environment, disk space, and directory layout so you can skip unnecessary troubleshooting later.",
+      "description": "Take a minute before installing to confirm OS compatibility, storage layout (including the WSL-free Windows native candidate branch), and network requirements.",
       "url": "https://nyairo.com/en/docs/installation/",
       "inLanguage": "en",
-      "dateModified": "2026-11-29",
+      "dateModified": "2026-12-04",
       "isPartOf": {
         "@type": "WebSite",
         "name": "nyairo",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../../style.css?v=20261129-v090-72">
+  <link rel="stylesheet" href="../../../style.css?v=20261204-v092-75">
   <link rel="icon" href="../../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../../assets/favicon-16.png">
@@ -470,8 +470,8 @@
             </div>
             <span class="doc-meta-pill">~2 min read · 3 sections</span>
           </div>
-          <h1 class="page-title">Prerequisites &amp; System Requirements</h1>
-          <p class="page-summary">Take a minute before installing to confirm your OS environment, disk space, and directory layout so you can skip unnecessary troubleshooting later.</p>
+          <h1 class="page-title">Prerequisites & System Requirements</h1>
+          <p class="page-summary">Take a minute before installing to confirm OS compatibility, storage layout (including the WSL-free Windows native candidate branch), and network requirements.</p>
         </header>
 
         <details class="mobile-toc-bar">
@@ -484,24 +484,23 @@
         <article class="markdown-body">
           <h2 id="installation-section-0">Supported Operating Systems</h2>
 <ul>
-<li><strong>Windows 10 / 11</strong>: Includes a native desktop client (<code>nyairo-0.9.2-setup.exe</code>), while the life and memory backend runs inside Windows' built-in WSL 2 (Ubuntu). See <a href="../windows/">Installing on Windows</a> for step-by-step instructions.</li>
-<li><strong>Linux Desktop or Server</strong>: Most thoroughly validated on Ubuntu / Debian, where a single bootstrap command gets everything running. On other distributions, you will need to install basic archive extraction and build tools yourself.</li>
-<li><strong>macOS</strong>: Full packaging and end-to-end flow validation are not yet complete, so out-of-the-box support is not promised yet. Users comfortable with the command line can try running from source manually, or wait for dedicated macOS support in a future release.</li>
+<li><strong>Windows 10 / 11 (Recommended Desktop Release + WSL-Free Candidate Branch)</strong>: For everyday use, install the default native desktop client (<code>nyairo-0.9.2-setup.exe</code>), whose companion engine runs cleanly inside Windows WSL 2 (Ubuntu). If you want to test a pure Windows runtime with zero WSL 2 setup, see the official <code>windows-native-v092</code> candidate branch notes under <a href="../windows/#windows-native-candidate">Installing on Windows</a>.</li>
+<li><strong>Linux Desktop or Server</strong>: Most thoroughly validated on Ubuntu / Debian, where a single bootstrap command gets everything running. On other distributions, you will need basic archive extraction and build tools installed.</li>
+<li><strong>macOS</strong>: Full packaging and end-to-end validation are not yet complete, so out-of-the-box support is not promised yet. Command-line users can experiment from source manually or wait for dedicated macOS packaging.</li>
 </ul>
 
 <h2 id="installation-section-1">Where Program Files and Personal Data Live</h2>
-<p>To keep software upgrades from ever touching your chat history, nyairo completely separates program files from personal data into two separate directories:</p>
+<p>To ensure software updates never touch your chat memories, nyairo cleanly separates program binaries from personal data:</p>
 <ul>
-<li><strong>Program directory</strong>: Located at <code>~/.local/share/nyairo/releases/v0.9.2</code> on Linux / WSL (with the Windows desktop UI installed under <code>%LOCALAPPDATA%\Programs\nyairo</code>). Upgrades only replace this directory.</li>
-<li><strong>Personal data directory</strong>: Located at <code>~/.nyairo</code>, storing your companion's persona (<code>SOUL.md</code>), model configuration, chat history, and local SQLite long-term memory database.</li>
+<li><strong>Default Release (Desktop UI + WSL 2)</strong>: Program files live in <code>~/.local/share/nyairo/releases/v0.9.2</code> inside WSL (Desktop UI in <code>%LOCALAPPDATA%\Programs\nyairo</code>), while personal data (<code>SOUL.md</code>, model config, chat history, and local SQLite memory DB) stays safely in <code>~/.nyairo</code>. Uninstalling the desktop app or rolling back never deletes your memories.</li>
+<li><strong>Pure Windows Native Candidate (<code>windows-native-v092</code> branch, strictly isolated side-by-side)</strong>: Installs as <code>NyairoNativeCandidate</code> under <code>%LOCALAPPDATA%\Programs\NyairoNativeCandidate</code> with app data in <code>%LOCALAPPDATA%\NyairoNativeCandidate\appdata</code> and dedicated ports (<code>18642</code> / <code>13831</code> / <code>18766</code>), <strong>never overwriting <code>%LOCALAPPDATA%\Programs\nyairo</code> or <code>~/.nyairo</code></strong>, and supports read-only one-way profile adoption.</li>
 </ul>
-<p>Even if you uninstall and reinstall the client or roll back to an earlier version, all existing memories and settings stay intact as long as you do not manually delete <code>~/.nyairo</code>.</p>
 
 <h2 id="installation-section-2">Hardware and Network Requirements</h2>
 <ul>
-<li><strong>Hardware requirements</strong>: When using cloud model APIs (such as DeepSeek, OpenAI, etc.), inference runs in the cloud while your machine only handles lightweight services and the local database—<strong>no dedicated GPU is required</strong>. We recommend keeping at least <strong>3 GB</strong> of free disk space (for the Python environment, release bundle, and future data backups).</li>
-<li><strong>Network requirements</strong>: Initial setup needs access to GitHub and <code>astral.sh</code> to download the release bundle and Python toolchain. For daily use, your machine only needs a working connection to your chosen model API (plus WeChat or Telegram, if enabled).</li>
-<li><strong>Offline behavior</strong>: Shutting down your computer, putting the system to sleep, or running <code>wsl --shutdown</code> also stops the background life process. To keep your companion online 24/7, run nyairo on an always-on machine or a Linux cloud server.</li>
+<li><strong>Hardware requirements</strong>: When using cloud APIs (DeepSeek, OpenAI, etc.), inference runs remotely while your PC only runs lightweight local services and SQLite—<strong>no dedicated GPU is required</strong>. Keep at least <strong>3 GB</strong> of free disk space for the Python environment, release bundle, and backups (<code>windows-native-v092</code> bundles <code>uv 0.11.6</code> directly on Windows).</li>
+<li><strong>Network requirements</strong>: Initial installation downloads the release bundle and Python toolchain from GitHub and <code>astral.sh</code>; daily use only requires connectivity to your chosen LLM endpoint (plus WeChat / Telegram if enabled).</li>
+<li><strong>Offline behavior</strong>: Shutting down, sleeping, or running <code>wsl --shutdown</code> (default build) pauses the background life clock. To stay online 24/7, host nyairo on an always-on machine or Linux server.</li>
 </ul>
         </article>
 
@@ -529,12 +528,13 @@
         <li class="toc-item">
       <a href="#installation-section-0" class="toc-link active" data-anchor="installation-section-0">Supported Operating Systems</a>
     </li>
-    <li class="toc-item">
+            <li class="toc-item">
       <a href="#installation-section-1" class="toc-link" data-anchor="installation-section-1">Where Program Files and Personal Data Live</a>
     </li>
-    <li class="toc-item">
+            <li class="toc-item">
       <a href="#installation-section-2" class="toc-link" data-anchor="installation-section-2">Hardware and Network Requirements</a>
-    </li></ul>
+    </li>
+      </ul>
     </aside>
   </div>
 

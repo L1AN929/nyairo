@@ -1,5 +1,5 @@
 /**
- * nyairo Official Website Controller (v0.9.0 — Editorial Motion Edition)
+ * nyairo Official Website Controller (v0.9.2 — Editorial Motion Edition)
  * - Circular clip-path View Transition theme switcher (Dark <-> Light) + meta theme-color sync
  * - Dual-layer Header Nav physics (hover magnetic pill + scrollspy spring lamp + scroll progress)
  * - Smooth container height morphing & directional slide transitions
@@ -12,104 +12,104 @@
 const STAGE_CAPTIONS = [
   [
     {
-      kicker: '01 · 一次推门',
-      title: '从站坐切换到推门出门，全程连在同一条线上',
-      desc: '实时切换姿态并查看街区路网步程，选中文浜堂书店就能看门面介绍、营业状态与室内陈设。'
+      kicker: '01 · 房间活画布',
+      title: '东窗日光、四季物候与随身小手机同屏联动',
+      desc: '房间光影随节气与时段流动，书桌、卧榻、餐厨与收音机皆可点击交互；右下角随时收纳慢信、心事与时光回忆。'
     },
     {
-      kicker: '02 · 逐字回复',
-      title: '流式交谈自然接住刚才的话题',
-      desc: '刚才点的地点和动作都会带进对话，消息逐字流式出现，说好的事会稳稳落进日程。'
+      kicker: '02 · 三模共处与 24h 作息',
+      title: '同屋共处、跨午夜作息与流式交谈自然衔接',
+      desc: '支持在「推门同屋 / 微信远聊 / 工作台并肩」间切换，作息条支持跨午夜安排与「今日临时放假」。'
     },
     {
-      kicker: '03 · 文稿留痕',
-      title: '共同写过的草稿每次修订都可对比',
-      desc: '切到随笔与创作即可展开跨版本留问与历史快照差异，深浅主题随时一键切换。'
+      kicker: '03 · 街区、文稿与编辑器',
+      title: '灯火街区地图、版本差异对照与咖啡馆编辑器实景',
+      desc: '浏览内置风貌小镇与室内平面、逐行比对历史手记增删差异，或在深浅双色离线编辑器中自由布置空间。'
     }
   ],
   [
     {
-      kicker: '01 · 状态总览',
-      title: '一眼看清 TA 此刻在哪、在做什么',
-      desc: '实时呈现当前房间、站坐姿态、窗外天色与最近记住的小事，推门就能自然搭话。'
+      kicker: '01 · 房间光影活画布',
+      title: '六处可点角落、二十四节气光线与桌面物件状态',
+      desc: '东窗斜阳、收音机、灯具开关、茶杯水痕与共读书签实时映在二维房间画布上，推门即见此刻日常。'
     },
     {
-      kicker: '02 · 连续起居',
-      title: '关掉窗口，日常依然接着走',
-      desc: '起居状态与聊天记忆全部保存在本机，无论关窗还是重启电脑，再次见面都从离开那刻延续。'
+      kicker: '02 · 三模共处对话台',
+      title: '右栏直接同屋接话，下接 24 小时呼吸作息条',
+      desc: '可从「推门同屋共处」一键切至「微信隔街远聊」或「工作台并肩查代码」，右下「随身小手机」四册归纳低频记录。'
     },
     {
-      kicker: '03 · 随手操控',
-      title: 'Ctrl+K 呼出快捷动作',
-      desc: '随时切换页面、让 TA 在卧室与客厅间走动、点亮床头灯，或直接开启一段新对话。'
+      kicker: '03 · 窄窗伴读与独立立场',
+      title: '可缩为窄窗伴读条，并保留「先各自选 · 再揭晓」盲选与主见',
+      desc: '支持「今日临时放假」、环境微音开关与街角预订留货条，关窗重启后仍从离开那刻延续。'
     }
   ],
   [
     {
       kicker: '01 · 7 套风貌与全随机生成',
       title: '内置海滨、温泉、田园、街区，或一键生成全随机专属小镇',
-      desc: '随包附带凪浦、汤川、穗村、栞泽等 7 套世界；支持免选模板一键混搭 6 类地貌与异构街网生成专属小镇，也能用同款离线编辑器自由改建。'
+      desc: '随包附带凪浦、汤川、穗村、栞泽等 7 套世界；顶部节气氛围条同步显示街灯、渡轮班次与拎物袋余量。'
     },
     {
-      kicker: '02 · 室内平面',
-      title: '卧室、客厅、厨房点击即走',
-      desc: '展开住居平面即可点选房间区域走动，也能顺手开关房间里的床头灯与阅读灯。'
+      kicker: '02 · 室内平面图与图层筛选',
+      title: '一键切到建筑平面图，按图层筛看街灯、渡轮与标点',
+      desc: '支持定位 TA 或定位自己、展开房屋室内陈设与交互清单，并在商店闭店/开店错峰作息间真实步行往来。'
     },
     {
-      kicker: '03 · 昼夜风物',
-      title: '街景随早晚更替，店铺有开有歇',
-      desc: '不同时段街区风貌与路边可读物件随之变化，店铺也按各自作息开门营业或打烊休息。'
+      kicker: '03 · 路线体检与隔离试住',
+      title: '内置通路排查、沙盒试住一小时与世界编辑器入口',
+      desc: '修改地图前可跑连通体检与零记忆污染的沙盒试住，满意再正式投入日常。'
     }
   ],
   [
     {
-      kicker: '01 · 即时交谈',
-      title: '回复自然浮现，随时可以打断',
-      desc: '话音逐字流式呈现；遇到想改口或追问的时候，按 Esc 或点击停止即可干净收住。'
+      kicker: '01 · 流式交谈与因果在场条',
+      title: '话音逐字流式浮现，动作回执直接挂在气泡下方',
+      desc: '顶部在场状态条实时交代此刻位置、姿态与手头忙碌缘由；不合心意的请求也会坦率拒绝、零客服套话。'
     },
     {
-      kicker: '02 · 引用追问',
-      title: '点选过往任意一句话接着聊',
-      desc: '支持直接引用之前的发言追问、检索历史聊天记录，输入框也会随字数自然舒展。'
+      kicker: '02 · 引用追问与历史检索',
+      title: '点选过往任意一句话引用追问，或按关键词检索聊天',
+      desc: '支持图片随行、多会话切换、重命名、「忘掉刚才那段」隐私擦除与完整对话记录导出。'
     },
     {
-      kicker: '03 · 跨端同源',
-      title: '桌面聊完，出门用微信接着说',
-      desc: '桌面端与微信、Telegram 共享同一份记忆，手机上随口聊起的事回到电脑前依然记得。'
+      kicker: '03 · 异步待回匣与跨端同源',
+      title: '睡着或忙碌时先收进待回匣，也可与微信、Telegram 共享记忆',
+      desc: '桌面端与外部通道共用同一份本地记忆库，手机上刚聊过的话回到电脑前依然记得。'
     }
   ],
   [
     {
-      kicker: '01 · 随笔与文稿',
-      title: '手记、剪报资料与文稿分门别类',
-      desc: 'TA 写下的日常手记、收集的参考资料与共同打磨的文稿分区整理，每次修改自动留存快照。'
+      kicker: '01 · 随笔与受管文稿',
+      title: '手记、参考资料与作品分版本保存，不错覆旧思绪',
+      desc: '展开作品详情即可查看当前版本号、连载状态，以及附带的时间线留影与外部修订冲突提醒。'
     },
     {
-      kicker: '02 · 版本比对',
-      title: '任意两版修订一键对照增删',
-      desc: '在阅读器里直接展开历史版本列表，清晰比对前后改动的段落脉络，不怕误改覆盖。'
+      kicker: '02 · 逐行差异对比与未来留问',
+      title: '任选两个历史版本红绿对照增删，并重读留给未来自己的问题',
+      desc: '写下作品时留给未来重读的问题会在新版中亮起提示，对比 v2 到 v3 增删行数一眼了然。'
     },
     {
-      kicker: '03 · 双人共读',
-      title: '导入读物一起翻页、留书签与批注',
-      desc: '支持把文章或书稿放进共读架，记录双人阅读进度与页码批注，也能围绕资料做专题整理。'
+      kicker: '03 · 相册拾色与双人共读',
+      title: '从旅途明信片提取试色卡，或在共读工作台折角记疑问',
+      desc: '导入文本读物共读并保存停点书签，随时把半懂不懂的段落折角带回对话页详聊。'
     }
   ],
   [
     {
-      kicker: '01 · 画墙与铺地',
-      title: '框选房间与街道，不用写任何配置文件',
-      desc: '直接在离线可视化画布里框出房间、铺木地板或青石小路，自由搭建咖啡馆、书房或临海露台。'
+      kicker: '01 · 空间与物件一体化画布',
+      title: '内置世界编辑器 0.4：框出房间结构，摆放可交互家具与器具',
+      desc: '切换空间、物件、素材与规则四栏工具，直观摆放柜台、桌椅、饮水设备与导入自定义 PNG / SVG 贴图。'
     },
     {
-      kicker: '02 · 门窗与家具',
-      title: '开门留窗摆家具，定义营业时段与物件细节',
-      desc: '点选摆放书架、阅读灯、咖啡桌或货架，也可为小店设定营业时间与常用物件说明。'
+      kicker: '02 · 通用交互与物理属性面板',
+      title: '零代码勾选「能装东西、会冷热潮湿、可留字」，自动接入通用物理',
+      desc: '右侧属性栏直接设定常温/冷藏/热源温区、盛放格位数、纸质品遇水性质与保鲜小时数，无需手写规则脚本。'
     },
     {
-      kicker: '03 · 连通自检与导出',
-      title: '自动检查路网通道，一键导出世界包',
-      desc: '保存前自动校验门廊连通性与落脚点，支持导出完整世界包或仅含改动部分的差量文件。'
+      kicker: '03 · 居民试运行与无损导出',
+      title: '编辑器内直接隔离试住一小时并检查连通，一键导出世界包',
+      desc: '深浅主题与桌面端保持同源观感，保存草稿带本地恢复副本与撤销重做，满意即导出差量世界包。'
     }
   ]
 ];
@@ -118,32 +118,32 @@ const STAGE_WORLD_PRESETS = {
   nagiura: {
     label: '凪浦 · 海滨小镇',
     title: '街区与房间 · 凪浦',
-    dark: 'assets/screenshots/desktop-world-dark.webp?v=20261118-v070-35',
-    light: 'assets/screenshots/desktop-world-light.webp?v=20261118-v070-35',
+    dark: 'assets/screenshots/desktop-world-dark.webp?v=20261204-v092-75',
+    light: 'assets/screenshots/desktop-world-light.webp?v=20261204-v092-75',
     alt: 'nyairo 桌面端：凪浦海滨小镇街区总图',
     desc: '默认临海小镇「凪浦」含 17 处海湾与坡道地点，支持免选风貌一键生成全随机专属世界、按 4 种地形种子生成或用离线编辑器自由布置。'
   },
   onsawa: {
     label: '汤川 · 山间温泉',
     title: '街区与房间 · 汤川',
-    dark: 'assets/screenshots/desktop-world-onsawa-dark.webp?v=20261118-v070-35',
-    light: 'assets/screenshots/desktop-world-onsawa-light.webp?v=20261118-v070-35',
+    dark: 'assets/screenshots/desktop-world-onsawa-dark.webp?v=20261204-v092-75',
+    light: 'assets/screenshots/desktop-world-onsawa-light.webp?v=20261204-v092-75',
     alt: 'nyairo 桌面端：汤川山间温泉小镇街区总图与翠泽汤屋详情',
     desc: '山间温泉小镇「汤川」含 15 处山坡地点与露天翠泽汤屋，出门沿登山道步行真实耗时，桌面端可随时热切换体验不同地貌。'
   },
   inobe: {
     label: '穗村 · 田园乡野',
     title: '街区与房间 · 穗村',
-    dark: 'assets/screenshots/desktop-world-inobe-dark.webp?v=20261118-v070-35',
-    light: 'assets/screenshots/desktop-world-inobe-light.webp?v=20261118-v070-35',
+    dark: 'assets/screenshots/desktop-world-inobe-dark.webp?v=20261204-v092-75',
+    light: 'assets/screenshots/desktop-world-inobe-light.webp?v=20261204-v092-75',
     alt: 'nyairo 桌面端：穗村田园乡野小镇街区总图与水车公园路线',
     desc: '田园农庄村落「穗村」含 14 处水渠、农田与水车公园节点，每段田埂步程均按路网距离真实计时。'
   },
   wakaba: {
     label: '栞泽 · 日常街区',
     title: '街区与房间 · 栞泽',
-    dark: 'assets/screenshots/desktop-world-wakaba-dark.webp?v=20261118-v070-35',
-    light: 'assets/screenshots/desktop-world-wakaba-light.webp?v=20261118-v070-35',
+    dark: 'assets/screenshots/desktop-world-wakaba-dark.webp?v=20261204-v092-75',
+    light: 'assets/screenshots/desktop-world-wakaba-light.webp?v=20261204-v092-75',
     alt: 'nyairo 桌面端：栞泽日常街区总图与栞泽书店陈设',
     desc: '日常居住街区「栞泽」含 16 处近郊商店街、向阳咖啡店与栞泽书店，桌面端支持一键切换或导入编辑器按心意改建。'
   }
@@ -153,16 +153,16 @@ const STAGE_SCENES_META = [
   {
     title: '实机演示',
     kind: 'video',
-    dark: 'assets/screenshots/desktop-demo-dark.mp4?v=20261118-v070-36',
-    light: 'assets/screenshots/desktop-demo-light.mp4?v=20261118-v070-36',
-    stillDark: 'assets/screenshots/desktop-overview-dark.webp?v=20261118-v070-35',
-    stillLight: 'assets/screenshots/desktop-overview-light.webp?v=20261118-v070-35'
+    dark: 'assets/screenshots/desktop-demo-dark.mp4?v=20261204-v092-75',
+    light: 'assets/screenshots/desktop-demo-light.mp4?v=20261204-v092-75',
+    stillDark: 'assets/screenshots/desktop-overview-dark.webp?v=20261204-v092-75',
+    stillLight: 'assets/screenshots/desktop-overview-light.webp?v=20261204-v092-75'
   },
-  { title: '状态总览', dark: 'assets/screenshots/desktop-overview-dark.webp?v=20261118-v070-35', light: 'assets/screenshots/desktop-overview-light.webp?v=20261118-v070-35' },
-  { title: '街区与房间', dark: 'assets/screenshots/desktop-world-dark.webp?v=20261118-v070-35', light: 'assets/screenshots/desktop-world-light.webp?v=20261118-v070-35' },
-  { title: '流式交谈', dark: 'assets/screenshots/desktop-talk-dark.webp?v=20261118-v070-35', light: 'assets/screenshots/desktop-talk-light.webp?v=20261118-v070-35' },
-  { title: '文稿与共读', dark: 'assets/screenshots/desktop-notes-dark.webp?v=20261118-v070-35', light: 'assets/screenshots/desktop-notes-light.webp?v=20261118-v070-35' },
-  { title: '地图编辑', dark: 'assets/screenshots/desktop-editor-dark.webp?v=20261118-v070-37', light: 'assets/screenshots/desktop-editor-light.webp?v=20261118-v070-37' }
+  { title: '状态总览', dark: 'assets/screenshots/desktop-overview-dark.webp?v=20261204-v092-75', light: 'assets/screenshots/desktop-overview-light.webp?v=20261204-v092-75' },
+  { title: '街区与房间', dark: 'assets/screenshots/desktop-world-dark.webp?v=20261204-v092-75', light: 'assets/screenshots/desktop-world-light.webp?v=20261204-v092-75' },
+  { title: '流式交谈', dark: 'assets/screenshots/desktop-talk-dark.webp?v=20261204-v092-75', light: 'assets/screenshots/desktop-talk-light.webp?v=20261204-v092-75' },
+  { title: '文稿与共读', dark: 'assets/screenshots/desktop-notes-dark.webp?v=20261204-v092-75', light: 'assets/screenshots/desktop-notes-light.webp?v=20261204-v092-75' },
+  { title: '地图编辑', dark: 'assets/screenshots/desktop-editor-dark.webp?v=20261204-v092-75', light: 'assets/screenshots/desktop-editor-light.webp?v=20261204-v092-75' }
 ];
 
 const layoutSyncFns = [];
@@ -754,8 +754,15 @@ function syncSegThumb(bar) {
   const w = active.offsetWidth;
   const x = active.offsetLeft;
   if (w > 0) {
+    const first = !thumb.dataset.segInit;
+    if (first) thumb.style.transition = 'none';
     thumb.style.width = `${w}px`;
     thumb.style.transform = `translate3d(${x}px, 0, 0)`;
+    if (first) {
+      void thumb.offsetWidth;
+      thumb.style.transition = '';
+      thumb.dataset.segInit = '1';
+    }
   }
 }
 
@@ -2536,7 +2543,7 @@ function ensureDocsLoaded() {
   }
   if (docsLoadPromise) return docsLoadPromise;
   const appScript = document.querySelector('script[data-docs-src]');
-  const src = (appScript && appScript.getAttribute('data-docs-src')) || 'docs-data.js?v=20261129-v090-72';
+  const src = (appScript && appScript.getAttribute('data-docs-src')) || 'docs-data.js?v=20261204-v092-75';
   docsLoadPromise = new Promise(resolve => {
     const s = document.createElement('script');
     s.src = src;
@@ -4384,19 +4391,18 @@ function computeWeeklyReleaseState(nowMs, releasedDateStr) {
   const todayMidnightShifted = Date.UTC(bj.getUTCFullYear(), bj.getUTCMonth(), bj.getUTCDate());
   const daysToThisSun = dow === 0 ? 0 : 7 - dow;
   const thisSunMidnightShifted = todayMidnightShifted + daysToThisSun * DAY_MS;
-  const weekStartMonShifted = thisSunMidnightShifted - 6 * DAY_MS;
 
   const relMidnightShifted = parseBjtDateMidnightShifted(releasedDateStr);
   const isReleasedToday = relMidnightShifted !== null && relMidnightShifted === todayMidnightShifted;
-  const isThisWeekAlreadyReleased =
+  // Weekday hotfixes keep counting down to the upcoming Sunday; only a Sunday build shifts target +7d.
+  const isThisSundayReleased =
     relMidnightShifted !== null &&
-    relMidnightShifted >= weekStartMonShifted &&
-    relMidnightShifted <= thisSunMidnightShifted;
+    relMidnightShifted >= thisSunMidnightShifted;
 
-  const targetMidnightShifted = isThisWeekAlreadyReleased
+  const targetMidnightShifted = isThisSundayReleased
     ? (thisSunMidnightShifted + WEEK_MS)
     : thisSunMidnightShifted;
-  const isShippingWindow = !isThisWeekAlreadyReleased && dow === 0 && bjHour >= RELEASE_HOUR;
+  const isShippingWindow = !isThisSundayReleased && dow === 0 && bjHour >= RELEASE_HOUR;
   const mode = isReleasedToday ? 'released_today' : (isShippingWindow ? 'shipping' : 'countdown');
   const isReleaseDay = mode !== 'countdown';
 
@@ -4443,7 +4449,7 @@ function initWeeklyReleaseCountdown() {
   const progLabel = document.getElementById('rcb-progress-label');
   if (!pill && !bar) return;
 
-  let latestVersion = (bar && bar.getAttribute('data-latest-version')) || '0.9.0';
+  let latestVersion = (bar && bar.getAttribute('data-latest-version')) || '0.9.2';
   let releasedDate = (bar && bar.getAttribute('data-released-date')) || '2026-11-30';
 
   const pad2 = n => String(n).padStart(2, '0');
@@ -4451,7 +4457,7 @@ function initWeeklyReleaseCountdown() {
 
   function render() {
     const s = computeWeeklyReleaseState(Date.now(), releasedDate);
-    const verTag = `v${String(latestVersion || '0.9.0').replace(/^v+/i, '')}`;
+    const verTag = `v${String(latestVersion || '0.9.2').replace(/^v+/i, '')}`;
     const hh = pad2(s.hours);
     const mm = pad2(s.mins);
     const ss = pad2(s.secs);

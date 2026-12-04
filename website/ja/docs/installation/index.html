@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>導入前の準備と動作環境 · nyairo ドキュメント</title>
-  <meta name="description" content="インストール前に 1 分ほどかけて OS 環境・ディスク空き容量・ディレクトリ構成を確認しておくと、後からやり直す手間を省けます。">
+  <meta name="description" content="インストール前に 1 分ほどかけて OS 環境・ディスク空き容量・ディレクトリ構成（WSL 不要の Windows ネイティブ候補ブランチ情報を含む）を確認できます。">
   <meta name="author" content="nyairo contributors">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
   <link rel="canonical" href="https://nyairo.com/ja/docs/installation/">
@@ -16,13 +16,13 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="nyairo">
   <meta property="og:title" content="導入前の準備と動作環境 · nyairo ドキュメント">
-  <meta property="og:description" content="インストール前に 1 分ほどかけて OS 環境・ディスク空き容量・ディレクトリ構成を確認しておくと、後からやり直す手間を省けます。">
+  <meta property="og:description" content="インストール前に 1 分ほどかけて OS 環境・ディスク空き容量・ディレクトリ構成（WSL 不要の Windows ネイティブ候補ブランチ情報を含む）を確認できます。">
   <meta property="og:url" content="https://nyairo.com/ja/docs/installation/">
   <meta property="og:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <meta property="og:locale" content="ja_JP">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="導入前の準備と動作環境 · nyairo ドキュメント">
-  <meta name="twitter:description" content="インストール前に 1 分ほどかけて OS 環境・ディスク空き容量・ディレクトリ構成を確認しておくと、後からやり直す手間を省けます。">
+  <meta name="twitter:description" content="インストール前に 1 分ほどかけて OS 環境・ディスク空き容量・ディレクトリ構成（WSL 不要の Windows ネイティブ候補ブランチ情報を含む）を確認できます。">
   <meta name="twitter:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <script type="application/ld+json">
 {
@@ -31,10 +31,10 @@
     {
       "@type": "TechArticle",
       "headline": "導入前の準備と動作環境",
-      "description": "インストール前に 1 分ほどかけて OS 環境・ディスク空き容量・ディレクトリ構成を確認しておくと、後からやり直す手間を省けます。",
+      "description": "インストール前に 1 分ほどかけて OS 環境・ディスク空き容量・ディレクトリ構成（WSL 不要の Windows ネイティブ候補ブランチ情報を含む）を確認できます。",
       "url": "https://nyairo.com/ja/docs/installation/",
       "inLanguage": "ja",
-      "dateModified": "2026-11-29",
+      "dateModified": "2026-12-04",
       "isPartOf": {
         "@type": "WebSite",
         "name": "nyairo",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../../style.css?v=20261129-v090-72">
+  <link rel="stylesheet" href="../../../style.css?v=20261204-v092-75">
   <link rel="icon" href="../../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../../assets/favicon-16.png">
@@ -468,10 +468,10 @@
               <span>/</span>
               <span class="crumb-cur">導入前の準備と動作環境</span>
             </div>
-            <span class="doc-meta-pill">読了目安 約 3 分 · 3 項目</span>
+            <span class="doc-meta-pill">読了目安 約 4 分 · 3 項目</span>
           </div>
           <h1 class="page-title">導入前の準備と動作環境</h1>
-          <p class="page-summary">インストール前に 1 分ほどかけて OS 環境・ディスク空き容量・ディレクトリ構成を確認しておくと、後からやり直す手間を省けます。</p>
+          <p class="page-summary">インストール前に 1 分ほどかけて OS 環境・ディスク空き容量・ディレクトリ構成（WSL 不要の Windows ネイティブ候補ブランチ情報を含む）を確認できます。</p>
         </header>
 
         <details class="mobile-toc-bar">
@@ -484,24 +484,23 @@
         <article class="markdown-body">
           <h2 id="installation-section-0">対応している OS</h2>
 <ul>
-<li><strong>Windows 10 / 11</strong>：ネイティブのデスクトップクライアント（<code>nyairo-0.9.2-setup.exe</code>）を提供しており、生活状態や記憶のバックエンドは Windows 公式の WSL 2（Ubuntu）上で動作します。操作手順の詳細は <a href="../windows/">Windows へのインストール</a> をご覧ください。</li>
-<li><strong>Linux デスクトップまたはサーバー</strong>：Ubuntu / Debian 環境で最も十分に動作確認されており、1 行のセットアップコマンドをそのまま実行できます。その他のディストリビューションでは、基本的な展開・ビルドツールを各自で事前に導入する必要があります。</li>
-<li><strong>macOS</strong>：現時点ではパッケージ化と一連の動作検証が完了していないため、そのまま使える状態での動作は保証していません。コマンドラインに慣れている方はソースコードを参照して手動で試すか、今後の正式対応をお待ちください。</li>
+<li><strong>Windows 10 / 11（標準推奨リリース + WSL 不要ネイティブ候補ブランチ）</strong>：普段使いには公式サイト標準のデスクトップ版（<code>nyairo-0.9.2-setup.exe</code>）をおすすめします。生活エンジンは Windows 公式の WSL 2（Ubuntu）上で動作し、導入が最も手軽です。WSL 2 を入れずに Windows ネイティブ環境で試したい方向けに、公式 <code>windows-native-v092</code> ブランチの並行テスト構成も用意しています（詳細は <a href="../windows/#windows-native-candidate">Windows へのインストール</a> を参照）。</li>
+<li><strong>Linux デスクトップまたはサーバー</strong>：Ubuntu / Debian 環境で最も十分に検証されており、1 行のコマンドでそのまま構築できます。</li>
+<li><strong>macOS</strong>：現時点ではパッケージ化と一連の動作検証が完了していないため、公式な動作保証前です。</li>
 </ul>
 
 <h2 id="installation-section-1">プログラム本体と個人データの保存先</h2>
-<p>アップグレード時に大切な会話履歴を誤って上書きしないよう、nyairo は「プログラム本体」と「個人データ」を完全に別のディレクトリへ分けて管理しています。</p>
+<p>アップデート時に大切な記憶や設定を上書きしないよう、nyairo はプログラム領域と個人データを明確に分離しています。</p>
 <ul>
-<li><strong>プログラムディレクトリ</strong>：Linux / WSL 環境では <code>~/.local/share/nyairo/releases/v0.9.2</code>（Windows デスクトップ版の画面プログラムは <code>%LOCALAPPDATA%\Programs\nyairo</code>）に配置され、アップデート時はこの領域のみが置き換わります。</li>
-<li><strong>個人データディレクトリ</strong>：<code>~/.nyairo</code> に配置され、人物設定（<code>SOUL.md</code>）、モデル設定、会話履歴、ローカル SQLite の長期記憶データベースがすべてここに保存されます。</li>
+<li><strong>標準リリース（デスクトップ版 + WSL 2）</strong>：Linux / WSL 本体は <code>~/.local/share/nyairo/releases/v0.9.2</code>（Windows UI は <code>%LOCALAPPDATA%\Programs\nyairo</code>）に置かれ、個人データ（<code>SOUL.md</code>、モデル設定、会話履歴、ローカル SQLite 記憶 DB）は <code>~/.nyairo</code> に独立保存されます。</li>
+<li><strong>純 Windows ネイティブ候補版（<code>windows-native-v092</code> ブランチ・完全並行隔離）</strong>：<code>NyairoNativeCandidate</code> として <code>%LOCALAPPDATA%\Programs\NyairoNativeCandidate</code> に導入され、データは <code>%LOCALAPPDATA%\NyairoNativeCandidate\appdata</code>、ポートも専用の <code>18642 / 13831 / 18766</code> を使用するため、<strong>既存の <code>%LOCALAPPDATA%\Programs\nyairo</code> や <code>~/.nyairo</code> を上書きしません</strong>。既存 WSL プロファイルからの読み取り専用片道引き継ぎも可能です。</li>
 </ul>
-<p>デスクトップクライアントをアンインストールして再インストールしたり、旧バージョンへロールバックしたりしても、<code>~/.nyairo</code> を手動で削除しない限り、これまでの記憶や設定はすべてそのまま残ります。</p>
 
 <h2 id="installation-section-2">ハードウェアとネットワーク要件</h2>
 <ul>
-<li><strong>ハードウェア要件</strong>：DeepSeek や OpenAI などのオンラインモデル API を利用する場合、推論計算はすべてクラウド側で行われるため、手元の PC では軽量なバックグラウンドサービスとローカルデータベースを動かすだけで済み、<strong>専用の GPU（グラフィックボード）は不要</strong>です。Python 環境やプログラム本体、今後のデータバックアップのために、少なくとも <strong>3 GB</strong> 以上の空きディスク容量を確保しておくことを推奨します。</li>
-<li><strong>ネットワーク要件</strong>：初回インストール時には GitHub および <code>astral.sh</code> からリリースアーカイブと Python 実行ツールをダウンロードします。日常的な利用では、選択したモデル API（および有効化した場合は WeChat や Telegram）に問題なく接続できる環境があれば十分です。</li>
-<li><strong>オフライン時の挙動について</strong>：PC をシャットダウン・スリープするか、<code>wsl --shutdown</code> を実行すると、バックグラウンドの生活プロセスも停止します。パートナーを 24 時間オンラインにしておきたい場合は、常時稼働の PC または Linux クラウドサーバー上で運用してください。</li>
+<li><strong>ハードウェア要件</strong>：DeepSeek や OpenAI などのクラウド API を使う場合、推論はクラウド側で行われるため<strong>専用 GPU は不要</strong>です。Python 環境やバックアップ用に <strong>3 GB</strong> 以上の空き容量を推奨します（<code>windows-native-v092</code> では <code>uv 0.11.6</code> を同梱）。</li>
+<li><strong>ネットワーク要件</strong>：初回導入時は GitHub と <code>astral.sh</code> への接続、日常利用ではモデル API（および利用時は WeChat / Telegram）への接続が必要です。</li>
+<li><strong>オフライン時の挙動</strong>：PC のシャットダウンやスリープ、<code>wsl --shutdown</code>（標準版）を実行すると、バックグラウンドの生活時計も停止します。</li>
 </ul>
         </article>
 
@@ -529,12 +528,13 @@
         <li class="toc-item">
       <a href="#installation-section-0" class="toc-link active" data-anchor="installation-section-0">対応している OS</a>
     </li>
-    <li class="toc-item">
+            <li class="toc-item">
       <a href="#installation-section-1" class="toc-link" data-anchor="installation-section-1">プログラム本体と個人データの保存先</a>
     </li>
-    <li class="toc-item">
+            <li class="toc-item">
       <a href="#installation-section-2" class="toc-link" data-anchor="installation-section-2">ハードウェアとネットワーク要件</a>
-    </li></ul>
+    </li>
+      </ul>
     </aside>
   </div>
 

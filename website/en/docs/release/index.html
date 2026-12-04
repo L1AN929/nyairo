@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../../style.css?v=20261129-v090-72">
+  <link rel="stylesheet" href="../../../style.css?v=20261204-v092-75">
   <link rel="icon" href="../../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../../assets/favicon-16.png">
@@ -488,7 +488,7 @@
 
 <h2 id="release-section-1">Public Repository &amp; Release Policy</h2>
 <ul>
-<li>The public repository at <a href="https://github.com/L1AN929/nyairo" target="_blank" rel="noopener noreferrer">github.com/L1AN929/nyairo</a> contains only source code, neutral starter templates, tests, and documentation—never personal chat databases, private keys, or internal server addresses.</li>
+<li>The public codebase spans the backend/engine repository <a href="https://github.com/L1AN929/nyairo" target="_blank" rel="noopener noreferrer">github.com/L1AN929/nyairo</a> and the Windows desktop repository <a href="https://github.com/L1AN929/nyairo-desktop" target="_blank" rel="noopener noreferrer">github.com/L1AN929/nyairo-desktop</a> (both Apache-2.0), containing only source code, neutral starter templates, tests, and documentation—never personal chat databases, private keys, or internal server addresses.</li>
 <li>Regular installations and upgrades always track pinned <strong>GitHub Release tags</strong> (currently <code>v0.9.2</code>) and verified checksum archives rather than pulling unfinished development branches.</li>
 </ul>
 
@@ -505,7 +505,7 @@
 <h2 id="release-section-4">Maintaining &amp; Updating This Website</h2>
 <p>This website is a zero-framework static site located under <code>website/</code> in the repository (built around <code>index.html</code>, <code>style.css</code>, <code>app.js</code>, <code>docs-data.js</code>, and the synced <code>USER_GUIDE.zh-CN.md</code>):</p>
 <ol>
-<li>Whenever you edit styles, scripts, or docs data, bump the cache-busting query parameters on <code>style.css?v=...</code>, <code>app.js?v=20261130-v091 and <code>docs-data.js?v=20261130-v091 in <code>index.html</code> so CDNs and browsers pick up the latest assets immediately;</li>
+<li>Whenever you edit styles, scripts, or docs data, bump the cache-busting query parameters on <code>style.css?v=...</code>, <code>app.js?v=...</code>, and <code>docs-data.js?v=...</code> in <code>index.html</code> so CDNs and browsers pick up the latest assets immediately;</li>
 <li>Before deploying static files, back up the live site to a private path <strong>outside</strong> the public web root—never leave <code>.bak</code> files inside a publicly served directory;</li>
 <li>After deployment, test both desktop and mobile viewport widths in a real browser to verify navigation links, downloads, quick search (<code>Ctrl + K</code>), and code copy buttons all work cleanly.</li>
 </ol>

@@ -182,7 +182,7 @@ const I18N = {
         icon: 'doc',
         docKey: 'desktop-guide',
         title: 'Desktop Client User Guide',
-        summary: 'Five main tabs, custom pronouns, SOUL.md guardrails, and diagnostic bundles',
+        summary: 'Room Stage 2D, Pocket Phone, 24h rhythms, 12 shop types, diff & co-reading, and suitcase backups',
         ctaLabel: 'Open this chapter →',
         badge: 'Desktop',
         href: '#desktop-guide'
@@ -202,7 +202,7 @@ const I18N = {
         icon: 'section',
         docKey: 'changelog',
         title: 'v0.9.2 Changelog & Release Notes',
-        summary: 'Craftsmanship Notebook, model diff lab, autonomy rails, and test scope',
+        summary: '24h daily living, 5-act desire arc, evolving grove, and 50k budget guard',
         ctaLabel: 'Jump to release notes →',
         badge: 'NEW',
         href: '#changelog-v0-9-2'
@@ -405,7 +405,7 @@ const I18N = {
         icon: 'doc',
         docKey: 'desktop-guide',
         title: 'デスクトップクライアント利用ガイド',
-        summary: '5 つの主要画面、自由代名詞と SOUL.md 保護、診断パッケージ出力',
+        summary: '部屋ライブキャンバス、ポケットスマホ、24時間リズム、12業種店舗と行差分比較',
         ctaLabel: 'この章を開く →',
         badge: 'デスクトップ',
         href: '#desktop-guide'
@@ -424,8 +424,8 @@ const I18N = {
         group: 'よく読まれるガイド',
         icon: 'section',
         docKey: 'changelog',
-        title: 'v0.9.0 リリースノートと更新内容',
-        summary: '個人手帳、モデル対照ラボ、自律判断ロック、テスト公開範囲の案内',
+        title: 'v0.9.2 リリースノートと更新内容',
+        summary: '24時間生活リズム、5幕の願望、進化する空き地、50k事前上限の更新内容',
         ctaLabel: '更新内容へ移動 →',
         badge: 'NEW',
         href: '#changelog-v0-9-2'

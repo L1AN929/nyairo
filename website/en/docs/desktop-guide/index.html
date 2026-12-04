@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Desktop Client User Guide · nyairo Docs</title>
-  <meta name="description" content="A complete guide to the Windows desktop client: its five main sections, open-counter ordering across 12 shop categories, bag matter states, async replies and refusal boundaries, SOUL.md protection, and the lossless migration suitcase.">
+  <meta name="description" content="Everything new in the v0.9.2 desktop client: living 2D room canvas, 3 co-living modes, cross-midnight 24h schedules, 7 worlds &amp; Editor 0.4, cross-version notes Q&amp;A and line diff, plus tray &amp; suitcase migration.">
   <meta name="author" content="nyairo contributors">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
   <link rel="canonical" href="https://nyairo.com/en/docs/desktop-guide/">
@@ -16,13 +16,13 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="nyairo">
   <meta property="og:title" content="Desktop Client User Guide · nyairo Docs">
-  <meta property="og:description" content="A complete guide to the Windows desktop client: its five main sections, open-counter ordering across 12 shop categories, bag matter states, async replies and refusal boundaries, SOUL.md protection, and the lossless migration suitcase.">
+  <meta property="og:description" content="Everything new in the v0.9.2 desktop client: living 2D room canvas, 3 co-living modes, cross-midnight 24h schedules, 7 worlds &amp; Editor 0.4, cross-version notes Q&amp;A and line diff, plus tray &amp; suitcase migration.">
   <meta property="og:url" content="https://nyairo.com/en/docs/desktop-guide/">
   <meta property="og:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <meta property="og:locale" content="en_US">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Desktop Client User Guide · nyairo Docs">
-  <meta name="twitter:description" content="A complete guide to the Windows desktop client: its five main sections, open-counter ordering across 12 shop categories, bag matter states, async replies and refusal boundaries, SOUL.md protection, and the lossless migration suitcase.">
+  <meta name="twitter:description" content="Everything new in the v0.9.2 desktop client: living 2D room canvas, 3 co-living modes, cross-midnight 24h schedules, 7 worlds &amp; Editor 0.4, cross-version notes Q&amp;A and line diff, plus tray &amp; suitcase migration.">
   <meta name="twitter:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <script type="application/ld+json">
 {
@@ -31,10 +31,10 @@
     {
       "@type": "TechArticle",
       "headline": "Desktop Client User Guide",
-      "description": "A complete guide to the Windows desktop client: its five main sections, open-counter ordering across 12 shop categories, bag matter states, async replies and refusal boundaries, SOUL.md protection, and the lossless migration suitcase.",
+      "description": "Everything new in the v0.9.2 desktop client: living 2D room canvas, 3 co-living modes, cross-midnight 24h schedules, 7 worlds & Editor 0.4, cross-version notes Q&A and line diff, plus tray & suitcase migration.",
       "url": "https://nyairo.com/en/docs/desktop-guide/",
       "inLanguage": "en",
-      "dateModified": "2026-11-29",
+      "dateModified": "2026-12-04",
       "isPartOf": {
         "@type": "WebSite",
         "name": "nyairo",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../../style.css?v=20261129-v090-72">
+  <link rel="stylesheet" href="../../../style.css?v=20261204-v092-75">
   <link rel="icon" href="../../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../../assets/favicon-16.png">
@@ -468,61 +468,63 @@
               <span>/</span>
               <span class="crumb-cur">Desktop Client User Guide</span>
             </div>
-            <span class="doc-meta-pill">~7 min read · 5 sections</span>
+            <span class="doc-meta-pill">~4 min read · 5 sections</span>
           </div>
           <h1 class="page-title">Desktop Client User Guide</h1>
-          <p class="page-summary">A complete guide to the Windows desktop client: its five main sections, open-counter ordering across 12 shop categories, bag matter states, async replies and refusal boundaries, SOUL.md protection, and the lossless migration suitcase.</p>
+          <p class="page-summary">Everything new in the v0.9.2 desktop client: living 2D room canvas, 3 co-living modes, cross-midnight 24h schedules, 7 worlds & Editor 0.4, cross-version notes Q&A and line diff, plus tray & suitcase migration.</p>
         </header>
 
         <details class="mobile-toc-bar">
          <summary><span>On this page (5)</span><span>▾</span></summary>
          <ul class="mobile-toc-list">
-           <li><a href="#dg-overview-talk">Overview &amp; Chat: Picking Up Threads, Async Reply Tray, and Urgent Knocks</a></li><li><a href="#dg-world-records">Neighborhood, 12 Shop Categories, Bag Matter States, and Four Memory Views</a></li><li><a href="#dg-identity-soul">Custom Names, Pronouns, and SOUL.md Protection</a></li><li><a href="#dg-memory-boundary">Practical Details: "New Chat" and the Memory Recall Window</a></li><li><a href="#dg-tray-diag">System Tray, Shortcuts, Lossless Suitcase, and Redacted Diagnostics</a></li>
+           <li><a href="#dg-overview-talk">Overview, Living Room Canvas, 3 Modes & 24h Rhythm</a></li><li><a href="#dg-world-records">Worlds, 12 Shops, Editor 0.4 & Cross-Version Notes</a></li><li><a href="#dg-identity-soul">Custom Names, Pronouns, SOUL.md Protection & 50k Guard</a></li><li><a href="#dg-memory-boundary">Practical Details: New Chat Window & Boundaries</a></li><li><a href="#dg-tray-diag">Tray, Suitcase, Redacted Diagnostics & Native Candidate</a></li>
          </ul>
        </details>
 
         <article class="markdown-body">
-          <h2 id="dg-overview-talk">Overview &amp; Chat: Picking Up Threads, Async Reply Tray, and Urgent Knocks</h2>
-<p>The desktop client tucks low-level runtime parameters away into a collapsible panel, so day-to-day use centers on the top two tabs on the left:</p>
+          <h2 id="dg-overview-talk">Overview, Living Room Canvas, 3 Modes &amp; 24h Rhythm</h2>
+<p>The v0.9.2 desktop client keeps low-level noise tucked inside collapsible drawers while centering the window on a living sense of room time and seamless conversation:</p>
 <ul>
-<li><strong>Overview</strong>: A clean status line across the top shows whether your companion is online, how long they have been running, and how many items they remember. The left pane displays your <strong>last exchange and a quick input box</strong> so you can pick up the conversation without switching views; the right pane lists a few recently remembered verbatim lines (automatically deduplicated against the exchange shown on the left). "Runtime Details" at the bottom is collapsed by default and expands to reveal module statuses and background events.</li>
-<li><strong>Chat &amp; Everyday Boundaries</strong>: Supports token-by-token streaming replies, hover-to-copy on individual messages, <strong>selecting a line to quote and follow up</strong>, one-click <strong>retry</strong> on network drops, and <strong>exporting the current session as a local Markdown file</strong>. Everyday conversation enforces <strong>non-servile autonomous refusal boundaries</strong>—if your companion does not want to help with something, they decline plainly without reciting scripted support apologies or holding a grudge. During sleep, outings, or focus blocks, non-urgent messages go into their <strong>Phone Reply Tray</strong> for schedule-aware async replies a few hours later, while genuine emergencies let you explicitly <strong>knock to reach them</strong>.</li>
+<li><strong>Overview &amp; Living 2D Room Canvas</strong>: An interactive 2D room canvas sits at the heart of Overview with <strong>east-window daylight and seasonal atmosphere</strong>. Click across 6 interactive hotspots—window, desk, bed, kitchen, radio, bookshelf—to watch their current posture and room spot; beside it, the <strong>Pocket Terminal organizes 4 drawers</strong> (Letters, Inner Thoughts, Album, Bookmarks), paired with last-turn continuity and recent deduplicated memories.</li>
+<li><strong>3 Co-Living Modes &amp; Cross-Midnight 24h Schedules</strong>: Switch seamlessly between <strong>Same Room (Push Door In)</strong>, <strong>WeChat Remote</strong>, and <strong>Workbench Side-by-Side</strong>. Customize 24-hour and cross-midnight timetables or toggle "Day Off Today"; non-urgent pings during sleep, walks, or focus blocks stay neatly in the Phone Reply Tray for schedule-aware async replies, while urgent knocks cut straight through.</li>
+<li><strong>Streaming Chat &amp; Everyday Refusal Boundaries</strong>: Supports token streaming with instant stop, hover copy, <strong>line-level quote replies</strong>, one-click retry, and local export. Enforces <strong>non-servile autonomous refusal boundaries</strong>—declining unappealing requests plainly without canned apologies, and logging transparent action receipts for walks, purchases, and carried items.</li>
 </ul>
 
-<h2 id="dg-world-records">Neighborhood, 12 Shop Categories, Bag Matter States, and Four Memory Views</h2>
+<h2 id="dg-world-records">Worlds, 12 Shops, Editor 0.4 &amp; Cross-Version Notes</h2>
 <ul>
-<li><strong>Neighborhood &amp; Carried Matter States</strong>: See the active world at a glance (with one-click template-free procedural exclusive worlds, 7 built-in worlds, and 4 theme styles) alongside the room floorplan. Click a location to send your companion walking there, toggle lamps, inspect <strong>carried bags nested up to 3 layers deep</strong> and <strong>thermal/humidity matter states</strong> (hot tea cooling naturally on a desk, or a paper note by the window turning slightly damp and smudging in rain), or launch the dark/light <a href="../world-editor/">Offline World Editor</a>.</li>
-<li><strong>Shops (Open-Counter Ordering Across 12 Neighborhood Categories)</strong>: Supports <strong>freeform open-counter ordering across 12 neighborhood shop categories</strong> (such as picking up hot oden at a convenience store). Secondhand bookshop and café owners keep independent staggered shifts and support leaving coaster notes at the counter. Note that shops follow real spatial rules—<strong>your companion can only browse and order after physically walking inside an open storefront</strong>; opening a shop while still at home honestly reports that they are not currently inside the shop.</li>
-<li><strong>Memory (Dual-Layer Memory Lantern &amp; Four Sub-Tabs)</strong>:
+<li><strong>Worlds &amp; Procedural Genesis</strong>: Switch among <strong>7 built-in worlds</strong> (coastal Nagiura, hot-spring Onsawa, rural Inobe, neighborhood Wakaba, etc.) and <strong>4 visual themes</strong> with 6-lantern dusk lighting—or generate a <strong>one-click template-free procedural world</strong> (6 terrain archetypes, 4 road networks, 8 shop categories, multi-room homes). Supports the 5-act open-drawer desire mainline and evolving <code>blank_grove</code> sites.</li>
+<li><strong>12 Neighborhood Shop Types &amp; Nested Matter States</strong>: Physically walk into open venues across 12 shop categories to browse shelves, place open-counter orders, and leave counter coaster notes (respecting closed doors when at home). Inspect carried bags nested up to 3 layers deep with natural cooling tea and rain-dampened notes.</li>
+<li><strong>Interactive Offline World Editor 0.4</strong>: Includes the dark/light <a href="../world-editor/">Offline World Editor 0.4</a> with interactive canvas wall/door drawing, furniture trait editing, route reachability verification, and direct world-pack export.</li>
+<li><strong>Memory, Co-Reading &amp; Cross-Version Notes Diff</strong>:
   <ul>
-    <li><strong>Persistent Memory</strong>: Backed by the <strong>Dual-Layer Memory Lantern</strong> to guarantee zero tampering with original conversation transcripts. A search box in the top-right filters remembered entries by keyword in real time, and supports manual corrections or stopping recall;</li>
-    <li><strong>Essays &amp; Writings</strong>: Browse essays and managed drafts written by your companion in one place, and compare line-by-line additions and deletions across historical versions;</li>
-    <li><strong>Album &amp; Co-Reading</strong>: Flip through saved postcard album snapshots or import text readings to read alongside your companion (see the next section, <a href="../daily-companions/">Co-Reading, Drafts, Album &amp; Rhythms</a>);</li>
-    <li><strong>Shared Moments &amp; Practice</strong>: Review recent shared activity logs, open questions left for later, shared conversational cues, and upcoming to-dos.</li>
+    <li><strong>Persistent Memory (Dual-Layer Memory Lantern)</strong>: Guarantees zero tampering with raw transcripts while supporting instant keyword filtering, <code>correct</code> amendments, and <code>delete</code> recall muting;</li>
+    <li><strong>Drafts, Cross-Version Q&amp;A &amp; Line Diff</strong>: Track revisions across <code>v1 / v2 / v3</code>, ask <strong>cross-version synthesis questions</strong>, and inspect color-coded line diffs side by side;</li>
+    <li><strong>Album &amp; Co-Reading</strong>: Sync bookmarks and margin thoughts while reading together (see <a href="../daily-companions/">Co-Reading, Drafts, Album &amp; Rhythms</a>);</li>
+    <li><strong>Shared Moments &amp; Practice</strong>: Track joint events, lingering questions, and to-dos.</li>
   </ul>
 </li>
 </ul>
 
-<h2 id="dg-identity-soul">Custom Names, Pronouns, and SOUL.md Protection</h2>
-<p>Under <strong>Settings → Identity &amp; Preferences</strong> in the bottom-left corner, you can update your companion's name and third-person pronouns at any time:</p>
+<h2 id="dg-identity-soul">Custom Names, Pronouns, SOUL.md Protection &amp; 50k Guard</h2>
+<p>Open <strong>Settings → Identity &amp; Preferences</strong> anytime to tailor identity and LLM backends:</p>
 <ul>
-<li><strong>Fully Freeform Pronoun Input</strong>: Alongside common quick-select buttons such as <code>they</code>, <code>he</code>, and <code>it</code>, the input box accepts any custom pronoun or form of address up to 8 characters. UI copy across the entire client updates dynamically to match the chosen name rather than hardcoding fixed gendered pronouns.</li>
-<li><strong>Hand-Edited <code>SOUL.md</code> Files Are Protected from Accidental Overwrites</strong>: When the client saves basic naming settings, it records a content fingerprint. If you later write a detailed custom <code>SOUL.md</code> (either directly in the Settings editor or by editing the file on disk), the desktop app detects the fingerprint change and <strong>automatically enables protection</strong>—subsequent display-name edits will never blindly overwrite your <code>SOUL.md</code> body or wipe out your work. To start over from scratch, click "Restore Default Template".</li>
+<li><strong>Freeform Pronouns</strong>: Beyond quick buttons (<code>they</code>, <code>he</code>, <code>it</code>), enter any custom pronoun or address up to 8 characters and desktop labels follow dynamically.</li>
+<li><strong>Automatic <code>SOUL.md</code> Protection</strong>: Saving basic identity stores a content fingerprint; once custom edits are detected (via Settings UI or disk), desktop protects your custom <code>SOUL.md</code> prose from accidental overwrites when tweaking display names. Click "Restore Default Template" if you intentionally want a reset.</li>
+<li><strong>BYOK Endpoints &amp; 50k Daily Token Guard</strong>: Connect DeepSeek, OpenAI-compatible APIs, or local Ollama (<code>http://127.0.0.1:11434</code>) with built-in 50,000 daily token pre-flight protection, WeChat QR / Telegram / QQ bindings, and seamless <code>nyairo update</code> / <code>--rollback</code>.</li>
 </ul>
 
-<h2 id="dg-memory-boundary">Practical Details: "New Chat" and the Memory Recall Window</h2>
-<p>There is one underlying behavior worth knowing up front when chatting in the desktop client:</p>
+<h2 id="dg-memory-boundary">Practical Details: New Chat Window &amp; Boundaries</h2>
 <ul>
-<li><strong>Keep Continuing the Same Thread (Recommended)</strong>: As long as you do not click "New Chat", your companion can accurately recall details from earlier exchanges via locally persisted session history—even a full day later or after shutting down and rebooting.</li>
-<li><strong>After Clicking "New Chat"</strong>: Within <strong>15 minutes</strong> of starting a fresh session, the system automatically carries over context from the recent conversation window. However, if <strong>more than 15 minutes</strong> have passed since your last message before opening a new chat, unarchived details from the earlier long thread may not be injected automatically—preventing casual small talk from bleeding into a new subject. For the smoothest continuity, keep chatting in one ongoing thread just like a messaging app, and only click "New Chat" when you genuinely want a clean break for a new topic.</li>
+<li><strong>Stay on the Main Thread (Recommended)</strong>: Continuing without clicking "New Chat" preserves seamless session continuity across sleeps, restarts, and days via local SQLite persistence.</li>
+<li><strong>15-Minute Carryover After "New Chat"</strong>: Starting a fresh chat within <strong>15 minutes</strong> carries recent immediate context forward cleanly; after 15 minutes, unarchived chatter stays cleanly scoped out to avoid topic bleed. Remember: shutting down pauses the background life clock, and nyairo never spams unsolicited messages to WeChat/Telegram.</li>
 </ul>
 
-<h2 id="dg-tray-diag">System Tray, Shortcuts, Lossless Suitcase, and Redacted Diagnostics</h2>
+<h2 id="dg-tray-diag">Tray, Suitcase, Redacted Diagnostics &amp; Native Candidate</h2>
 <ul>
-<li><strong>System Tray &amp; Single-Instance Lock</strong>: Clicking the close button in the top-right corner minimizes the app to the system tray by default. Right-click the tray icon at any time to "Restart Gateway", open the log directory (<code>%LOCALAPPDATA%\nyairo\desktop.log</code>), or quit completely. A built-in single-instance lock prevents accidentally launching two windows competing for the same background gateway.</li>
-<li><strong>Global Command Palette</strong>: Press <code>Ctrl + K</code> anywhere inside the window (or click the magnifying glass icon in the top bar) to summon quick commands and neighborhood location search at any time.</li>
-<li><strong>Lossless Migration Suitcase Backup &amp; Restore</strong>: Under <strong>Settings → Environment &amp; Diagnostics</strong> (or the "Migration Suitcase" card on the Overview page), you can export a <code>.nyairo-suitcase.zip</code> archive in one click with API keys and machine-specific paths automatically stripped—<strong>taking your Dual-Layer Memory Lantern ledger, custom or procedural world slices, and a migration loss manifest together as one package</strong>, with an automatic two-step safety preflight before importing on a new PC.</li>
-<li><strong>One-Click Redacted Diagnostics Export</strong>: When something odd happens and you need help debugging, there is no need to dig through WSL config files yourself. Open <strong>Settings → Environment &amp; Diagnostics</strong> and export a diagnostic bundle: the app locally packages a <code>diagnose-&lt;timestamp&gt;.zip</code> file (containing a module status summary, the last 300 log lines, and sanitized config copies), <strong>automatically masking every <code>api_key</code>, <code>token</code>, <code>secret</code>, and <code>password</code> field with <code>&lt;redacted&gt;</code></strong>, and leaving out your private chat database and <code>SOUL.md</code> contents so it is safe to share in support channels.</li>
+<li><strong>System Tray &amp; Single-Instance Lock</strong>: Closing minimizes quietly to the system tray (right-click to Restart Gateway, inspect logs at <code>%LOCALAPPDATA%\nyairo\desktop.log</code>, or Exit), guarded by a single-instance lock.</li>
+<li><strong>Global Palette (<code>Ctrl + K</code>)</strong>: Open quick actions, search memories, and jump between neighborhood locations anywhere.</li>
+<li><strong>Lossless Migration Suitcase (<code>.nyairo-suitcase.zip</code>)</strong>: Export key-stripped backups under <strong>Settings → Environment &amp; Diagnostics</strong>—carrying your memory ledger, custom/procedural world slices, and a transparent migration loss manifest, protected by two-step preflight checks on import.</li>
+<li><strong>Redacted Diagnostics &amp; Native Candidate Preview</strong>: Exporting <code>diagnose-&lt;timestamp&gt;.zip</code> automatically masks every <code>api_key</code>, <code>token</code>, <code>secret</code>, and <code>password</code> as <code>&lt;redacted&gt;</code> while omitting private chats and <code>SOUL.md</code>. If testing the WSL-free <code>windows-native-v092</code> branch, it runs cleanly side-by-side under <code>NyairoNativeCandidate</code> on ports <code>18642 / 13831 / 18766</code> (see <a href="../windows/#windows-native-candidate">Native Candidate Guide</a>).</li>
 </ul>
         </article>
 
@@ -548,20 +550,21 @@
       <div class="aside-title">On this page</div>
       <ul id="toc-list" class="toc-list"><li class="toc-active-rail" id="toc-active-rail" aria-hidden="true"></li>
         <li class="toc-item">
-      <a href="#dg-overview-talk" class="toc-link active" data-anchor="dg-overview-talk">Overview &amp; Chat: Picking Up Threads, Async Reply Tray, and Urgent Knocks</a>
+      <a href="#dg-overview-talk" class="toc-link active" data-anchor="dg-overview-talk">Overview, Living Room Canvas, 3 Modes & 24h Rhythm</a>
     </li>
-    <li class="toc-item">
-      <a href="#dg-world-records" class="toc-link" data-anchor="dg-world-records">Neighborhood, 12 Shop Categories, Bag Matter States, and Four Memory Views</a>
+            <li class="toc-item">
+      <a href="#dg-world-records" class="toc-link" data-anchor="dg-world-records">Worlds, 12 Shops, Editor 0.4 & Cross-Version Notes</a>
     </li>
-    <li class="toc-item">
-      <a href="#dg-identity-soul" class="toc-link" data-anchor="dg-identity-soul">Custom Names, Pronouns, and SOUL.md Protection</a>
+            <li class="toc-item">
+      <a href="#dg-identity-soul" class="toc-link" data-anchor="dg-identity-soul">Custom Names, Pronouns, SOUL.md Protection & 50k Guard</a>
     </li>
-    <li class="toc-item">
-      <a href="#dg-memory-boundary" class="toc-link" data-anchor="dg-memory-boundary">Practical Details: "New Chat" and the Memory Recall Window</a>
+            <li class="toc-item">
+      <a href="#dg-memory-boundary" class="toc-link" data-anchor="dg-memory-boundary">Practical Details: New Chat Window & Boundaries</a>
     </li>
-    <li class="toc-item">
-      <a href="#dg-tray-diag" class="toc-link" data-anchor="dg-tray-diag">System Tray, Shortcuts, Lossless Suitcase, and Redacted Diagnostics</a>
-    </li></ul>
+            <li class="toc-item">
+      <a href="#dg-tray-diag" class="toc-link" data-anchor="dg-tray-diag">Tray, Suitcase, Redacted Diagnostics & Native Candidate</a>
+    </li>
+      </ul>
     </aside>
   </div>
 

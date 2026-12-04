@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>Installing on Windows (Desktop Client + WSL2) · nyairo Docs</title>
-  <meta name="description" content="We recommend the admin-free native Windows desktop client (with a two-step SmartScreen vector guide and automated environment setup); pure WSL 2 CLI installation is also supported.">
+  <title>Installing on Windows (Desktop Client + WSL2 / Native Candidate) · nyairo Docs</title>
+  <meta name="description" content="Recommended path: admin-free v0.9.2 Windows desktop installer with SmartScreen visual guide and WSL 2 setup—plus side-by-side preview notes for the WSL-free windows-native-v092 branch.">
   <meta name="author" content="nyairo contributors">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
   <link rel="canonical" href="https://nyairo.com/en/docs/windows/">
@@ -15,14 +15,14 @@
   <meta name="theme-color" id="meta-theme-color" content="#f5efea">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="nyairo">
-  <meta property="og:title" content="Installing on Windows (Desktop Client + WSL2) · nyairo Docs">
-  <meta property="og:description" content="We recommend the admin-free native Windows desktop client (with a two-step SmartScreen vector guide and automated environment setup); pure WSL 2 CLI installation is also supported.">
+  <meta property="og:title" content="Installing on Windows (Desktop Client + WSL2 / Native Candidate) · nyairo Docs">
+  <meta property="og:description" content="Recommended path: admin-free v0.9.2 Windows desktop installer with SmartScreen visual guide and WSL 2 setup—plus side-by-side preview notes for the WSL-free windows-native-v092 branch.">
   <meta property="og:url" content="https://nyairo.com/en/docs/windows/">
   <meta property="og:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <meta property="og:locale" content="en_US">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Installing on Windows (Desktop Client + WSL2) · nyairo Docs">
-  <meta name="twitter:description" content="We recommend the admin-free native Windows desktop client (with a two-step SmartScreen vector guide and automated environment setup); pure WSL 2 CLI installation is also supported.">
+  <meta name="twitter:title" content="Installing on Windows (Desktop Client + WSL2 / Native Candidate) · nyairo Docs">
+  <meta name="twitter:description" content="Recommended path: admin-free v0.9.2 Windows desktop installer with SmartScreen visual guide and WSL 2 setup—plus side-by-side preview notes for the WSL-free windows-native-v092 branch.">
   <meta name="twitter:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <script type="application/ld+json">
 {
@@ -30,11 +30,11 @@
   "@graph": [
     {
       "@type": "TechArticle",
-      "headline": "Installing on Windows (Desktop Client + WSL2)",
-      "description": "We recommend the admin-free native Windows desktop client (with a two-step SmartScreen vector guide and automated environment setup); pure WSL 2 CLI installation is also supported.",
+      "headline": "Installing on Windows (Desktop Client + WSL2 / Native Candidate)",
+      "description": "Recommended path: admin-free v0.9.2 Windows desktop installer with SmartScreen visual guide and WSL 2 setup—plus side-by-side preview notes for the WSL-free windows-native-v092 branch.",
       "url": "https://nyairo.com/en/docs/windows/",
       "inLanguage": "en",
-      "dateModified": "2026-11-29",
+      "dateModified": "2026-12-04",
       "isPartOf": {
         "@type": "WebSite",
         "name": "nyairo",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../../style.css?v=20261129-v090-72">
+  <link rel="stylesheet" href="../../../style.css?v=20261204-v092-75">
   <link rel="icon" href="../../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../../assets/favicon-16.png">
@@ -468,16 +468,16 @@
               <span>/</span>
               <span class="crumb-cur">Installing on Windows (Desktop Client + WSL2)</span>
             </div>
-            <span class="doc-meta-pill">~4 min read · 4 sections</span>
+            <span class="doc-meta-pill">~5 min read · 5 sections</span>
           </div>
-          <h1 class="page-title">Installing on Windows (Desktop Client + WSL2)</h1>
-          <p class="page-summary">We recommend the admin-free native Windows desktop client (with a two-step SmartScreen vector guide and automated environment setup); pure WSL 2 CLI installation is also supported.</p>
+          <h1 class="page-title">Installing on Windows (Desktop Client + WSL2 / Native Candidate)</h1>
+          <p class="page-summary">Recommended path: admin-free v0.9.2 Windows desktop installer with SmartScreen visual guide and WSL 2 setup—plus side-by-side preview notes for the WSL-free windows-native-v092 branch.</p>
         </header>
 
         <details class="mobile-toc-bar">
-         <summary><span>On this page (4)</span><span>▾</span></summary>
+         <summary><span>On this page (5)</span><span>▾</span></summary>
          <ul class="mobile-toc-list">
-           <li><a href="#windows-desktop">Option 1: Windows Desktop Client (Recommended)</a></li><li><a href="#windows-smartscreen">How to Handle "Windows protected your PC" (SmartScreen Guide)</a></li><li><a href="#windows-section-0">Prerequisites: Enable WSL 2 and Ubuntu</a></li><li><a href="#windows-section-2">Option 2: Pure WSL Terminal CLI Installation</a></li>
+           <li><a href="#windows-desktop">Option 1: Windows Desktop Client (Recommended)</a></li><li><a href="#windows-smartscreen">How to Handle "Windows protected your PC" (SmartScreen Guide)</a></li><li><a href="#windows-native-candidate">Candidate Preview: Pure Windows Native (windows-native-v092)</a></li><li><a href="#windows-section-0">Prerequisites: Enable WSL 2 and Ubuntu</a></li><li><a href="#windows-section-2">Option 2: Pure WSL Terminal CLI Installation</a></li>
          </ul>
        </details>
 
@@ -485,9 +485,9 @@
           <h2 id="windows-desktop">Option 1: Windows Desktop Client (Recommended)</h2>
 <p>Windows 10 / 11 users can install the native desktop client directly (about 6.2 MB; installs into your current user directory with no administrator privileges required):</p>
 <ol>
-<li>Download the installer: <a href="../../downloads/nyairo-0.9.2-setup.exe" download="nyairo-0.9.2-setup.exe"><strong>nyairo-0.9.2-setup.exe</strong></a> (SHA256: <code>879ad17e14a962292b0c991a7677331580ff742e558c80b70c545d162dc649e8</code>);</li>
+<li>Download the installer: <a href="../../../downloads/nyairo-0.9.2-setup.exe" download="nyairo-0.9.2-setup.exe"><strong>nyairo-0.9.2-setup.exe</strong></a> (SHA256: <code>879ad17e14a962292b0c991a7677331580ff742e558c80b70c545d162dc649e8</code>);</li>
 <li>Double-click to install and launch <strong>nyairo</strong> (if a SmartScreen prompt appears on first launch, follow the two-step diagram below: click "More info → Run anyway"). The app icon stays accessible in the bottom-right system tray;</li>
-<li>On first startup, the client walks you through a two-step setup: <strong>Step 1 prepares the environment automatically</strong> (downloads and verifies the <code>v0.9.0</code> release bundle → installs Python dependencies → initializes an isolated personal data directory → generates a local communication token → starts the gateway → runs a health check); <strong>Step 2 handles configuration</strong> (set how to address your companion, their pronouns, model name, and API Key on the spot, or connect to a local Ollama instance—see the <a href="../configuration/#configuration-beginner-model">Zero-Barrier Beginner Model Guide</a>);</li>
+<li>On first startup, the client walks you through a two-step setup: <strong>Step 1 prepares the environment automatically</strong> (downloads and verifies the <code>v0.9.2</code> release bundle → installs Python dependencies → initializes an isolated personal data directory → generates a local communication token → starts the gateway → runs a health check); <strong>Step 2 handles configuration</strong> (set how to address your companion, their pronouns, model name, and API Key on the spot, or connect to a local Ollama instance—see the <a href="../configuration/#configuration-beginner-model">Zero-Barrier Beginner Model Guide</a>);</li>
 <li>Click "Finish and Start" to open the main window. For details on each view and keyboard shortcuts, see the <a href="../desktop-guide/">Desktop Client User Guide</a>.</li>
 </ol>
 <div class="callout callout-info"><div class="callout-title">Uninstalling Will Not Delete Memories</div><p>The desktop UI is installed under <code>%LOCALAPPDATA%\Programs\nyairo</code>, while chat memories and persona files live separately inside your WSL personal data directory. Uninstalling the desktop client only stops the gateway and cleans up auto-start entries and window caches—your personal data stays untouched (see <a href="../data/">Data Directories, Backups, and Uninstallation</a>).</p></div>
@@ -541,6 +541,15 @@
   <text x="620" y="200" text-anchor="middle" fill="var(--muted)" font-size="11.5" font-family="var(--font-sans, sans-serif)">Don't run</text>
 </svg>
 </div>
+
+<h2 id="windows-native-candidate">Candidate Preview: Pure Windows Native Without WSL 2 (windows-native-v092)</h2>
+<div class="callout callout-info"><div class="callout-title">Candidate Status · nyairo-0.9.2-setup.exe Remains the Default Release</div><p>Both upstream repositories (<code>L1AN929/nyairo</code> and <code>L1AN929/nyairo-desktop</code>) now carry the official <strong><code>windows-native-v092</code></strong> pure Windows native branch ahead of main-line merge. <strong>For daily reliability, keep using <code>nyairo-0.9.2-setup.exe</code> (WSL 2 build)</strong>; if you want to try nyairo on Windows 10/11 without WSL 2, follow the isolated candidate build details below.</p></div>
+<ul>
+<li><strong>Runs directly on Windows without WSL 2</strong>: Uses <code>scripts/bootstrap_windows.ps1</code>, <code>scripts/windows_runtime.py</code>, and bundled <code>uv 0.11.6</code> to run the engine natively on Windows, backed by Windows Named Pipes and native file locks (<code>win_owner_pipe.py</code>, <code>win_pipe_server.py</code>, <code>win_file_lock.py</code>, <code>win_private_dir.py</code>, <code>win_process.py</code>) instead of Unix sockets or Ubuntu WSL.</li>
+<li><strong>Strictly isolated side-by-side install (zero overwrite risk)</strong>: Builds and runs under the <code>NyairoNativeCandidate</code> identity in <code>%LOCALAPPDATA%\Programs\NyairoNativeCandidate</code>, storing runtime data in <code>%LOCALAPPDATA%\NyairoNativeCandidate\appdata</code> on isolated ports <code>18642</code> / <code>13831</code> / <code>18766</code>—<strong>leaving any existing <code>%LOCALAPPDATA%\Programs\nyairo</code> and <code>~/.nyairo</code> untouched</strong>.</li>
+<li><strong>Non-destructive WSL profile adoption</strong>: Existing WSL users can migrate memories and persona safely via read-only one-way adoption (<code>--native-migrate</code> / <code>nyairo_day.py adopt</code>), copying from <code>~/.nyairo</code> without altering or deleting original WSL files.</li>
+<li><strong>Building from branch</strong>: Check out <code>windows-native-v092</code> on both repositories and run <code>tools/build-native-candidate.ps1</code> in <code>nyairo-desktop</code> (or <code>scripts/bootstrap_windows.ps1</code> for backend setup). Locally built unsigned binaries will prompt Windows SmartScreen just like above—click "More info → Run anyway".</li>
+</ul>
 
 <h2 id="windows-section-0">Prerequisites: Enable WSL 2 and Ubuntu</h2>
 <p>If WSL 2 has not been enabled on your computer yet (the desktop client will also remind you on first launch), it only takes a few minutes to set up:</p>
@@ -596,15 +605,19 @@ cd "$HOME/apps/nyairo-v0.9.2" &amp;&amp; bash scripts/bootstrap.sh</code></pre>
         <li class="toc-item">
       <a href="#windows-desktop" class="toc-link active" data-anchor="windows-desktop">Option 1: Windows Desktop Client (Recommended)</a>
     </li>
-    <li class="toc-item">
+            <li class="toc-item">
       <a href="#windows-smartscreen" class="toc-link" data-anchor="windows-smartscreen">How to Handle "Windows protected your PC" (SmartScreen Guide)</a>
     </li>
-    <li class="toc-item">
+            <li class="toc-item">
+      <a href="#windows-native-candidate" class="toc-link" data-anchor="windows-native-candidate">Candidate Preview: Pure Windows Native (windows-native-v092)</a>
+    </li>
+            <li class="toc-item">
       <a href="#windows-section-0" class="toc-link" data-anchor="windows-section-0">Prerequisites: Enable WSL 2 and Ubuntu</a>
     </li>
-    <li class="toc-item">
+            <li class="toc-item">
       <a href="#windows-section-2" class="toc-link" data-anchor="windows-section-2">Option 2: Pure WSL Terminal CLI Installation</a>
-    </li></ul>
+    </li>
+      </ul>
     </aside>
   </div>
 
