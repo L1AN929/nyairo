@@ -118,32 +118,32 @@ const STAGE_WORLD_PRESETS = {
   nagiura: {
     label: '凪浦 · 海滨小镇',
     title: '街区与房间 · 凪浦',
-    dark: 'assets/screenshots/desktop-world-dark.webp?v=20261204-v092-75',
-    light: 'assets/screenshots/desktop-world-light.webp?v=20261204-v092-75',
+    dark: 'assets/screenshots/desktop-world-dark.webp?v=20261204-v092-76',
+    light: 'assets/screenshots/desktop-world-light.webp?v=20261204-v092-76',
     alt: 'nyairo 桌面端：凪浦海滨小镇街区总图',
     desc: '默认临海小镇「凪浦」含 17 处海湾与坡道地点，支持免选风貌一键生成全随机专属世界、按 4 种地形种子生成或用离线编辑器自由布置。'
   },
   onsawa: {
     label: '汤川 · 山间温泉',
     title: '街区与房间 · 汤川',
-    dark: 'assets/screenshots/desktop-world-onsawa-dark.webp?v=20261204-v092-75',
-    light: 'assets/screenshots/desktop-world-onsawa-light.webp?v=20261204-v092-75',
+    dark: 'assets/screenshots/desktop-world-onsawa-dark.webp?v=20261204-v092-76',
+    light: 'assets/screenshots/desktop-world-onsawa-light.webp?v=20261204-v092-76',
     alt: 'nyairo 桌面端：汤川山间温泉小镇街区总图与翠泽汤屋详情',
     desc: '山间温泉小镇「汤川」含 15 处山坡地点与露天翠泽汤屋，出门沿登山道步行真实耗时，桌面端可随时热切换体验不同地貌。'
   },
   inobe: {
     label: '穗村 · 田园乡野',
     title: '街区与房间 · 穗村',
-    dark: 'assets/screenshots/desktop-world-inobe-dark.webp?v=20261204-v092-75',
-    light: 'assets/screenshots/desktop-world-inobe-light.webp?v=20261204-v092-75',
+    dark: 'assets/screenshots/desktop-world-inobe-dark.webp?v=20261204-v092-76',
+    light: 'assets/screenshots/desktop-world-inobe-light.webp?v=20261204-v092-76',
     alt: 'nyairo 桌面端：穗村田园乡野小镇街区总图与水车公园路线',
     desc: '田园农庄村落「穗村」含 14 处水渠、农田与水车公园节点，每段田埂步程均按路网距离真实计时。'
   },
   wakaba: {
     label: '栞泽 · 日常街区',
     title: '街区与房间 · 栞泽',
-    dark: 'assets/screenshots/desktop-world-wakaba-dark.webp?v=20261204-v092-75',
-    light: 'assets/screenshots/desktop-world-wakaba-light.webp?v=20261204-v092-75',
+    dark: 'assets/screenshots/desktop-world-wakaba-dark.webp?v=20261204-v092-76',
+    light: 'assets/screenshots/desktop-world-wakaba-light.webp?v=20261204-v092-76',
     alt: 'nyairo 桌面端：栞泽日常街区总图与栞泽书店陈设',
     desc: '日常居住街区「栞泽」含 16 处近郊商店街、向阳咖啡店与栞泽书店，桌面端支持一键切换或导入编辑器按心意改建。'
   }
@@ -153,16 +153,16 @@ const STAGE_SCENES_META = [
   {
     title: '实机演示',
     kind: 'video',
-    dark: 'assets/screenshots/desktop-demo-dark.mp4?v=20261204-v092-75',
-    light: 'assets/screenshots/desktop-demo-light.mp4?v=20261204-v092-75',
-    stillDark: 'assets/screenshots/desktop-overview-dark.webp?v=20261204-v092-75',
-    stillLight: 'assets/screenshots/desktop-overview-light.webp?v=20261204-v092-75'
+    dark: 'assets/screenshots/desktop-demo-dark.mp4?v=20261204-v092-76',
+    light: 'assets/screenshots/desktop-demo-light.mp4?v=20261204-v092-76',
+    stillDark: 'assets/screenshots/desktop-overview-dark.webp?v=20261204-v092-76',
+    stillLight: 'assets/screenshots/desktop-overview-light.webp?v=20261204-v092-76'
   },
-  { title: '状态总览', dark: 'assets/screenshots/desktop-overview-dark.webp?v=20261204-v092-75', light: 'assets/screenshots/desktop-overview-light.webp?v=20261204-v092-75' },
-  { title: '街区与房间', dark: 'assets/screenshots/desktop-world-dark.webp?v=20261204-v092-75', light: 'assets/screenshots/desktop-world-light.webp?v=20261204-v092-75' },
-  { title: '流式交谈', dark: 'assets/screenshots/desktop-talk-dark.webp?v=20261204-v092-75', light: 'assets/screenshots/desktop-talk-light.webp?v=20261204-v092-75' },
-  { title: '文稿与共读', dark: 'assets/screenshots/desktop-notes-dark.webp?v=20261204-v092-75', light: 'assets/screenshots/desktop-notes-light.webp?v=20261204-v092-75' },
-  { title: '地图编辑', dark: 'assets/screenshots/desktop-editor-dark.webp?v=20261204-v092-75', light: 'assets/screenshots/desktop-editor-light.webp?v=20261204-v092-75' }
+  { title: '状态总览', dark: 'assets/screenshots/desktop-overview-dark.webp?v=20261204-v092-76', light: 'assets/screenshots/desktop-overview-light.webp?v=20261204-v092-76' },
+  { title: '街区与房间', dark: 'assets/screenshots/desktop-world-dark.webp?v=20261204-v092-76', light: 'assets/screenshots/desktop-world-light.webp?v=20261204-v092-76' },
+  { title: '流式交谈', dark: 'assets/screenshots/desktop-talk-dark.webp?v=20261204-v092-76', light: 'assets/screenshots/desktop-talk-light.webp?v=20261204-v092-76' },
+  { title: '文稿与共读', dark: 'assets/screenshots/desktop-notes-dark.webp?v=20261204-v092-76', light: 'assets/screenshots/desktop-notes-light.webp?v=20261204-v092-76' },
+  { title: '地图编辑', dark: 'assets/screenshots/desktop-editor-dark.webp?v=20261204-v092-76', light: 'assets/screenshots/desktop-editor-light.webp?v=20261204-v092-76' }
 ];
 
 const layoutSyncFns = [];
@@ -567,7 +567,7 @@ function initTheme() {
   }
 }
 
-function switchTheme(nextTheme) {
+function switchTheme(nextTheme, sourceEvent) {
   const seq = ++themeVtSeq;
   if (activePaletteAnim) {
     ++paletteVtSeq;
@@ -581,11 +581,38 @@ function switchTheme(nextTheme) {
     activeThemeVt = null;
   }
 
+  const toggleEl = document.getElementById('theme-toggle');
   const reduced = isReducedMotion();
+  if (toggleEl && !reduced) {
+    toggleEl.classList.remove('is-popping-theme');
+    void toggleEl.offsetWidth;
+    toggleEl.classList.add('is-popping-theme');
+    clearTimeout(toggleEl._popTimer);
+    toggleEl._popTimer = setTimeout(() => toggleEl.classList.remove('is-popping-theme'), 360);
+  }
+
   if (!document.startViewTransition || reduced) {
     applyTheme(nextTheme);
     return;
   }
+
+  let cx = 0;
+  let cy = 0;
+  if (sourceEvent && typeof sourceEvent.clientX === 'number' && (sourceEvent.clientX > 0 || sourceEvent.clientY > 0)) {
+    cx = Math.round(sourceEvent.clientX);
+    cy = Math.round(sourceEvent.clientY);
+  } else if (toggleEl && typeof toggleEl.getBoundingClientRect === 'function') {
+    const r = toggleEl.getBoundingClientRect();
+    if (r.width > 0 || r.height > 0) {
+      cx = Math.round(r.left + r.width / 2);
+      cy = Math.round(r.top + r.height / 2);
+    }
+  }
+  if (!cx && !cy) {
+    cx = Math.max(0, (window.innerWidth || 1280) - 48);
+    cy = 30;
+  }
+  const endR = Math.ceil(Math.hypot(Math.max(cx, (window.innerWidth || 1280) - cx), Math.max(cy, (window.innerHeight || 800) - cy)));
 
   document.documentElement.classList.add('vt-switching');
   const transition = document.startViewTransition(() => {
@@ -596,8 +623,8 @@ function switchTheme(nextTheme) {
   transition.ready.then(() => {
     if (seq !== themeVtSeq) return;
     document.documentElement.animate(
-      { opacity: [0, 1] },
-      { duration: 190, easing: 'ease-out', fill: 'both', pseudoElement: '::view-transition-new(root)' }
+      { clipPath: [`circle(0px at ${cx}px ${cy}px)`, `circle(${endR}px at ${cx}px ${cy}px)`] },
+      { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'both', pseudoElement: '::view-transition-new(root)' }
     );
   }).catch(() => {});
 
@@ -1091,7 +1118,15 @@ function initProductStage() {
 
     syncSegThumb(bar);
     if (worldStrip) {
-      worldStrip.hidden = index !== 2;
+      const shell = worldStrip.closest ? worldStrip.closest('.ny-world-strip-shell') : null;
+      if (shell) {
+        worldStrip.hidden = false;
+        shell.classList.toggle('is-open', index === 2);
+        worldStrip.inert = index !== 2;
+        worldStrip.setAttribute('aria-hidden', index === 2 ? 'false' : 'true');
+      } else {
+        worldStrip.hidden = index !== 2;
+      }
       if (index === 2) {
         requestAnimationFrame(() => {
           const wb = document.getElementById('stage-world-bar');
@@ -1533,50 +1568,76 @@ function initFaqAccordion() {
     if (!summary || !answer) return;
 
     let anim = null;
+    let ansAnim = null;
     summary.addEventListener('click', e => {
       if (isReducedMotion() || typeof details.animate !== 'function') return;
       e.preventDefault();
+
+      const startH = details.getBoundingClientRect().height;
+      const closing = details.open && !details.classList.contains('is-closing');
       if (anim) {
+        anim.onfinish = null;
+        anim.oncancel = null;
         anim.cancel();
         anim = null;
       }
+      if (ansAnim) {
+        ansAnim.cancel();
+        ansAnim = null;
+      }
 
-      const startH = details.offsetHeight;
       details.style.overflow = 'hidden';
 
-      if (details.open) {
-        const endH = summary.offsetHeight;
+      if (closing) {
+        const cs = getComputedStyle(details);
+        const endH = Math.ceil(
+          summary.getBoundingClientRect().height +
+          (parseFloat(cs.borderTopWidth) || 0) +
+          (parseFloat(cs.borderBottomWidth) || 0) +
+          (parseFloat(cs.paddingTop) || 0) +
+          (parseFloat(cs.paddingBottom) || 0)
+        );
+        details.classList.add('is-closing');
+        ansAnim = answer.animate(
+          [{ opacity: 1, transform: 'translate3d(0, 0, 0)' }, { opacity: 0, transform: 'translate3d(0, -4px, 0)' }],
+          { duration: 180, easing: 'ease-out', fill: 'both' }
+        );
         anim = details.animate(
           [{ height: `${startH}px` }, { height: `${endH}px` }],
-          { duration: 220, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' }
+          { duration: 230, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
         );
         anim.onfinish = () => {
           details.open = false;
+          details.classList.remove('is-closing');
           details.style.height = '';
           details.style.overflow = '';
+          if (ansAnim) { ansAnim.cancel(); ansAnim = null; }
+          answer.style.opacity = '';
+          answer.style.transform = '';
           anim = null;
         };
-        anim.oncancel = () => {
-          details.style.height = '';
-          details.style.overflow = '';
-        };
       } else {
-        details.style.height = `${startH}px`;
-        details.open = true;
-        const endH = summary.offsetHeight + answer.offsetHeight;
+        details.classList.remove('is-closing');
         details.style.height = '';
+        details.open = true;
+        answer.style.opacity = '';
+        answer.style.transform = '';
+        const endH = Math.ceil(details.getBoundingClientRect().height);
+        ansAnim = answer.animate(
+          [{ opacity: 0, transform: 'translate3d(0, -5px, 0)' }, { opacity: 1, transform: 'translate3d(0, 0, 0)' }],
+          { duration: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+        );
         anim = details.animate(
           [{ height: `${startH}px` }, { height: `${endH}px` }],
-          { duration: 250, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }
+          { duration: 270, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
         );
         anim.onfinish = () => {
           details.style.height = '';
           details.style.overflow = '';
+          if (ansAnim) { ansAnim.cancel(); ansAnim = null; }
+          answer.style.opacity = '';
+          answer.style.transform = '';
           anim = null;
-        };
-        anim.oncancel = () => {
-          details.style.height = '';
-          details.style.overflow = '';
         };
       }
     });
@@ -2543,7 +2604,7 @@ function ensureDocsLoaded() {
   }
   if (docsLoadPromise) return docsLoadPromise;
   const appScript = document.querySelector('script[data-docs-src]');
-  const src = (appScript && appScript.getAttribute('data-docs-src')) || 'docs-data.js?v=20261204-v092-75';
+  const src = (appScript && appScript.getAttribute('data-docs-src')) || 'docs-data.js?v=20261204-v092-76';
   docsLoadPromise = new Promise(resolve => {
     const s = document.createElement('script');
     s.src = src;

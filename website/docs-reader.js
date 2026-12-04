@@ -700,7 +700,7 @@ function initPaletteDropdown() {
       const pick = modeBtn.getAttribute('data-theme-pick');
       const curTheme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
       if (pick !== curTheme) {
-        switchTheme(pick);
+        switchTheme(pick, e);
       }
       return;
     }
@@ -800,14 +800,14 @@ function initTheme() {
   });
 
   if (themeBtn) {
-    themeBtn.addEventListener('click', () => {
+    themeBtn.addEventListener('click', e => {
       const cur = document.documentElement.getAttribute('data-theme') || 'light';
-      switchTheme(cur === 'dark' ? 'light' : 'dark');
+      switchTheme(cur === 'dark' ? 'light' : 'dark', e);
     });
   }
 }
 
-function switchTheme(nextTheme) {
+function switchTheme(nextTheme, sourceEvent) {
   const seq = ++themeVtSeq;
   if (activePaletteAnim) {
     ++paletteVtSeq;
@@ -821,11 +821,38 @@ function switchTheme(nextTheme) {
     activeThemeVt = null;
   }
 
+  const toggleEl = document.getElementById('theme-toggle');
   const reduced = isReducedMotion();
+  if (toggleEl && !reduced) {
+    toggleEl.classList.remove('is-popping-theme');
+    void toggleEl.offsetWidth;
+    toggleEl.classList.add('is-popping-theme');
+    clearTimeout(toggleEl._popTimer);
+    toggleEl._popTimer = setTimeout(() => toggleEl.classList.remove('is-popping-theme'), 360);
+  }
+
   if (!document.startViewTransition || reduced) {
     applyTheme(nextTheme);
     return;
   }
+
+  let cx = 0;
+  let cy = 0;
+  if (sourceEvent && typeof sourceEvent.clientX === 'number' && (sourceEvent.clientX > 0 || sourceEvent.clientY > 0)) {
+    cx = Math.round(sourceEvent.clientX);
+    cy = Math.round(sourceEvent.clientY);
+  } else if (toggleEl && typeof toggleEl.getBoundingClientRect === 'function') {
+    const r = toggleEl.getBoundingClientRect();
+    if (r.width > 0 || r.height > 0) {
+      cx = Math.round(r.left + r.width / 2);
+      cy = Math.round(r.top + r.height / 2);
+    }
+  }
+  if (!cx && !cy) {
+    cx = Math.max(0, (window.innerWidth || 1280) - 48);
+    cy = 30;
+  }
+  const endR = Math.ceil(Math.hypot(Math.max(cx, (window.innerWidth || 1280) - cx), Math.max(cy, (window.innerHeight || 800) - cy)));
 
   document.documentElement.classList.add('vt-switching');
   const transition = document.startViewTransition(() => {
@@ -836,8 +863,8 @@ function switchTheme(nextTheme) {
   transition.ready.then(() => {
     if (seq !== themeVtSeq) return;
     document.documentElement.animate(
-      { opacity: [0, 1] },
-      { duration: 190, easing: 'ease-out', fill: 'both', pseudoElement: '::view-transition-new(root)' }
+      { clipPath: [`circle(0px at ${cx}px ${cy}px)`, `circle(${endR}px at ${cx}px ${cy}px)`] },
+      { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'both', pseudoElement: '::view-transition-new(root)' }
     );
   }).catch(() => {});
 

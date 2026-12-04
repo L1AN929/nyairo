@@ -255,9 +255,9 @@ body.ny-clean-home .magpie-closing {
   pointer-events: none;
   z-index: 0;
   opacity: 0;
-  transition: transform 0.26s var(--ease, cubic-bezier(0.22, 1, 0.36, 1)),
-    width 0.26s var(--ease, cubic-bezier(0.22, 1, 0.36, 1)),
-    opacity 0.16s ease;
+  transition: transform 0.34s cubic-bezier(0.2, 0.9, 0.25, 1.03),
+    width 0.34s cubic-bezier(0.2, 0.9, 0.25, 1.03),
+    opacity 0.18s ease;
 }
 
 .ny-hub-tabs.has-glider .ny-hub-glider {
@@ -321,8 +321,53 @@ body.ny-clean-home .magpie-closing {
   }
 }
 
+@keyframes nyHubPanelRight {
+  from {
+    opacity: 0;
+    transform: translate3d(10px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes nyHubPanelLeft {
+  from {
+    opacity: 0;
+    transform: translate3d(-10px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes nyHubCardEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 7px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 .ny-hub-panel.is-entering {
   animation: nyHubPanelIn 0.18s var(--ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.ny-hub-panel.is-entering-right {
+  animation: nyHubPanelRight 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ny-hub-panel.is-entering-left {
+  animation: nyHubPanelLeft 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ny-hub-card-enter {
+  animation: nyHubCardEnter 0.28s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--hub-stagger, 0) * 24ms) backwards;
 }
 
 .ny-hub-panel > .bento-grid,
@@ -761,8 +806,17 @@ html[data-theme="light"] body.ny-clean-home .faq-item[open]:not(.is-closing) {
   background: var(--card) !important;
 }
 
+body.ny-clean-home .faq-item.is-closing .faq-icon {
+  background: var(--seg-bg);
+  border-color: var(--line);
+}
+
+body.ny-clean-home .faq-item.is-closing .faq-icon::before {
+  background: var(--fg-2);
+}
+
 body.ny-clean-home .faq-item.is-closing .faq-icon::after {
-  transform: translate(-50%, -50%) scaleY(1) !important;
+  transform: translate(-50%, -50%) rotate(0deg) !important;
   opacity: 1 !important;
 }
 
@@ -796,15 +850,270 @@ body.ny-clean-home .home-view .cli-cmd-bar {
     transform: translateY(-2px) !important;
     box-shadow: var(--shadow-sm) !important;
   }
+
+  body.ny-clean-home .home-view .bento-card,
+  body.ny-clean-home .home-view .dl-card,
+  body.ny-clean-home .home-view .dl-hairline-card,
+  body.ny-clean-home .home-view .cap-card,
+  body.ny-clean-home .home-view .gallery-world-card,
+  body.ny-clean-home .home-view .persona-card {
+    position: relative;
+  }
+
+  body.ny-clean-home .home-view .bento-card::after,
+  body.ny-clean-home .home-view .dl-card::after,
+  body.ny-clean-home .home-view .dl-hairline-card::after,
+  body.ny-clean-home .home-view .cap-card::after,
+  body.ny-clean-home .home-view .gallery-world-card::after,
+  body.ny-clean-home .home-view .persona-card::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(
+      320px circle at var(--ny-mx, 50%) var(--ny-my, 0%),
+      color-mix(in srgb, var(--accent) 9%, transparent),
+      transparent 70%
+    );
+    transition: opacity 0.24s ease;
+    z-index: 0;
+  }
+
+  body.ny-clean-home .home-view .bento-card:hover::after,
+  body.ny-clean-home .home-view .dl-card:hover::after,
+  body.ny-clean-home .home-view .dl-hairline-card:hover::after,
+  body.ny-clean-home .home-view .cap-card:hover::after,
+  body.ny-clean-home .home-view .gallery-world-card:hover::after,
+  body.ny-clean-home .home-view .persona-card:hover::after {
+    opacity: 1;
+  }
+}
+
+/* ==========================================================================
+   7. Tactile Springs, World Drawer, Theme Pop & Cross-Locale Motion Parity
+   ========================================================================== */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 2;
+}
+
+@keyframes nyThemePop {
+  0% {
+    transform: scale(0.9);
+  }
+  50% {
+    transform: scale(1.16) rotate(12deg);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+#theme-toggle.is-popping-theme #theme-icon {
+  animation: nyThemePop 0.36s cubic-bezier(0.2, 0.9, 0.25, 1.03);
+}
+
+.ny-world-strip-shell {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.22s ease;
+}
+
+.ny-world-strip-shell.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.ny-world-strip-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+body.ny-clean-home .ny-world-strip-shell .stage-world-strip {
+  animation: none;
+}
+
+.ny-world-strip-shell:not(.is-open) .stage-world-strip {
+  border-bottom-color: transparent;
+}
+
+body.ny-clean-home .stage-scene {
+  transform: translate3d(12px, 0, 0) scale(0.994);
+  transition:
+    opacity 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.42s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+body.ny-clean-home .stage-scene.from-left {
+  transform: translate3d(-12px, 0, 0) scale(0.994);
+}
+
+body.ny-clean-home .stage-scene.is-active {
+  opacity: 1;
+  transform: none;
+}
+
+@keyframes nyOpticalDissolve {
+  from {
+    opacity: 0.48;
+    transform: scale(0.996);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+body.ny-clean-home .stage-scene img.is-switching-town {
+  animation: nyOpticalDissolve 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes nyCaptionRise {
+  from {
+    opacity: 0.3;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+body.ny-clean-home .stage-caption-cell.is-refreshing {
+  animation: nyCaptionRise 0.3s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+body.ny-clean-home .stage-caption-cell:nth-child(2).is-refreshing {
+  animation-delay: 42ms;
+}
+
+body.ny-clean-home .stage-caption-cell:nth-child(3).is-refreshing {
+  animation-delay: 84ms;
+}
+
+body.ny-clean-home .seg-thumb,
+body.ny-clean-home .world-pill-thumb,
+body.ny-clean-home .contrast-tabs .contrast-seg-thumb,
+body.ny-clean-home .nav-hover-pill {
+  transition:
+    transform 0.34s cubic-bezier(0.2, 0.9, 0.25, 1.03),
+    width 0.34s cubic-bezier(0.2, 0.9, 0.25, 1.03),
+    height 0.34s cubic-bezier(0.2, 0.9, 0.25, 1.03),
+    opacity 0.18s ease;
+}
+
+body.ny-clean-home .seg-btn:active,
+body.ny-clean-home .stage-world-pill:active,
+body.ny-clean-home .ny-hub-tab:active,
+body.ny-clean-home .contrast-tab:active {
+  transform: scale(0.968);
+}
+
+body.ny-clean-home .ja-header-nav,
+body.ny-clean-home .ja-nav {
+  position: relative;
+}
+
+body.ny-clean-home .ja-header-nav .ja-nav-link,
+body.ny-clean-home .ja-nav .ja-nav-link {
+  position: relative;
+  z-index: 1;
+}
+
+body.ny-clean-home .ja-header-nav .ja-nav-link:hover,
+body.ny-clean-home .ja-nav .ja-nav-link:hover {
+  background: transparent !important;
+}
+
+body.ny-clean-home .ja-header-nav .nav-hover-pill,
+body.ny-clean-home .ja-nav .nav-hover-pill {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  height: 32px;
+  width: 0;
+  margin-top: -16px;
+  border-radius: 999px;
+  background: var(--seg-bg);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 0;
+}
+
+@keyframes nyCopyPop {
+  0% {
+    transform: scale(0.96);
+  }
+  55% {
+    transform: scale(1.04);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+body.ny-clean-home .is-copied,
+body.ny-clean-home .copied {
+  animation: nyCopyPop 0.28s cubic-bezier(0.2, 0.9, 0.25, 1.03);
+}
+
+body.ny-clean-home .back-to-top {
+  transition:
+    opacity 0.22s ease,
+    transform 0.32s cubic-bezier(0.2, 0.9, 0.25, 1.03),
+    color 0.16s ease,
+    border-color 0.16s ease;
+}
+
+body.ny-clean-home .back-to-top.is-visible {
+  transform: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .ny-disclosure-chevron,
   .ny-hub-glider,
-  .ny-hub-panels {
+  .ny-hub-panels,
+  .ny-world-strip-shell,
+  body.ny-clean-home .stage-scene,
+  body.ny-clean-home .seg-thumb,
+  body.ny-clean-home .world-pill-thumb,
+  body.ny-clean-home .contrast-tabs .contrast-seg-thumb,
+  body.ny-clean-home .nav-hover-pill,
+  body.ny-clean-home .back-to-top,
+  body.ny-clean-home .hero-cta-row > a,
+  body.ny-clean-home .hero-cta-row > button,
+  body.ny-clean-home .home-view .bento-card::after,
+  body.ny-clean-home .home-view .dl-card::after,
+  body.ny-clean-home .home-view .dl-hairline-card::after,
+  body.ny-clean-home .home-view .cap-card::after,
+  body.ny-clean-home .home-view .gallery-world-card::after,
+  body.ny-clean-home .home-view .persona-card::after {
     transition: none !important;
   }
-  .ny-hub-panel.is-entering {
+
+  .ny-hub-panel.is-entering,
+  .ny-hub-panel.is-entering-right,
+  .ny-hub-panel.is-entering-left,
+  .ny-hub-card-enter,
+  #theme-toggle.is-popping-theme #theme-icon,
+  body.ny-clean-home .stage-scene img.is-switching-town,
+  body.ny-clean-home .stage-caption-cell.is-refreshing,
+  body.ny-clean-home .is-copied,
+  body.ny-clean-home .copied {
     animation: none !important;
   }
 }
