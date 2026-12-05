@@ -224,12 +224,16 @@ class ReleaseBoundaries(unittest.TestCase):
                 update.extract_archive(base / 'bad.zip', base / 'unpack')
 
     def test_candidate_order_and_stable_filter_ignore_upload_order(self):
-        def release(tag, prerelease=False):
+        def release(tag, prerelease=False, signed=True):
             prefix = f'https://github.com/{update.REPOSITORY}/releases/download/{tag}/nyairo-{tag}.zip'
-            return {'tag_name': tag, 'prerelease': prerelease, 'assets': [
+            assets = [
                 {'name': f'nyairo-{tag}.zip', 'browser_download_url': prefix},
-                {'name': f'nyairo-{tag}.zip.sha256', 'browser_download_url': prefix + '.sha256'}]}
-        items = [release('v1.0.0-rc2', True), release('v0.9.0'), release('v1.0.0-rc12', True)]
+                {'name': f'nyairo-{tag}.zip.sha256', 'browser_download_url': prefix + '.sha256'},
+            ]
+            if signed:
+                assets.append({'name': f'nyairo-{tag}.zip.sha256.sig', 'browser_download_url': prefix + '.sha256.sig'})
+            return {'tag_name': tag, 'prerelease': prerelease, 'assets': assets}
+        items = [release('v1.0.2', False, signed=False), release('v1.0.0-rc2', True), release('v0.9.0'), release('v1.0.0-rc12', True)]
         with patch.object(update, 'github_json', return_value=items):
             self.assertEqual(update.select_release()[0], 'v1.0.0-rc12')
             self.assertEqual(update.select_release(channel='stable')[0], 'v0.9.0')
@@ -238,6 +242,90 @@ class ReleaseBoundaries(unittest.TestCase):
         for url in ('http://github.com/x', 'https://127.0.0.1/x', 'https://user:secret@github.com/x', 'https://github.com.evil.test/x'):
             with self.assertRaises(ValueError):
                 update.safe_url(url)
+
+    def test_ed25519_verification_primitives(self):
+        def sign_test(seed, msg):
+            digest = hashlib.sha512(seed).digest()
+            a = int.from_bytes(digest[:32], 'little')
+            a = (a & ((1 << 254) - 8)) | (1 << 254)
+            gy = (4 * pow(5, update._ED_P - 2, update._ED_P)) % update._ED_P
+            g = (update._ed_xrecover(gy), gy)
+            pub = update._ed_encode_point(update._ed_mul(a, g))
+            r = int.from_bytes(hashlib.sha512(digest[32:] + msg).digest(), 'little') % update._ED_L
+            r_bytes = update._ed_encode_point(update._ed_mul(r, g))
+            k = int.from_bytes(hashlib.sha512(r_bytes + pub + msg).digest(), 'little') % update._ED_L
+            s = (r + k * a) % update._ED_L
+            return pub, r_bytes + s.to_bytes(32, 'little')
+
+        msg = b'deadbeef' * 8 + b'  nyairo-v1.0.1.zip\n'
+        pub, sig = sign_test(b'nyairo-v101-test-publisher-seed!', msg)
+        self.assertTrue(update.verify_ed25519(pub, msg, sig))
+        self.assertTrue(update.verify_ed25519(pub, msg, (sig.hex() + '\n').encode('ascii')))
+        self.assertFalse(update.verify_ed25519(pub, msg + b'x', sig))
+        bad_sig = bytearray(sig)
+        bad_sig[0] ^= 0x01
+        self.assertFalse(update.verify_ed25519(pub, msg, bytes(bad_sig)))
+        non_canon_s = int.from_bytes(sig[32:], 'little') + update._ED_L
+        if non_canon_s < (1 << 256):
+            self.assertFalse(update.verify_ed25519(pub, msg, sig[:32] + non_canon_s.to_bytes(32, 'little')))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'updater transaction gate requires real Linux/WSL')
+    def test_updater_signature_gate_blocks_before_zip_download(self):
+        def sign_test(seed, msg):
+            digest = hashlib.sha512(seed).digest()
+            a = int.from_bytes(digest[:32], 'little')
+            a = (a & ((1 << 254) - 8)) | (1 << 254)
+            gy = (4 * pow(5, update._ED_P - 2, update._ED_P)) % update._ED_P
+            g = (update._ed_xrecover(gy), gy)
+            pub = update._ed_encode_point(update._ed_mul(a, g))
+            r = int.from_bytes(hashlib.sha512(digest[32:] + msg).digest(), 'little') % update._ED_L
+            r_bytes = update._ed_encode_point(update._ed_mul(r, g))
+            k = int.from_bytes(hashlib.sha512(r_bytes + pub + msg).digest(), 'little') % update._ED_L
+            s = (r + k * a) % update._ED_L
+            return pub, r_bytes + s.to_bytes(32, 'little')
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            old = base / 'old'
+            (old / 'scripts').mkdir(parents=True)
+            (old / 'patches').mkdir()
+            (old / 'scripts/release.json').write_text(json.dumps({
+                'schema': 1, 'version': 'v1.0.0', 'profile_format': 1, 'update_protocol': 1,
+                'hermes_version': 'test', 'hermes_commit': 'a' * 40,
+            }))
+            (old / 'patches/baseline.json').write_text(json.dumps({'upstream': {'version': 'test', 'commit': 'a' * 40}}))
+
+            zip_path = base / 'payload.zip'
+            with zipfile.ZipFile(zip_path, 'w') as zf:
+                zf.writestr('scripts/release.json', '{}')
+            zip_sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+            sha_body = f'{zip_sha}  nyairo-v1.0.1.zip\n'.encode('ascii')
+            pub, valid_sig = sign_test(b'nyairo-v101-test-publisher-seed!', sha_body)
+            (old / 'scripts/update-publisher.pub').write_text(pub.hex() + '\n', encoding='ascii')
+
+            mgr = update.Updater(old, base / 'mgr')
+            seen_urls = []
+            def fake_download(url, dest, limit=update.MAX_DOWNLOAD):
+                seen_urls.append(url)
+                if url.endswith('.sha256'):
+                    Path(dest).write_bytes(sha_body)
+                elif url.endswith('.sha256.sig'):
+                    tampered = bytearray(valid_sig)
+                    tampered[-1] ^= 0x01
+                    Path(dest).write_bytes(bytes(tampered))
+                else:
+                    shutil.copy2(zip_path, dest)
+
+            urls = (
+                'https://github.com/L1AN929/nyairo/releases/download/v1.0.1/nyairo-v1.0.1.zip',
+                'https://github.com/L1AN929/nyairo/releases/download/v1.0.1/nyairo-v1.0.1.zip.sha256',
+                'https://github.com/L1AN929/nyairo/releases/download/v1.0.1/nyairo-v1.0.1.zip.sha256.sig',
+            )
+            with patch.object(update, 'select_release', return_value=('v1.0.1', urls)), \
+                 patch.object(update, 'download', side_effect=fake_download):
+                with self.assertRaisesRegex(ValueError, '发布签名无效'):
+                    mgr.update(version='v1.0.1')
+            self.assertEqual(seen_urls, [urls[1], urls[2]])
 
 
 if __name__ == '__main__':

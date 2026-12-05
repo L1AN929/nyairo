@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/L1AN929/nyairo/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/release-v1.0.0-1f2937.svg" alt="Release" /></a>
+  <a href="https://github.com/L1AN929/nyairo/releases/tag/v1.0.1"><img src="https://img.shields.io/badge/release-v1.0.1-1f2937.svg" alt="Release" /></a>
   <a href="https://github.com/L1AN929/nyairo-desktop"><img src="https://img.shields.io/badge/desktop_source-Go_%2B_WebView2-334155.svg" alt="Desktop Source" /></a>
   <a href="https://nyairo.com/"><img src="https://img.shields.io/badge/website-nyairo.com-0284c7.svg" alt="Website" /></a>
   <a href="https://linux.do/"><img src="https://img.shields.io/badge/community-LINUX%20DO-f59e0b.svg" alt="LINUX DO" /></a>
@@ -19,9 +19,9 @@
 >
 > nyairo 是一个开源的数字个体框架，让 AI 拥有本地长期记忆、可自由生成与编辑的房间及生活街区，以及按真实时间流动的日常。你们的每一次对话，不再是一次性客套的问答，而是发生在一个看得见房间、走得出门的日常场景里（名字、称呼与性格完全由你定）。
 >
-> **当前稳定版 v1.0.0** 同步提供 Windows 与 Linux / WSL，加固备份隔离、诊断隐私、更新校验和局域网配对。已有 Windows 实例请按[升级说明](https://github.com/L1AN929/nyairo/blob/v1.0.0/UPDATE.md)迁移。
+> **当前稳定版 v1.0.1** 同步提供 Windows 与 Linux / WSL，加固备份隔离、诊断隐私、更新校验和局域网配对。已有 Windows 实例请按[升级说明](https://github.com/L1AN929/nyairo/blob/v1.0.1/UPDATE.md)迁移。
 >
-> - **Windows 10 / 11 桌面端下载**：[https://nyairo.com/downloads/nyairo-1.0.0-setup.exe](https://nyairo.com/downloads/nyairo-1.0.0-setup.exe)（约 6.3 MB，SHA256：`878d3e5bc69662cd0d36cf30b2a693a02f76e50b49a8efc274422abd3eb86867`）
+> - **Windows 10 / 11 桌面端下载**：[https://nyairo.com/downloads/nyairo-1.0.1-setup.exe](https://nyairo.com/downloads/nyairo-1.0.1-setup.exe)（约 6.3 MB，SHA256：`345fc4f95936de18ca1de8eb542d782b4f1bb24a47f0bfd4929f56fc914274c7`）
 > - **Windows 桌面端开源仓库**：[https://github.com/L1AN929/nyairo-desktop](https://github.com/L1AN929/nyairo-desktop)（Go + WebView2 + Inno Setup，Apache-2.0）
 > - **Linux / WSL 一行命令安装**：`curl -fsSL https://nyairo.com/install.sh | bash`
 ---
@@ -68,7 +68,7 @@
 
 ### 方式一：Windows 10 / 11 原生桌面端（推荐）
 
-1. 下载免管理员权限的桌面安装包：[nyairo-1.0.0-setup.exe](https://nyairo.com/downloads/nyairo-1.0.0-setup.exe)（约 6.3 MB，SHA256：`878d3e5bc69662cd0d36cf30b2a693a02f76e50b49a8efc274422abd3eb86867`，首次打开若弹出「Windows 已保护你的电脑」提示，点击「更多信息」核对 SHA256 后点「仍要运行」即可，文档站内置两步矢量图解）。
+1. 下载免管理员权限的桌面安装包：[nyairo-1.0.1-setup.exe](https://nyairo.com/downloads/nyairo-1.0.1-setup.exe)（约 6.3 MB，SHA256：`345fc4f95936de18ca1de8eb542d782b4f1bb24a47f0bfd4929f56fc914274c7`，首次打开若弹出「Windows 已保护你的电脑」提示，点击「更多信息」核对 SHA256 后点「仍要运行」即可，文档站内置两步矢量图解）。
 2. 双击完成安装（桌面客户端安装在 `%LOCALAPPDATA%\Programs\nyairo`），启动后按界面向导配合系统自带的 WSL 2（Ubuntu）自动准备后台运行环境；新手可在 `platform.deepseek.com` 充值 5–10 元创建 `sk-...` 密钥填入「设置 -> 模型」，或直连本机免费的 Ollama（`http://127.0.0.1:11434`）。
 3. 个人设定 `SOUL.md`、对话与长期记忆保存在 WSL 2 内的 `~/.nyairo` 目录中，升级或重装桌面端不会覆盖个人数据，也可随时导出 `.nyairo-suitcase.zip` 无损搬家旅行箱。
 
@@ -83,11 +83,11 @@ curl -fsSL https://nyairo.com/install.sh | bash
 想先校验再运行：
 
 ```bash
-curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.0.0/nyairo-v1.0.0.zip
-curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.0.0/nyairo-v1.0.0.zip.sha256
-sha256sum -c nyairo-v1.0.0.zip.sha256
-python3 -m zipfile -e nyairo-v1.0.0.zip "$HOME/apps/nyairo-v1.0.0"
-cd "$HOME/apps/nyairo-v1.0.0" && bash scripts/bootstrap.sh
+curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.0.1/nyairo-v1.0.1.zip
+curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.0.1/nyairo-v1.0.1.zip.sha256
+sha256sum -c nyairo-v1.0.1.zip.sha256
+python3 -m zipfile -e nyairo-v1.0.1.zip "$HOME/apps/nyairo-v1.0.1"
+cd "$HOME/apps/nyairo-v1.0.1" && bash scripts/bootstrap.sh
 ```
 
 - 脚本会自动配齐 Python 3.13 与必要工具，下载官方校验版本，建立本地隔离数据目录；
@@ -121,7 +121,7 @@ cd "$HOME/apps/nyairo-v1.0.0" && bash scripts/bootstrap.sh
 
 nyairo 采用严格的“程序运行体与个人数据解耦”架构设计：
 
-- **程序核心**：`~/.local/share/nyairo/releases/v1.0.0`（只读程序包，更新时整体切换）
+- **程序核心**：`~/.local/share/nyairo/releases/v1.0.1`（只读程序包，更新时整体切换）
 - **个人数据**：`~/.nyairo`（完全独立的本地目录，包含人设、数据库、双层回忆灯记忆账本、密钥与配置）
 - **命令入口**：`~/.local/bin/nyairo`（系统 PATH 启动项）
 
@@ -138,7 +138,7 @@ nyairo 采用严格的“程序运行体与个人数据解耦”架构设计：
 - **Telegram 官方频道**：[https://t.me/nyairoai](https://t.me/nyairoai)
 - **快速起步上手指南**：[https://nyairo.com/#quickstart](https://nyairo.com/#quickstart)
 - **版本更新动态与说明**：[https://nyairo.com/#changelog](https://nyairo.com/#changelog)
-- **最新 Release 下载与校验包**：[GitHub Releases v1.0.0](https://github.com/L1AN929/nyairo/releases/tag/v1.0.0)（旧 `v0.9.2`、`v0.9.1`、`v0.9.0`、`v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3` 仍在 Releases 页面）
+- **最新 Release 下载与校验包**：[GitHub Releases v1.0.1](https://github.com/L1AN929/nyairo/releases/tag/v1.0.1)（旧 `v0.9.2`、`v0.9.1`、`v0.9.0`、`v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3` 仍在 Releases 页面）
 
 ---
 

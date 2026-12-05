@@ -63,6 +63,97 @@ def private_directory(path):
     return path
 
 
+_ED_P = (1 << 255) - 19
+_ED_L = (1 << 252) + 27742317777372353535851937790883648493
+_ED_D = (-121665 * pow(121666, _ED_P - 2, _ED_P)) % _ED_P
+_ED_I = pow(2, (_ED_P - 1) // 4, _ED_P)
+
+
+def _ed_xrecover(y):
+    xx = (y * y - 1) * pow(_ED_D * y * y + 1, _ED_P - 2, _ED_P) % _ED_P
+    x = pow(xx, (_ED_P + 3) // 8, _ED_P)
+    if (x * x - xx) % _ED_P:
+        x = (x * _ED_I) % _ED_P
+    if (x * x - xx) % _ED_P:
+        raise ValueError('invalid Ed25519 point')
+    return _ED_P - x if (x & 1) else x
+
+
+def _ed_decode_point(raw):
+    if len(raw) != 32:
+        raise ValueError('invalid Ed25519 encoding')
+    y = int.from_bytes(raw, 'little')
+    sign = y >> 255
+    y &= (1 << 255) - 1
+    if y >= _ED_P:
+        raise ValueError('non-canonical Ed25519 coordinate')
+    x = _ed_xrecover(y)
+    if x == 0 and sign:
+        raise ValueError('non-canonical Ed25519 zero sign')
+    if (x & 1) != sign:
+        x = _ED_P - x
+    return x, y
+
+
+def _ed_encode_point(point):
+    x, y = point
+    return ((y % _ED_P) | (((x % _ED_P) & 1) << 255)).to_bytes(32, 'little')
+
+
+def _ed_add(p1, p2):
+    x1, y1 = p1
+    x2, y2 = p2
+    c = (_ED_D * x1 * x2 * y1 * y2) % _ED_P
+    x3 = ((x1 * y2 + y1 * x2) * pow(1 + c, _ED_P - 2, _ED_P)) % _ED_P
+    y3 = ((y1 * y2 + x1 * x2) * pow(1 - c, _ED_P - 2, _ED_P)) % _ED_P
+    return x3, y3
+
+
+def _ed_mul(n, point):
+    result = (0, 1)
+    while n > 0:
+        if n & 1:
+            result = _ed_add(result, point)
+        point = _ed_add(point, point)
+        n >>= 1
+    return result
+
+
+def publisher_public_key(root=ROOT):
+    path = Path(root) / 'scripts/update-publisher.pub'
+    text = path.read_text(encoding='ascii').strip()
+    if not re.fullmatch(r'[0-9a-fA-F]{64}', text):
+        raise ValueError('发行公钥配置无效')
+    return bytes.fromhex(text)
+
+
+def verify_ed25519(pub_bytes, msg, sig_raw):
+    if len(pub_bytes) != 32:
+        return False
+    stripped = sig_raw.strip()
+    if len(stripped) == 128:
+        try:
+            sig = bytes.fromhex(stripped.decode('ascii'))
+        except (ValueError, UnicodeDecodeError):
+            sig = sig_raw
+    else:
+        sig = sig_raw
+    if len(sig) != 64:
+        return False
+    try:
+        r_point = _ed_decode_point(sig[:32])
+        a_point = _ed_decode_point(pub_bytes)
+    except ValueError:
+        return False
+    s = int.from_bytes(sig[32:], 'little')
+    if not (0 <= s < _ED_L):
+        return False
+    gy = (4 * pow(5, _ED_P - 2, _ED_P)) % _ED_P
+    g_point = (_ed_xrecover(gy), gy)
+    k = int.from_bytes(hashlib.sha512(sig[:32] + pub_bytes + msg).digest(), 'little') % _ED_L
+    return _ed_encode_point(_ed_mul(s, g_point)) == _ed_encode_point(_ed_add(r_point, _ed_mul(k, a_point)))
+
+
 def release_info(root):
     root = Path(root)
     if not (root / 'scripts/release.json').exists():
@@ -135,7 +226,9 @@ def asset_pair(release):
         raise ValueError('发行版本无效')
     names = {asset['name']: asset['browser_download_url'] for asset in release.get('assets', [])}
     name = f'nyairo-{tag}.zip'
-    urls = (names[name], names[name + '.sha256'])
+    if name + '.sha256.sig' not in names:
+        raise ValueError('发行包缺少发布签名文件')
+    urls = (names[name], names[name + '.sha256'], names[name + '.sha256.sig'])
     prefix = f'https://github.com/{REPOSITORY}/releases/download/{tag}/'
     if any(not url.startswith(prefix) for url in urls):
         raise ValueError('发行附件地址不属于 nyairo')
@@ -478,15 +571,24 @@ class Updater:
         releases = private_directory(self.state.get('releases_dir') or Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share')) / 'nyairo/releases')
         destination = releases / (tag + '-' + uuid.uuid4().hex[:8])
         with tempfile.TemporaryDirectory(prefix='nyairo-download-', dir=self.directory) as temporary:
-            archive, checksum = Path(temporary) / 'release.zip', Path(temporary) / 'checksum'
-            print('正在下载完整 nyairo 安装包（已包含配套 Hermes）……')
-            download(urls[0], archive)
+            archive = Path(temporary) / 'release.zip'
+            checksum = Path(temporary) / 'checksum'
+            checksum_sig = Path(temporary) / 'checksum.sig'
+            print('正在核对官方发行签名……')
             download(urls[1], checksum, limit=4096)
-            values = checksum.read_text(encoding='utf8').split()
+            download(urls[2], checksum_sig, limit=4096)
+            checksum_bytes = checksum.read_bytes()
+            if not verify_ed25519(publisher_public_key(self.root), checksum_bytes, checksum_sig.read_bytes()):
+                raise ValueError('发行包发布签名无效；当前程序没有改动')
+            values = checksum_bytes.decode('utf8').split()
             if not values:
                 raise ValueError('发行包缺少校验值')
-            expected = values[0]
-            if not re.fullmatch('[0-9a-f]{64}', expected) or hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
+            expected = values[0].lower()
+            if not re.fullmatch('[0-9a-f]{64}', expected):
+                raise ValueError('发行包缺少有效校验值')
+            print('正在下载完整 nyairo 安装包（已包含配套 Hermes）……')
+            download(urls[0], archive)
+            if hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
                 raise ValueError('下载校验失败；当前程序没有改动')
             extract_archive(archive, destination)
         try:
