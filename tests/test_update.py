@@ -65,6 +65,30 @@ class UpdateTransactions(unittest.TestCase):
     def preserved(self):
         self.assertEqual({name: (self.home / name).read_bytes() for name in self.personal}, self.personal)
 
+    def test_backup_prunes_only_default_home_profile_collection(self):
+        default = self.base / '.hermes'
+        selected = default / 'profiles/selected'
+        other = default / 'profiles/other'
+        for home in (default, selected):
+            shutil.copytree(self.old / 'plugins/chiyo', home / 'plugins/chiyo')
+        other.mkdir()
+        (other / 'private.txt').write_text('other')
+        (selected / 'profiles').mkdir()
+        (selected / 'profiles/local.txt').write_text('selected')
+        (default / 'default.txt').write_text('default')
+        with patch.dict(os.environ, {'HERMES_HOME': str(default)}):
+            homes = update.profile_homes({})
+        self.assertEqual(homes, [default, selected])
+        backup = update.private_directory(self.base / 'isolated-backup')
+        update.backup_profiles(homes, backup)
+        self.assertEqual(update.read_json(backup / 'profiles.json'), list(map(str, homes)))
+        with tarfile.open(backup / 'profile-0.tar.gz') as archive:
+            self.assertIn('profile/default.txt', archive.getnames())
+            self.assertFalse(any(n.split('/')[:2] == ['profile', 'profiles'] for n in archive.getnames()))
+        with tarfile.open(backup / 'profile-1.tar.gz') as archive:
+            self.assertIn('profile/profiles/local.txt', archive.getnames())
+            self.assertNotIn('profile/private.txt', archive.getnames())
+
     def test_fixed_launcher_keeps_default_profile_and_allows_explicit_override(self):
         (self.old / 'scripts/hermes.sh').write_text('#!/bin/bash\nprintf "%s" "$HERMES_HOME"\n')
         launcher = self.base / '.local/bin/nyairo'

@@ -5426,15 +5426,23 @@ def _unix_socket_has_listener(sock_path: Path) -> bool:
 
 
 def _cleanup_stale_supply_sockets(root: Path) -> list[str]:
-    """Safely unlink orphan ``supply-serve-*.sock`` files under ``<root>/run/``.
+    """Safely unlink orphan Supply sockets in this instance's normal/private run directories.
 
     Never unlinks a symlink, a non-socket file, the live recorded daemon's active
     ``supply_socket``, a socket whose embedded PID is still alive, or a socket with
     an active listener.
     """
+    from components.phone import demo
+
     run_dir = Path(root) / "run"
-    if not run_dir.is_dir() or run_dir.is_symlink():
-        return []
+    run_dirs = [run_dir] if run_dir.is_dir() and not run_dir.is_symlink() else []
+    if os.name == "posix":
+        try:
+            short_dir = demo.short_socket_directory(run_dir, create=False)
+        except (OSError, demo.PhoneDemoError):
+            short_dir = None
+        if short_dir is not None:
+            run_dirs.append(short_dir)
 
     protected_paths: set[str] = set()
     record = _read_json(_record_path(Path(root)))
@@ -5449,7 +5457,7 @@ def _cleanup_stale_supply_sockets(root: Path) -> list[str]:
 
     removed: list[str] = []
     try:
-        entries = list(run_dir.iterdir())
+        entries = [entry for directory in run_dirs for entry in directory.iterdir()]
     except OSError:
         return removed
 

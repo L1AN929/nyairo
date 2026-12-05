@@ -286,8 +286,12 @@ class Instance:
         try:
             if self.life_wrapper:self.life_wrapper.close()
         finally:
-            if self.requests is not None:
-                self.requests.close();self.requests=None
+            try:
+                resolver=getattr(getattr(self,'native',None),'m37_resolver',None)
+                if resolver is not None:resolver.close()
+            finally:
+                if self.requests is not None:
+                    self.requests.close();self.requests=None
 
     def health(self):
         return {'engine':'Hermes AIAgent','owner':self.owner,'memory_enabled':self.memory,

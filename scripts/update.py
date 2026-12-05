@@ -280,9 +280,15 @@ def check_plugins(current, homes):
 
 def backup_profiles(homes, backup):
     for index, home in enumerate(homes):
+        is_default = home.resolve() == (Path.home() / '.hermes').resolve()
         # Archive includes config, SOUL, secrets, history, memory and journals. Links are not followed.
         with tarfile.open(backup / f'profile-{index}.tar.gz', 'w:gz', dereference=False) as archive:
             def include(entry):
+                # ``~/.hermes/profiles`` is a separately managed collection.  The
+                # updater only backs up the selected home itself, so never copy
+                # sibling profiles that happen to live below the default home.
+                if is_default and entry.name == 'profile/profiles':
+                    return None
                 if entry.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE, tarfile.SYMTYPE, tarfile.LNKTYPE):
                     return None  # socket endpoints are recreated by services, never personal data
                 return entry

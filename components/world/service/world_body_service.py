@@ -112,7 +112,7 @@ class WorldBodyService:
         self.instance_id = instance_id
         self.tick_seconds = float(tick_seconds)
         self.socket_path = pathlib.Path(socket_path) if socket_path else (
-            config.run_dir / CONTROL_SOCKET_NAME
+            getattr(config, "socket_dir", config.run_dir) / CONTROL_SOCKET_NAME
         )
 
         self.scripts_dir = _ensure_sys_path(config.runtime_root)
@@ -154,7 +154,7 @@ class WorldBodyService:
         # recipient, different surface, different permissions story.
         from world_body_gateway_api import GATEWAY_SOCKET_NAME, GatewaySurface
 
-        self.gateway_socket_path = config.run_dir / GATEWAY_SOCKET_NAME
+        self.gateway_socket_path = getattr(config, "socket_dir", config.run_dir) / GATEWAY_SOCKET_NAME
         self.request_timeout_seconds = 5.0
         # v0.4: the explicit local-owner (phone) binding.  Server-side only: the
         # subject is read from this process's own environment, and the uid from

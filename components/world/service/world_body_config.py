@@ -128,6 +128,7 @@ class ServiceConfig:
     authority: str
     expected_world_id: str
     environment: Mapping[str, str]
+    socket_dir_override: Path | None = None
 
     # ---- derived paths ---------------------------------------------------
     @property
@@ -157,6 +158,10 @@ class ServiceConfig:
     @property
     def run_dir(self) -> Path:
         return self.world_home.joinpath(*RUN_RELATIVE)
+
+    @property
+    def socket_dir(self) -> Path:
+        return self.socket_dir_override or self.run_dir
 
     # ---- mode ------------------------------------------------------------
     @property

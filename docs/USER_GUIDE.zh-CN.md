@@ -1,7 +1,7 @@
-# nyairo 中文使用指南（v0.9.2）
+# nyairo 中文使用指南（v1.0.0）
 
 > 在线阅读与桌面端下载：[https://nyairo.com/](https://nyairo.com/)  
-> 当前公开测试版本：**v0.9.2**（GitHub prerelease，Linux / WSL 后端，Windows 桌面端为 v0.9.2）
+> 当前稳定版本：**v1.0.0**（正式稳定版，Linux / WSL 后端，Windows 桌面端为 v1.0.0）
 
 ---
 
@@ -30,7 +30,7 @@
 
 ### 开始前需要准备什么？
 
-- **一台普通电脑**：Windows 10 / 11（提供约 6.2 MB 免管理员桌面端，配合系统内置 WSL 2 运行）或 Linux 均可。对话推理走你填写的模型接口，**不需要独立显卡**，日常轻薄本就能跑。
+- **一台普通电脑**：Windows 10 / 11（提供约 6.3 MB 免管理员桌面端，配合系统内置 WSL 2 运行）或 Linux 均可。对话推理走你填写的模型接口，**不需要独立显卡**，日常轻薄本就能跑。
 
 - **一个大模型 API Key（或本地免费 Ollama）**：新手可在 DeepSeek 开放平台（`platform.deepseek.com`）花 5–10 元创建一串 `sk-...` 密钥，也可直连本机免费的 `Ollama`（`http://127.0.0.1:11434`）实现零云端流量对话。
 
@@ -42,10 +42,16 @@
 
 ## 02 · 版本动态与更新说明
 
-如实记录每一版的改动、修补与当前还没做完的边界。当前最新公开测试版为 v0.9.2，旧版标签与安装包均保留在 GitHub Releases。
+如实记录每一版的改动、修补与当前还没做完的边界。当前最新稳定版为 v1.0.0，旧版标签与安装包均保留在 GitHub Releases。
 
 > **版本说明**
-> 当前最新发布包为 **v0.9.2**（GitHub prerelease 公开测试版，尚非正式稳定版），Windows 桌面端为 v0.9.2，使用原生安装器（`nyairo-0.9.2-setup.exe`）。此前发布的 `v0.9.1`、`v0.9.0`、`v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3` 等历史标签与压缩包均原样保留。升级前建议先备份自己的 `~/.nyairo` 目录。
+> 本版发行目标为 **v1.0.0**（正式稳定版），Windows 桌面端为 v1.0.0，使用原生安装器（`nyairo-1.0.0-setup.exe`）。此前发布的 `v0.9.2`、`v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3` 等历史标签与压缩包均原样保留。升级前建议先备份自己的 `~/.nyairo` 目录。
+
+### v1.0.0 · 安全修复与正式版
+
+备份导入按实例隔离，支持诊断仅导出允许字段，更新下载校验和局域网配对安全得到加固。
+
+[升级说明](https://github.com/L1AN929/nyairo/blob/v1.0.0/UPDATE.md) · [GitHub Release v1.0.0](https://github.com/L1AN929/nyairo/releases/tag/v1.0.0)
 
 ### v0.9.2 · Windows 升级与设置保留
 
@@ -234,7 +240,7 @@ Linux / WSL 中手机服务可立即重启到原端口。多模态对话继续�
 
 开始前只需要准备好一台能上网的电脑，以及一个大模型接口（花 5 元配好 DeepSeek API Key，或者免费连本机 Ollama 均可）。按你的系统二选一：
 
-- **如果你用 Windows 10 / 11（推荐）**：直接下载约 6.2 MB 的 [**Windows 桌面端安装包**](https://nyairo.com/downloads/nyairo-0.9.2-setup.exe)，双击安装后会自动检测 WSL 2 并引导配好后台环境，不需要自己记终端命令。安装步骤与 SmartScreen 矢量图解见 [在 Windows 上安装](https://nyairo.com/#windows)，界面用法见 [桌面客户端使用指南](https://nyairo.com/#desktop-guide)。
+- **如果你用 Windows 10 / 11（推荐）**：直接下载约 6.3 MB 的 [**Windows 桌面端安装包**](https://nyairo.com/downloads/nyairo-1.0.0-setup.exe)，双击安装后会自动检测 WSL 2 并引导配好后台环境，不需要自己记终端命令。安装步骤与 SmartScreen 矢量图解见 [在 Windows 上安装](https://nyairo.com/#windows)，界面用法见 [桌面客户端使用指南](https://nyairo.com/#desktop-guide)。
 
 - **如果你用 Linux，或习惯纯终端操作**：继续看下面的一行命令安装步骤即可。
 
@@ -242,10 +248,10 @@ Linux / WSL 中手机服务可立即重启到原端口。多模态对话继续�
 
 ### Windows 首次运行提示「已保护你的电脑」两步放行
 
-独立开源项目暂未购买每年数千元的商业 EV 代码签名证书，首次双击 `nyairo-0.9.2-setup.exe` 时 Windows SmartScreen 可能会弹出常规拦截提示。按下面两步点开即可（全程无需管理员权限，官网在线文档附有双面板矢量示意图）：
+独立开源项目暂未购买每年数千元的商业 EV 代码签名证书，首次双击 `nyairo-1.0.0-setup.exe` 时 Windows SmartScreen 可能会弹出常规拦截提示。按下面两步点开即可（全程无需管理员权限，官网在线文档附有双面板矢量示意图）：
 
 1. **第 1 步 · 点「更多信息」**：点击弹窗文字下方的「**更多信息**」展开安装包详情；
-2. **第 2 步 · 核对 SHA256 后点「仍要运行」**：可顺手核对安装包 SHA256 与官网公布的 `879ad17e14a962292b0c991a7677331580ff742e558c80b70c545d162dc649e8` 一致，再点击右下角出现的「**仍要运行**」进入安装向导。
+2. **第 2 步 · 核对 SHA256 后点「仍要运行」**：可顺手核对安装包 SHA256 与官网公布的 `878d3e5bc69662cd0d36cf30b2a693a02f76e50b49a8efc274422abd3eb86867` 一致，再点击右下角出现的「**仍要运行**」进入安装向导。
 
 ### Linux / WSL 一行命令安装
 
@@ -258,18 +264,18 @@ curl -fsSL https://nyairo.com/install.sh | bash
 想先校验再运行，可分步下载官方压缩包与校验文件：
 
 ```bash
-curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.2/nyairo-v0.9.2.zip
-curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.2/nyairo-v0.9.2.zip.sha256
-sha256sum -c nyairo-v0.9.2.zip.sha256
+curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.0.0/nyairo-v1.0.0.zip
+curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.0.0/nyairo-v1.0.0.zip.sha256
+sha256sum -c nyairo-v1.0.0.zip.sha256
 umask 077
-mkdir -p "$HOME/.local/share/nyairo/releases/v0.9.2"
-python3 -m zipfile -e nyairo-v0.9.2.zip "$HOME/.local/share/nyairo/releases/v0.9.2"
-python3 "$HOME/.local/share/nyairo/releases/v0.9.2/scripts/verify_manifest.py"
-awk 'NR==1 {print tolower($1)}' nyairo-v0.9.2.zip.sha256 > "$HOME/.local/share/nyairo/v0.9.2.source-sha256"
-cd "$HOME/.local/share/nyairo/releases/v0.9.2" && bash scripts/bootstrap.sh
+mkdir -p "$HOME/.local/share/nyairo/releases/v1.0.0"
+python3 -m zipfile -e nyairo-v1.0.0.zip "$HOME/.local/share/nyairo/releases/v1.0.0"
+python3 "$HOME/.local/share/nyairo/releases/v1.0.0/scripts/verify_manifest.py"
+awk 'NR==1 {print tolower($1)}' nyairo-v1.0.0.zip.sha256 > "$HOME/.local/share/nyairo/v1.0.0.source-sha256"
+cd "$HOME/.local/share/nyairo/releases/v1.0.0" && bash scripts/bootstrap.sh
 ```
 
-不用提前装 Python 或 Git。脚本会自动下载并校验官方 `v0.9.2` 发行包，配好 Python 3.13 运行环境，并在 `~/.nyairo` 下建好你的个人数据目录。
+不用提前装 Python 或 Git。脚本会自动下载并校验官方 `v1.0.0` 发行包，配好 Python 3.13 运行环境，并在 `~/.nyairo` 下建好你的个人数据目录。
 
 看到终端提示 `[5/5] 程序安装完成` 后，会自动进入模型配置向导：
 
@@ -316,7 +322,7 @@ nano "$HOME/.nyairo/SOUL.md"
 
 ### 支持哪些操作系统
 
-- **Windows 10 / 11（默认推荐正式版 + 纯原生候选分支）**：日常使用推荐官网默认的原生桌面安装包（`nyairo-0.9.2-setup.exe`），生活与记忆后端运行在 Windows 官方自带的 WSL 2（Ubuntu）里。如果你希望免装 WSL 2 抢先实测纯原生运行，可按第 05 章的 `windows-native-v092` 候选分支说明并行试用。操作步骤见 [在 Windows 上安装](https://nyairo.com/#windows)。
+- **Windows 10 / 11**：提供原生桌面客户端（`nyairo-1.0.0-setup.exe`），生活与记忆后端运行在 Windows 官方自带的 WSL 2（Ubuntu）里。操作步骤见 [在 Windows 上安装](https://nyairo.com/#windows)。
 
 - **Linux 桌面或服务器**：在 Ubuntu / Debian 环境下验证最完整，直接运行一行引导命令即可。其他发行版需自行安装基础解压与编译工具。
 
@@ -326,7 +332,7 @@ nano "$HOME/.nyairo/SOUL.md"
 
 为了避免升级软件时误伤你的聊天记录，nyairo 把「程序文件」和「个人数据」彻底分在两个目录里：
 
-- **默认正式版（桌面端 + WSL 2）**：Linux / WSL 程序位于 `~/.local/share/nyairo/releases/v0.9.2`（Windows 桌面端界面程序位于 `%LOCALAPPDATA%\Programs\nyairo`），个人数据目录位于 `~/.nyairo`（含 `SOUL.md`、模型配置、聊天记录与 SQLite 长期记忆库）。哪怕卸载重装客户端或回滚版本，只要不手动删掉 `~/.nyairo`，记忆和设置就都在。
+- **程序目录**：Linux / WSL 下位于 `~/.local/share/nyairo/releases/v1.0.0`（Windows 桌面端界面程序位于 `%LOCALAPPDATA%\Programs\nyairo`），升级时只替换这一块；
 
 - **纯 Windows 原生候选版（`windows-native-v092` 分支，严格并行隔离）**：程序装在 `%LOCALAPPDATA%\Programs\NyairoNativeCandidate`，个人数据与运行状态单独存放在 `%LOCALAPPDATA%\NyairoNativeCandidate\appdata`，使用独立端口 `18642` / `13831` / `18766`，**绝不覆盖默认版的 `%LOCALAPPDATA%\Programs\nyairo` 与 `~/.nyairo`**，支持单向只读导入原有 WSL 档案。
 
@@ -342,17 +348,17 @@ nano "$HOME/.nyairo/SOUL.md"
 
 ## 05 · 在 Windows 上安装（桌面客户端 + 纯原生候选说明）
 
-默认推荐安装免管理员权限的官方 v0.9.2 桌面端（附 SmartScreen 两步放行说明与 WSL 2 自动环境引导）；如果你不想装 WSL 2，也可以参考下方的 `windows-native-v092` 纯原生候选分支并行试用指南。
+默认推荐安装免管理员权限的官方 v1.0.0 桌面端（附 SmartScreen 两步放行说明与 WSL 2 自动环境引导）；如果你不想装 WSL 2，也可以参考下方的 `windows-native-v092` 纯原生候选分支并行试用指南。
 
 ### 方式一：Windows 桌面客户端（默认推荐）
 
-Windows 10 / 11 用户可以直接装原生桌面端（约 6.2 MB，装在当前用户目录下，不需要管理员权限）：
+Windows 10 / 11 用户可以直接装原生桌面端（约 6.3 MB，装在当前用户目录下，不需要管理员权限）：
 
-1. 下载安装包：[**nyairo-0.9.2-setup.exe**](https://nyairo.com/downloads/nyairo-0.9.2-setup.exe)（SHA256：`879ad17e14a962292b0c991a7677331580ff742e558c80b70c545d162dc649e8`）；
+1. 下载安装包：[**nyairo-1.0.0-setup.exe**](https://nyairo.com/downloads/nyairo-1.0.0-setup.exe)（SHA256：`878d3e5bc69662cd0d36cf30b2a693a02f76e50b49a8efc274422abd3eb86867`）；
 
 2. 双击完成安装并打开 **nyairo**（首次打开若弹出 SmartScreen 提示，按下方步骤点「更多信息 → 仍要运行」即可），程序图标会常驻在屏幕右下角系统托盘；
 
-3. 首次启动时，客户端走两步引导：**第一步自动准备环境**（下载校验与桌面安装器配套的 `v0.9.2` 后端 → 装好 Python 依赖 → 建立独立个人目录 → 生成本机通信密钥 → 启动网关 → 探活验证）；**第二步填配置**（当场设置怎么称呼 TA、代词、模型名与 API Key，也可连接本机 Ollama，详见 [新手零门槛模型教程](https://nyairo.com/#configuration-beginner-model)）；
+3. 首次启动时，客户端走两步引导：**第一步自动准备环境**（下载校验与桌面安装器配套的 `v1.0.0` 后端 → 装好 Python 依赖 → 建立独立个人目录 → 生成本机通信密钥 → 启动网关 → 探活验证）；**第二步填配置**（当场设置怎么称呼 TA、代词、模型名与 API Key，也可连接本机 Ollama，详见 [新手零门槛模型教程](https://nyairo.com/#configuration-beginner-model)）；
 
 4. 点「完成，开始使用」即可进入主界面。各页面的具体功能与快捷操作见 [桌面客户端使用指南](https://nyairo.com/#desktop-guide)。
 
@@ -365,7 +371,7 @@ Windows 10 / 11 用户可以直接装原生桌面端（约 6.2 MB，装在当前
 
 1. **第 1 步 · 点击「更多信息」**：在「Windows 已保护你的电脑」弹窗文字下方，点击带下划线的「**更多信息**」小字；
 
-2. **核对 SHA256 指纹（可选）**：在安装包所在文件夹打开 PowerShell，运行 `Get-FileHash .\nyairo-0.9.2-setup.exe -Algorithm SHA256`，确认算出的指纹与官网公布的 `879ad17e14a962292b0c991a7677331580ff742e558c80b70c545d162dc649e8` 一字不差；
+2. **核对 SHA256 指纹（可选）**：在安装包所在文件夹打开 PowerShell，运行 `Get-FileHash .\nyairo-1.0.0-setup.exe -Algorithm SHA256`，确认算出的指纹与官网公布的 `878d3e5bc69662cd0d36cf30b2a693a02f76e50b49a8efc274422abd3eb86867` 一字不差；
 
 3. **第 2 步 · 点击「仍要运行」**：点击窗口底部新出现的「**仍要运行**」按钮，即可正常启动安装。
 
@@ -407,15 +413,15 @@ curl -fsSL https://nyairo.com/install.sh | bash
 想先校验再运行，可按下面几行核对 SHA256 与清单后再安装：
 
 ```bash
-curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.2/nyairo-v0.9.2.zip
-curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.2/nyairo-v0.9.2.zip.sha256
-sha256sum -c nyairo-v0.9.2.zip.sha256
+curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.0.0/nyairo-v1.0.0.zip
+curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.0.0/nyairo-v1.0.0.zip.sha256
+sha256sum -c nyairo-v1.0.0.zip.sha256
 umask 077
-mkdir -p "$HOME/.local/share/nyairo/releases/v0.9.2"
-python3 -m zipfile -e nyairo-v0.9.2.zip "$HOME/.local/share/nyairo/releases/v0.9.2"
-python3 "$HOME/.local/share/nyairo/releases/v0.9.2/scripts/verify_manifest.py"
-awk 'NR==1 {print tolower($1)}' nyairo-v0.9.2.zip.sha256 > "$HOME/.local/share/nyairo/v0.9.2.source-sha256"
-cd "$HOME/.local/share/nyairo/releases/v0.9.2" && bash scripts/bootstrap.sh
+mkdir -p "$HOME/.local/share/nyairo/releases/v1.0.0"
+python3 -m zipfile -e nyairo-v1.0.0.zip "$HOME/.local/share/nyairo/releases/v1.0.0"
+python3 "$HOME/.local/share/nyairo/releases/v1.0.0/scripts/verify_manifest.py"
+awk 'NR==1 {print tolower($1)}' nyairo-v1.0.0.zip.sha256 > "$HOME/.local/share/nyairo/v1.0.0.source-sha256"
+cd "$HOME/.local/share/nyairo/releases/v1.0.0" && bash scripts/bootstrap.sh
 ```
 
 装完按屏幕提示填好模型 API Key，之后每次打开 Ubuntu 输入 `nyairo` 就能对话。
@@ -459,21 +465,21 @@ uv python install 3.13
 
 ### 路线 A：通过 Git 标签克隆安装
 
-路线 A 和路线 B 选一种就行。使用 Git 时，请固定检出已发布的 `v0.9.2` 标签（不要直接装正在变动中的开发分支）：
+路线 A 和路线 B 选一种就行。使用 Git 时，请固定检出已发布的 `v1.0.0` 标签（不要直接装正在变动中的开发分支）：
 
 ```bash
 mkdir -p "$HOME/apps"
-git clone --branch v0.9.2 --depth 1 \
-  https://github.com/L1AN929/nyairo.git "$HOME/apps/nyairo-v0.9.2"
-cd "$HOME/apps/nyairo-v0.9.2"
+git clone --branch v1.0.0 --depth 1 \
+  https://github.com/L1AN929/nyairo.git "$HOME/apps/nyairo-v1.0.0"
+cd "$HOME/apps/nyairo-v1.0.0"
 bash scripts/bootstrap.sh
 ```
 
 检出固定标签时 Git 提示 `detached HEAD` 是正常现象。安装完成后，可以跑一遍清单自检确认所有文件完整无缺：
 
 ```bash
-~/.local/share/nyairo/releases/v0.9.2/vendor/hermes/.venv/bin/python -B \
-  ~/.local/share/nyairo/releases/v0.9.2/scripts/verify_manifest.py
+~/.local/share/nyairo/releases/v1.0.0/vendor/hermes/.venv/bin/python -B \
+  ~/.local/share/nyairo/releases/v1.0.0/scripts/verify_manifest.py
 ```
 
 输出中包含 `"valid": true` 即代表文件校验完全一致。
@@ -484,24 +490,24 @@ bash scripts/bootstrap.sh
 
 ```bash
 mkdir -p "$HOME/apps" && cd "$HOME/apps"
-curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.2/nyairo-v0.9.2.zip
-curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v0.9.2/nyairo-v0.9.2.zip.sha256
-sha256sum -c nyairo-v0.9.2.zip.sha256
+curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.0.0/nyairo-v1.0.0.zip
+curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.0.0/nyairo-v1.0.0.zip.sha256
+sha256sum -c nyairo-v1.0.0.zip.sha256
 ```
 
-确认屏幕输出 `nyairo-v0.9.2.zip: OK` 后，解压到标准发行目录、校验内部文件清单并写入已核验的哈希记录，再调用包内安装器（`bootstrap.sh` 会核对 `~/.local/share/nyairo/v0.9.2.source-sha256` 并直接复用本地已核验目录，无需重复下载 ZIP）：
+确认屏幕输出 `nyairo-v1.0.0.zip: OK` 后，解压到标准发行目录、校验内部文件清单并写入已核验的哈希记录，再调用包内安装器（`bootstrap.sh` 会核对 `~/.local/share/nyairo/v1.0.0.source-sha256` 并直接复用本地已核验目录，无需重复下载 ZIP）：
 
 ```bash
 umask 077
-mkdir -p "$HOME/.local/share/nyairo/releases/v0.9.2"
-python3 -m zipfile -e nyairo-v0.9.2.zip "$HOME/.local/share/nyairo/releases/v0.9.2"
-python3 "$HOME/.local/share/nyairo/releases/v0.9.2/scripts/verify_manifest.py"
-awk 'NR==1 {print tolower($1)}' nyairo-v0.9.2.zip.sha256 > "$HOME/.local/share/nyairo/v0.9.2.source-sha256"
-cd "$HOME/.local/share/nyairo/releases/v0.9.2"
+mkdir -p "$HOME/.local/share/nyairo/releases/v1.0.0"
+python3 -m zipfile -e nyairo-v1.0.0.zip "$HOME/.local/share/nyairo/releases/v1.0.0"
+python3 "$HOME/.local/share/nyairo/releases/v1.0.0/scripts/verify_manifest.py"
+awk 'NR==1 {print tolower($1)}' nyairo-v1.0.0.zip.sha256 > "$HOME/.local/share/nyairo/v1.0.0.source-sha256"
+cd "$HOME/.local/share/nyairo/releases/v1.0.0"
 bash scripts/bootstrap.sh
 ```
 
-如果 ZIP 是你在 Windows 浏览器里提前下载好的，WSL 里可以通过 `/mnt/c/Users/你的Windows用户名/Downloads/nyairo-v0.9.2.zip` 访问它。
+如果 ZIP 是你在 Windows 浏览器里提前下载好的，WSL 里可以通过 `/mnt/c/Users/你的Windows用户名/Downloads/nyairo-v1.0.0.zip` 访问它。
 
 ### 机器上已经装过 Hermes 怎么办
 
@@ -527,12 +533,12 @@ bash scripts/bootstrap.sh
 点击代码块右上角的「复制」，原样发给你的 AI 助手即可：
 
 ```text
-请帮我在这台电脑上安装 nyairo（v0.9.2）。请严格按 https://nyairo.com/AGENT_INSTALL.zh-CN.md 的规范执行，每一步用中文告诉我你在做什么，不要跳过检查，也不要假装成功：
+请帮我在这台电脑上安装 nyairo（v1.0.0）。请严格按 https://nyairo.com/AGENT_INSTALL.zh-CN.md 的规范执行，每一步用中文告诉我你在做什么，不要跳过检查，也不要假装成功：
 
 1. 【只读检查，先别安装】检查系统环境（需 Linux 或 WSL 2）、磁盘剩余空间（建议 ≥ 3 GB）、能否连上 github.com 与 astral.sh；检查当前 HOME 是否已有 ~/.nyairo、~/.local/share/nyairo、~/.chiyo-v1，以及是否有正在运行的 m0_writer_worker 或 gateway 进程。若发现已有实例，必须立刻停下来汇报并建议换独立 Linux 用户或独立 HOME，绝不能覆盖已有数据，也绝不能终止已有实例的进程。
-2. 【征求确认】向我说明即将创建的目录（~/.local/share/nyairo/releases/v0.9.2、~/.nyairo、~/.local/bin/nyairo），涉及 sudo 或新建系统用户必须先等我同意。
-3. 【校验安装】从 https://github.com/L1AN929/nyairo/releases/download/v0.9.2/ 下载 nyairo-v0.9.2.zip 与同名 .sha256，执行 sha256sum -c 校验通过后解压，运行包内 bash scripts/bootstrap.sh（无交互终端可加 --no-setup --no-launch）。
-4. 【实机核验】检查 ~/.local/state/nyairo/install.json 版本为 v0.9.2，用包内 Python 运行 scripts/verify_manifest.py 确认输出 "valid": true，执行一次 ~/.local/bin/nyairo -z "安装自检" 并确认新实例无残留进程。我未填密钥前，模型与外部通道一律如实标为「尚未验证」。
+2. 【征求确认】向我说明即将创建的目录（~/.local/share/nyairo/releases/v1.0.0、~/.nyairo、~/.local/bin/nyairo），涉及 sudo 或新建系统用户必须先等我同意。
+3. 【校验安装】从 https://github.com/L1AN929/nyairo/releases/download/v1.0.0/ 下载 nyairo-v1.0.0.zip 与同名 .sha256，执行 sha256sum -c 校验通过后解压，运行包内 bash scripts/bootstrap.sh（无交互终端可加 --no-setup --no-launch）。
+4. 【实机核验】检查 ~/.local/state/nyairo/install.json 版本为 v1.0.0，用包内 Python 运行 scripts/verify_manifest.py 确认输出 "valid": true，执行一次 ~/.local/bin/nyairo -z "安装自检" 并确认新实例无残留进程。我未填密钥前，模型与外部通道一律如实标为「尚未验证」。
 5. 【中文交付】用简明中文告诉我启动（nyairo）、配模型（nyairo setup model）、接微信/Telegram、更新与备份方法。全程绝不要让我把 API Key 或密码发到聊天框里。
 ```
 
@@ -550,7 +556,7 @@ bash scripts/bootstrap.sh
 
 AI 汇报「安装完成」后，你可以顺手看一眼这三件事确认没被糊弄：
 
-1. `cat ~/.local/state/nyairo/install.json` 里的 `version` 确实是 `v0.9.2`（注：直接敲 `nyairo --version` 显示的是底层宿主 Hermes 的版本号，看 nyairo 自身版本以 `install.json` 为准）；
+1. `cat ~/.local/state/nyairo/install.json` 里的 `version` 确实是 `v1.0.0`（注：直接敲 `nyairo --version` 显示的是底层宿主 Hermes 的版本号，看 nyairo 自身版本以 `install.json` 为准）；
 
 2. `~/.nyairo` 目录下已经生成了 `SOUL.md`、`config.yaml` 和 `chiyo/config.json`；
 
@@ -713,7 +719,7 @@ nyairo gateway setup
 如果你用的是一行命令默认安装（数据在 `~/.nyairo`），运行下面这段脚本，按提示输入你的纯数字私聊 User ID，它会算出对应的会话标识：
 
 ```bash
-REL="$HOME/.local/share/nyairo/releases/v0.9.2"
+REL="$HOME/.local/share/nyairo/releases/v1.0.0"
 PYTHONPATH="$REL:$REL/vendor/hermes" "$REL/vendor/hermes/.venv/bin/python" -c '
 from gateway.config import Platform
 from gateway.session import SessionSource, build_session_key
@@ -778,11 +784,11 @@ nyairo gateway run
 
 ## 11 · 桌面客户端使用指南
 
-把 v0.9.2 桌面端全新界面一次讲清：房间活画布与三模共处、24 小时跨午夜作息、7 套世界与世界编辑器 0.4、共读跨版本总结提问与行级差分、SOUL.md 保护以及无损搬家旅行箱。
+把 v1.0.0 桌面端全新界面一次讲清：房间活画布与三模共处、24 小时跨午夜作息、7 套世界与世界编辑器 0.4、共读跨版本总结提问与行级差分、SOUL.md 保护以及无损搬家旅行箱。
 
 ### 总览、房间活画布、三模共处与 24h 作息
 
-v0.9.2 桌面端把繁杂的后台运行参数收进了可折叠抽屉，主视觉聚焦在「房间活着的时间感」与顺手接上的对话：
+v1.0.0 桌面端把繁杂的后台运行参数收进了可折叠抽屉，主视觉聚焦在「房间活着的时间感」与顺手接上的对话：
 
 - **总览与房间活画布**：屏幕中央展开带**东窗日光与四季物候变化**的二维居家画布，窗边、书桌、卧榻、餐厨、收音机与书架 6 处热点可直接点击交互；右侧**随身小手机四册收纳**随时记录信件、心事、相册明信片与书签；左右栏展示上一轮问答与最近记住的几句原话（自动去重），顶部一行标明在线状态、运行时长与记忆条目数，底部运行详情默认收起。
 
@@ -828,7 +834,7 @@ v0.9.2 桌面端把繁杂的后台运行参数收进了可折叠抽屉，主视�
 
 - **无损搬家旅行箱备份与恢复**：在「**设置 → 环境与诊断**」（或总览页「迁居旅行箱」卡片）可一键导出自动剥离 API 密钥与本机路径的 `.nyairo-suitcase.zip` 无损搬家旅行箱，**连同双层回忆灯账本、自定义/随机世界切片与迁移损失清单整套带走**，在新电脑导入前自动完成双步安全预检。
 
-- **一键导出脱敏诊断包与原生候选隔离**：遇到奇怪问题需要排查时，打开「**设置 → 环境与诊断**」导出 `diagnose-时间戳.zip`，会自动把所有 `api_key`、`token`、`secret`、`password` 字段打码替换成 `<redacted>` 且不包含私聊库与 `SOUL.md` 正文。若你在并行试用免 WSL 的 `windows-native-v092` 候选分支，它以独立身份 `NyairoNativeCandidate` 运行在 `18642 / 13831 / 18766` 端口，与现有桌面端完全隔离。
+- **一键导出诊断包**：在「**设置 → 环境与诊断**」导出本地 ZIP。压缩包只包含版本与系统信息、组件开关、服务状态计数、文件是否存在、身份是否自定义，以及可解析的会话开始时间。它不包含聊天、会话 ID、人格正文、配置值、请求头、密钥、运行状态正文或原始日志。分享前仍可解压检查内容。
 
 ---
 
@@ -904,7 +910,7 @@ v0.9.2 桌面端把繁杂的后台运行参数收进了可折叠抽屉，主视�
 仓库 `components/world-editor/` 内置了一套焕新升级、支持**深色与浅色双主题切换**的纯本地可视化空间编辑器（只监听本机 `127.0.0.1`，无需联网、不耗模型额度）。你可以直接从桌面端「街区 → 编辑器」标签展开使用，也可以在终端手动启动它：
 
 ```bash
-cd ~/.local/share/nyairo/releases/v0.9.2/components/world-editor
+cd ~/.local/share/nyairo/releases/v1.0.0/components/world-editor
 python3 server.py --port 8766
 ```
 
@@ -918,12 +924,12 @@ python3 server.py --port 8766
 
 ### 免选风貌全随机专属世界与种子生成
 
-在 `v0.9.2` 中，除了按「临海坡道小镇（`coastal_town`）」「山间温泉町（`mountain_town`）」「近郊住宅街（`residential_town`）」「田园农庄（`rural_farming`）」四种主题生成外，打开桌面端「**街区 → 生成新小镇**」已支持**免选风貌的全随机专属世界一键生成**（`procedural` 模式）：无需挑选预设风格，生成器会按随机种子从 **6 种地貌**（海岬坡道、运河水巷、山麓溪谷、铁道驿町、果园台地、林间湖畔）中混搭互补风貌，组合 **4 种异构连通道路网**（星型枢纽、环街回路、长街步道、分岔大道）、**8 类商业店铺**与**多房间住宅**（在卧室之外自动搭配客厅、檐廊、小厨房或书斋角及冷热干湿物态家具），并支持「生成后立即热切换生效」。
+在 `v1.0.0` 中，除了按「临海坡道小镇（`coastal_town`）」「山间温泉町（`mountain_town`）」「近郊住宅街（`residential_town`）」「田园农庄（`rural_farming`）」四种主题生成外，打开桌面端「**街区 → 生成新小镇**」已支持**免选风貌的全随机专属世界一键生成**（`procedural` 模式）：无需挑选预设风格，生成器会按随机种子从 **6 种地貌**（海岬坡道、运河水巷、山麓溪谷、铁道驿町、果园台地、林间湖畔）中混搭互补风貌，组合 **4 种异构连通道路网**（星型枢纽、环街回路、长街步道、分岔大道）、**8 类商业店铺**与**多房间住宅**（在卧室之外自动搭配客厅、檐廊、小厨房或书斋角及冷热干湿物态家具），并支持「生成后立即热切换生效」。
 
 如果你在 Linux / WSL 终端使用，也可以直接调用 `components.worldgen` 指定 `--theme procedural`（或任一主题）与数字种子一键生成确定性专属世界：
 
 ```bash
-REL="$HOME/.local/share/nyairo/releases/v0.9.2"
+REL="$HOME/.local/share/nyairo/releases/v1.0.0"
 cd "$REL"
 # 免选预设风貌，凭种子一键生成全随机专属世界并校验、输出预览地图
 "$REL/vendor/hermes/.venv/bin/python" -m components.worldgen generate \
@@ -1024,7 +1030,7 @@ TA 会返回当前各模块的真实状态：
 在 **Windows 桌面端** 中，街区寻路、室内房间走动与灯具控制已经自动配好（可视化改图教程见 [地图编辑器与世界包](https://nyairo.com/#world-editor)）。如果你使用的是**纯手动命令行安装**，只想单独跑一个轻量只读的位置与姿态服务，可以手动初始化并运行：
 
 ```bash
-REL="$HOME/.local/share/nyairo/releases/v0.9.2"
+REL="$HOME/.local/share/nyairo/releases/v1.0.0"
 PYTHONPATH="$REL:$REL/vendor/hermes" "$REL/vendor/hermes/.venv/bin/python" \
   -m chiyo_bundle.world_read_service init --home "$HOME/.nyairo-world"
 PYTHONPATH="$REL:$REL/vendor/hermes" "$REL/vendor/hermes/.venv/bin/python" \
@@ -1069,7 +1075,7 @@ PYTHONPATH="$REL:$REL/vendor/hermes" "$REL/vendor/hermes/.venv/bin/python" \
 
 ### 升级前先检查与备份
 
-nyairo 把程序装在 `~/.local/share/nyairo`，把你的个人数据（`SOUL.md`、模型密钥、聊天数据库与记忆）单独放在 `~/.nyairo`。正常升级不会改写个人数据，但由于当前 `v0.9.2` 仍处于快速迭代的公开测试阶段，**升级前请先退出正在运行的聊天和网关进程，顺手打个备份包**：
+nyairo 把程序装在 `~/.local/share/nyairo`，把你的个人数据（`SOUL.md`、模型密钥、聊天数据库与记忆）单独放在 `~/.nyairo`。正常升级不会改写个人数据，但由于当前 `v1.0.0` 已进入正式稳定版阶段，**升级前请先退出正在运行的聊天和网关进程，顺手打个备份包**：
 
 ```bash
 tar -czf "$HOME/nyairo-backup-$(date +%Y%m%d-%H%M%S).tar.gz" -C "$HOME" .nyairo
@@ -1085,10 +1091,10 @@ tar -czf "$HOME/nyairo-backup-$(date +%Y%m%d-%H%M%S).tar.gz" -C "$HOME" .nyairo
 nyairo update --check
 ```
 
-确认要升级时（公开测试版频道需指定版本号，例如 `v0.9.2`），运行：
+默认 `candidate` 频道包含公开候选版与稳定版。只跟随稳定版时运行 `nyairo update --channel stable`。固定升级到 `v1.0.0` 时，运行：
 
 ```bash
-nyairo update --version v0.9.2
+nyairo update --version v1.0.0
 ```
 
 程序会自动下载官方压缩包、核对 SHA256 与文件清单、配好新版环境并切换入口。
@@ -1138,13 +1144,13 @@ tar -tzf "$bkp" >/dev/null && echo "备份包完整性检查通过：$bkp"
 
 ### 现阶段换新电脑怎么迁数据
 
-当前 `v0.9.2` 已支持导出自动剥离 API 密钥与本机路径的无损搬家旅行箱（`.nyairo-suitcase.zip`）：在桌面端打开「**设置 → 环境与诊断**」（或总览页「迁居旅行箱」卡片），点击「**导出便携旅行箱 (.nyairo-suitcase.zip)**」，程序会将双层回忆灯账本、随笔作品、起居进度**连同当前自定义/随机世界切片与一份透明的「迁移损失清单」整套打包带走**；换到新电脑装好后，在同一入口点击「**选择旅行箱文件导入恢复**」（自动执行双步安全预检）并重填模型密钥即可。
+当前 `v1.0.0` 已支持导出自动剥离 API 密钥与本机路径的无损搬家旅行箱（`.nyairo-suitcase.zip`）：在桌面端打开「**设置 → 环境与诊断**」（或总览页「迁居旅行箱」卡片），点击「**导出便携旅行箱 (.nyairo-suitcase.zip)**」，程序会将双层回忆灯账本、随笔作品、起居进度**连同当前自定义/随机世界切片与一份透明的「迁移损失清单」整套打包带走**；换到新电脑装好后，在同一入口点击「**选择旅行箱文件导入恢复**」（自动执行双步安全预检）并重填模型密钥即可。
 
 如果你想连同本机密钥文件与网关白名单做底层整目录拷贝迁移，也可以按下面四步手动迁过去：
 
 1. 在**旧电脑**上彻底退出 nyairo 和网关进程，按上面的命令把 `~/.nyairo` 打包成 `.tar.gz`；
 
-2. 在**新电脑**上先装好相同版本（`v0.9.2`）的 nyairo，先不要启动网关；
+2. 在**新电脑**上先装好相同版本（`v1.0.0`）的 nyairo，先不要启动网关；
 
 3. 通过 U 盘或局域网把备份包传到新电脑（WSL 环境），解压覆盖到新电脑的 `~/.nyairo`；
 
@@ -1175,7 +1181,7 @@ rm -rf "$HOME/.nyairo" "$HOME/.local/share/nyairo" "$HOME/.local/state/nyairo" "
 
 ### 安装时弹出「Windows 已保护你的电脑」(SmartScreen)
 
-独立开源构建包暂未购买商业 EV 代码签名证书，第一次运行 `nyairo-0.9.2-setup.exe` 时 Windows SmartScreen 会显示常规未签名提醒。先点弹窗里的「**更多信息**」，核对应用名与官网公布的 `SHA256` 指纹一致后，再点右下角出现的「**仍要运行**」即可继续安装（双面板矢量示意图见 [在 Windows 上安装 · SmartScreen 两步放行图解](https://nyairo.com/#windows-smartscreen)）。
+独立开源构建包暂未购买商业 EV 代码签名证书，第一次运行 `nyairo-1.0.0-setup.exe` 时 Windows SmartScreen 会显示常规未签名提醒。先点弹窗里的「**更多信息**」，核对应用名与官网公布的 `SHA256` 指纹一致后，再点右下角出现的「**仍要运行**」即可继续安装（双面板矢量示意图见 [在 Windows 上安装 · SmartScreen 两步放行图解](https://nyairo.com/#windows-smartscreen)）。
 
 ### 敲 nyairo 提示找不到命令 / WSL 打不开
 
@@ -1229,9 +1235,9 @@ WantedBy=multi-user.target
 
 ## 19 · 已完成与未完成清单
 
-不画饼、不掺水：一页看清当前 v0.9.2 公开测试版哪些已经能用、哪些要手动开、哪些是有意保持的边界与后续规划。
+不画饼、不掺水：一页看清当前 v1.0.0 稳定版哪些已经能用、哪些要手动开、哪些是有意保持的边界与后续规划。
 
-### 已经跑通、直接可用的功能（v0.9.2）
+### 已经跑通、直接可用的功能（v1.0.0）
 
 - **双层回忆灯与本地长期记忆闭环**：跨会话自动沉淀重要事实进本机 SQLite，双层回忆灯严格保护原始记录零篡改，支持 `/chiyo_memory list` 查看、`correct` 纠错与 `delete` 停止召回。
 
@@ -1247,7 +1253,7 @@ WantedBy=multi-user.target
 
 - **五幕愿望主线与荒地演化**：支持开放抽屉三层愿望五幕推进（诱惑/预算仲裁、店主心头好交换、秘密据点与传家纪念物、不重复季节巡回）及荒地生长演化。
 
-- **多端入口（含纯 Windows 原生候选分支）**：官网默认提供免管理员 Windows 原生桌面端（`nyairo-0.9.2-setup.exe`）、Linux / WSL 命令行，支持手机微信扫码直连与 Telegram 机器人绑定；同时在双仓库 `windows-native-v092` 分支提供免 WSL 2 的纯 Windows 原生候选运行时（`NyairoNativeCandidate` 独立目录与端口 `18642 / 13831 / 18766` 并行隔离，支持单向只读接管原 WSL 档案）。
+- **多端入口**：提供免管理员 Windows 原生桌面端（`nyairo-1.0.0-setup.exe`）、Linux / WSL 命令行，支持手机微信扫码直连与 Telegram 机器人绑定。
 
 - **平滑升级与回滚**：支持 `nyairo update` 整包更新与 `--rollback` 保留新聊天记录回退。
 
@@ -1277,13 +1283,13 @@ WantedBy=multi-user.target
 
 ### 发行包来源与验证说明
 
-当前公开测试版源码与校验压缩包均发布在 [GitHub Releases v0.9.2](https://github.com/L1AN929/nyairo/releases/tag/v0.9.2)，Windows 默认桌面安装器由官网同源分发并附 SHA256 校验文件；免 WSL 纯 Windows 原生候选代码托管在双仓库 `windows-native-v092` 分支。历史版本（`v0.9.1`、`v0.9.0`、`v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3` 等）保留原样供对比或回退。各版本具体跑过哪些测试、没跑哪些测试，详见 [测试范围与发行说明](https://nyairo.com/#testing)。
+当前稳定版源码与校验压缩包均发布在 [GitHub Releases v1.0.0](https://github.com/L1AN929/nyairo/releases/tag/v1.0.0)，Windows 桌面安装器由官网同源分发并附 SHA256 校验文件。历史版本（`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3` 等）保留原样供对比或回退。各版本具体跑过哪些测试、没跑哪些测试，详见 [测试范围与发行说明](https://nyairo.com/#testing)。
 
 ---
 
 ## 20 · 未来规划：我们在做与想做的事
 
-当前公开测试版 v0.9.2 已实装房间活画布、三模共处、24 小时跨午夜起居、五幕愿望主线、荒地演化、世界编辑器 0.4 与 50k 预算前检，同时已推出纯 Windows 免 WSL 原生候选分支（`windows-native-v092`）。这里如实写清我们的防打扰边界与下一步规划。
+当前稳定版 v1.0.0 已实装个人手艺本与换模型对照、深度自主与房间五项档案，并延续免选风貌的全随机专属世界一键生成、12 类店铺自由点单与无损搬家旅行箱。这里如实写清我们坚守的防打扰边界，以及接下来的零配置初遇引导、跨季节律与世界分享规划。
 
 ### 做这个项目的初衷
 
@@ -1346,9 +1352,9 @@ WantedBy=multi-user.target
 
 - 接通按路网距离计时的移动工具，并打通手机微信私聊。
 
-### 走过的路 · 连续日常与桌面端 (v0.3 – v0.9.2)
+### 走过的路 · 连续日常与桌面端 (v0.3 – v1.0.0)
 
-从 `v0.3.0` 到现在的 `v0.9.2`，一步步把空间动作补成了连贯的起居日常：
+从 `v0.3.0` 到现在的 `v1.0.0`，一步步把空间动作补成了连贯的起居日常：
 
 - 实现多段连贯寻路、半路暂停续走、多任务挂起恢复与跨天街区见闻；
 
@@ -1436,7 +1442,7 @@ nyairo 公开仓库新增的自研代码（含记忆账本、虚拟世界与身�
 
 - 公开仓库分拆为后端与核心引擎 [github.com/L1AN929/nyairo](https://github.com/L1AN929/nyairo) 与 Windows 桌面端 [github.com/L1AN929/nyairo-desktop](https://github.com/L1AN929/nyairo-desktop)（均采用 Apache-2.0 协议），只收录程序源码、中性模板、测试与文档，绝不包含任何个人聊天库、私钥或内部服务器地址。
 
-- 普通用户安装与升级始终以固定的 **GitHub Release 标签**（当前为 `v0.9.2`）及校验包为准，不直接拉取开发中的分支，以免装到半成品。
+- 普通用户安装与升级始终以固定的 **GitHub Release 标签**（当前为 `v1.0.0`）及校验包为准，不直接拉取开发中的分支，以免装到半成品。
 
 ### 许可证署名细节
 

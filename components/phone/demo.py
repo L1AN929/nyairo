@@ -9,12 +9,13 @@
   绝不覆盖、绝不重置、绝不每天补发。
 * ``serve_instance(root, ...)`` —— 起自己的两个子进程（Supply owner、WorldBodyService 且
   显式 ``CHIYO_WORLD_LOCAL_OWNER_PHONE=chiyo``），再绑定 loopback HTTP。退出只停**自己的**
-  pid；socket/数据/日志都留在根里。
+  pid；数据/日志留在实例根，socket 留在其有效运行目录。
 
 物理文件从不删除（不做 ``rmtree``/``unlink`` 清理）；临时写盘用 ``.tmp`` + ``os.replace``。
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -290,16 +291,60 @@ def _child_environment(extra: Mapping[str, str]) -> dict[str, str]:
     return environment
 
 
+def _private_socket_directory(path: Path, *, create: bool) -> bool:
+    if create:
+        try:
+            path.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o700):
+        raise PhoneDemoError("SOCKET_DIRECTORY_UNSAFE:%s" % path)
+    return True
+
+
+def short_socket_directory(run_dir: Path, *, create: bool = True) -> Optional[Path]:
+    """Stable per-user/per-instance directory, recreated after temporary-file expiry."""
+
+    user_dir = Path("/tmp") / ("nyairo-%d" % os.geteuid())
+    identity = hashlib.sha256(os.fsencode(run_dir.resolve())).hexdigest()[:24]
+    target = user_dir / identity
+    if not _private_socket_directory(user_dir, create=create):
+        return None
+    if not _private_socket_directory(target, create=create):
+        return None
+    return target
+
+
+def world_socket_directory(world_home: Path) -> Path:
+    run_dir = world_home / "run"
+    if os.name == "posix" and len(os.fsencode(run_dir / "gateway.sock")) > 103:
+        return short_socket_directory(run_dir)
+    return run_dir
+
+
 def supply_socket_for(root: Path, generation: str) -> Path:
     """One socket path per serve generation.
 
     A restart must not need to remove (or steal) the previous run's socket: a new generation gets
-    a brand-new name under the same data root, and the old socket file stays exactly where it is.
+    a brand-new name. Long data roots use a private short runtime directory.
     """
 
-    if not generation or not re.match(r"^[A-Za-z0-9._-]{1,64}$", generation):
+    if not generation or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", generation):
         raise PhoneDemoError("SUPPLY_GENERATION_INVALID")
-    return root / "run" / ("supply-%s.sock" % generation)
+    path = root / "run" / ("supply-%s.sock" % generation)
+    if os.name != "posix" or len(os.fsencode(path)) <= 103:
+        return path
+    run_dir = short_socket_directory(root / "run")
+    path = run_dir / path.name
+    if len(os.fsencode(path)) > 103:
+        identity = hashlib.sha256(generation.encode("ascii")).hexdigest()[:24]
+        path = run_dir / ("supply-%s.sock" % identity)
+    return path
 
 
 def _supply_child(root: Path, *, writer_instance: str, generation: str) -> ChildService:
@@ -524,7 +569,7 @@ def _world_child(root: Path, instance: Mapping[str, Any], *,
                     "--clock-domain", str(clock_domain or ""),
                     "--clock-run-id", str(clock_run_id or "")]
     child = ChildService("world", command, root / "logs" / "world.log", environment)
-    child.socket_path = world_home / "run" / "gateway.sock"
+    child.socket_path = world_socket_directory(world_home) / "gateway.sock"
     child.tick_seconds = float(tick_seconds)
     return child
 
@@ -1112,7 +1157,7 @@ def _instance_payload(root: Path, prepared: Mapping[str, Any], *,
         "s03_claims_subject": str(data.get("subject_id") or ""),
         "reading_artifact_id": data.get("reading_artifact_id"),
         "work_artifact_id": str(data.get("work_artifact_id") or ""),
-        "world_body_socket": str(world_home / "run" / "gateway.sock"),
+        "world_body_socket": str(world_socket_directory(world_home) / "gateway.sock"),
         "economy_state": str(prepared.get("economy_state")
                              or world_home / "state" / "world_property_economy.json"),
         "capabilities": str(world_home / "state" / "world_object_capabilities.json"),
@@ -1220,14 +1265,13 @@ def serve_instance(
         # Narrow retention: a previous generation's sockets are *renamed* aside (never deleted),
         # so the World service binds a fresh path without P/W unlinking anything.
         for name in ("gateway.sock", "control.sock"):
-            moved = retire_socket(world_home / "run" / name, generation)
+            moved = retire_socket(world_socket_directory(world_home) / name, generation)
             if moved is not None:
                 retired.append(str(moved))
         supply.start()
         world.start()
         socket_path = Path(str(supply.socket_path))
-        gateway = Path(str(instance.get("world_body_socket")
-                           or world_home / "run" / "gateway.sock"))
+        gateway = world.socket_path
         if not supply.wait_ready(socket_path, timeout=ready_timeout, probe="supply"):
             raise PhoneDemoError("CHILD_SERVICE_TIMEOUT:supply")
         if not world.wait_ready(gateway, timeout=ready_timeout, probe="gateway"):
@@ -1239,6 +1283,7 @@ def serve_instance(
         live_instance = dict(instance)
         live_instance["supply_socket"] = str(socket_path)
         live_instance["supply_generation"] = generation
+        live_instance["world_body_socket"] = str(gateway)
         phone_service.write_instance(root_path, live_instance)
 
         # Same effective switches as the child above: the facade and the owner it started cannot

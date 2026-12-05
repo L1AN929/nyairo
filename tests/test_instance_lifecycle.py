@@ -56,5 +56,20 @@ class InstanceLifecycleTests(unittest.TestCase):
             self.assertFalse((state/'memory-controls.sqlite').exists())
             self.assertFalse((state/'memory/evidence.sqlite').exists())
 
+    def test_close_releases_memory_recall_connection(self):
+        from chiyo_bundle.instance import Instance
+        environment={'CHIYO_MODEL_API_KEY':'unused-offline','CHIYO_MODEL':'offline-model',
+            'CHIYO_MODEL_BASE_URL':'https://example.invalid/v1'}
+        with tempfile.TemporaryDirectory() as temp:
+            instance=Instance(Path(temp)/'state',owner='fixture-owner',memory=True,
+                environment=environment)
+            try:
+                connection=instance.native.m37_resolver._adapter.store.conn
+                self.assertEqual(connection.execute('SELECT 1').fetchone()[0],1)
+            finally:
+                instance.close()
+            with self.assertRaises(sqlite3.ProgrammingError):connection.execute('SELECT 1')
+            instance.close()
+
 
 if __name__=='__main__':unittest.main()

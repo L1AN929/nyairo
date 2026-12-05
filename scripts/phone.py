@@ -191,6 +191,10 @@ def cmd_owner_world(argv: list[str]) -> int:
     except wcfg.ConfigError as exc:
         sys.stderr.write("world-body config refused: %s\n" % exc)
         return EXIT_USAGE
+    from dataclasses import replace
+    from components.phone import demo
+
+    config = replace(config, socket_dir_override=demo.world_socket_directory(config.world_home))
     clock = None
     if str(args.business_clock or "").strip():
         # 同一个域：缺文件/损坏/域不匹配一律拒绝启动，绝不悄悄退回系统墙钟。
