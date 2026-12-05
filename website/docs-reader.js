@@ -424,7 +424,7 @@ const I18N = {
         group: 'よく読まれるガイド',
         icon: 'section',
         docKey: 'changelog',
-        title: 'v0.9.2 リリースノートと更新内容',
+        title: 'v1.0.1 リリースノートと更新内容',
         summary: '24時間生活リズム、5幕の願望、進化する空き地、50k事前上限の更新内容',
         ctaLabel: '更新内容へ移動 →',
         badge: 'NEW',
