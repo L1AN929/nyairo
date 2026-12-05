@@ -14023,7 +14023,7 @@
     "website/en/docs/windows/index.html": "146d0f55ac6a86bf953c93345a78f9f8ccbc9b58244fd3e0c8b7e830db828d32",
     "website/en/docs/world-editor/index.html": "b3daaa5976a7d0ac2a36bb78f1473b42be018b925352fb6c4bfeffbb756c8745",
     "website/en/index.html": "c8111f48b0a0d8f9574ca0651d188a74d801b77e8c05e66b90999a53e0996a70",
-    "website/index.html": "c8d4b971ad8a45322cd0fc7bddbcba3baed3af96e2b9b5fa599ca617beb43ac8",
+    "website/index.html": "82168e623579303797ef9782cc9d87eb5606bcc898bb227537f7ef90e3de6591",
     "website/ink-v3.html": "db4c2baf06ee85bb387d67ff6ec7ec2b8fb795d9cee3a32ddaac4e02b67f5f3b",
     "website/ink.html": "831d0e8cb5f8f722a0ed584c356fbc210c8720b8f8bc333923c44a1729e9ab65",
     "website/install.sh": "a764e7f6594e172c17c2e99834e5ba9d329d7096bf99093e74cbc0be30649bf4",
@@ -14077,6 +14077,6 @@
   "schema": "chiyo/source-release@1",
   "status": "SOURCE_REVIEWED_TARGETED_TESTS_PASSED",
   "tree_recipe": "SHA256(sorted UTF-8 lines: sha256 + two spaces + POSIX relative path + LF); MANIFEST.json excluded",
-  "tree_sha256": "12afe277335a3bf8231b802fb2183e82c0ac1dac70fb89f23fa8cdcb9157f629",
+  "tree_sha256": "66b8fe260000896fa6d7c83b6fb5d4fd07d1eead39cfe49ce51b3165ac8182a3",
   "version": "1.0.1"
 }
