@@ -120,7 +120,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v0.9.2</span>
+            <span class="brand-tag font-mono">v1.0.0</span>
           </span>
         </a>
 
@@ -483,7 +483,7 @@
 
         <article class="markdown-body">
           <h2 id="tb-smartscreen">安装时弹出「Windows 已保护你的电脑」(SmartScreen)</h2>
-<p>独立开源构建包暂未购买商业 EV 代码签名证书，第一次运行 <code>nyairo-0.9.2-setup.exe</code> 时 Windows SmartScreen 会显示常规未签名提醒。先点弹窗里的「<strong>更多信息</strong>」，核对应用名与官网公布的 <code>SHA256</code> 指纹一致后，再点右下角出现的「<strong>仍要运行</strong>」即可继续安装（双面板矢量示意图见 <a href="../windows/#windows-smartscreen">在 Windows 上安装 · SmartScreen 两步放行图解</a>）。</p>
+<p>独立开源构建包暂未购买商业 EV 代码签名证书，第一次运行 <code>nyairo-1.0.0-setup.exe</code> 时 Windows SmartScreen 会显示常规未签名提醒。先点弹窗里的「<strong>更多信息</strong>」，核对应用名与官网公布的 <code>SHA256</code> 指纹一致后，再点右下角出现的「<strong>仍要运行</strong>」即可继续安装（双面板矢量示意图见 <a href="../windows/#windows-smartscreen">在 Windows 上安装 · SmartScreen 两步放行图解</a>）。</p>
 
 <h2 id="tb-0">敲 nyairo 提示找不到命令 / WSL 打不开</h2>
 <ul>
@@ -507,7 +507,7 @@
 <h2 id="tb-3">Telegram 报 409 / QQ 不回话 / 怎么挂后台常驻</h2>
 <ul>
 <li><strong>Telegram 报 <code>409 Conflict: terminated by other getUpdates request</code></strong>：说明同一个机器人 Token 被两个网关进程同时连上了（比如桌面端后台跑着一个，你又在终端敲了一次 <code>nyairo gateway run</code>）。停掉多余的那个窗口立刻恢复正常。</li>
-<li><strong>QQ 机器人显示已连接，但发私聊没反应</strong>：检查两点——一是配置文件里的键名必须叫 <code>qqbot</code>（写成 <code>qq</code> 会被忽略）；二是必须在桌面端「谁可以跟 TA 说话」或 <code>chiyo/config.json</code> 的 <code>gateway_bindings.qqbot</code> 里勾选放行你的私聊会话（详见 <a href="../telegram/#qqbot-setup">QQ 接入避坑点</a>）。若仍无法定位，可在桌面端「设置 → 环境与诊断」一键导出已脱敏的诊断包排查。</li>
+<li><strong>QQ 机器人显示已连接，但发私聊没反应</strong>：检查两点——一是配置文件里的键名必须叫 <code>qqbot</code>（写成 <code>qq</code> 会被忽略）；二是必须在桌面端「谁可以跟 TA 说话」或 <code>chiyo/config.json</code> 的 <code>gateway_bindings.qqbot</code> 里勾选放行你的私聊会话（详见 <a href="../telegram/#qqbot-setup">QQ 接入避坑点</a>）。若仍无法定位，可导出诊断包，并在分享前解压检查内容。</li>
 <li><strong>在 Linux 服务器上开机自启常驻</strong>：如果你把 nyairo 部署在常开的 Linux 主机上，可以写一个 <code>systemd</code> 服务文件 <code>/etc/systemd/system/nyairo-gateway.service</code>（把里面的 <code>你的用户名</code> 换成实际 Linux 账号名）：</li>
 </ul>
 <div class="code-block"><div class="code-header"><span>ini</span><button class="copy-btn" type="button">复制</button></div><pre><code>[Unit]

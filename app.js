@@ -3520,16 +3520,16 @@ function initCommandPalette() {
     {
       group: '快捷操作',
       icon: 'download',
-      title: '下载 Windows 桌面客户端 (v0.9.2 · 6.2 MB)',
-      summary: '直接获取 nyairo-0.9.2-setup.exe 安装包（免管理员权限）',
+      title: '下载 Windows 桌面客户端 (v1.0.0 · 6.3 MB)',
+      summary: '直接获取 nyairo-1.0.0-setup.exe 安装包（免管理员权限）',
       detail: '双击即可完成的原生 Windows 图形桌面端，内置首次引导、SmartScreen 放行说明，以及与本机 AI 伙伴的日常聊天与出行面板。',
-      metaPills: ['v0.9.2', '约 6.2 MB', '免管理员权限', 'Windows 10 / 11'],
+      metaPills: ['v1.0.0', '约 6.3 MB', '免管理员权限', 'Windows 10 / 11'],
       ctaLabel: '立即下载安装包 →',
       badge: '下载',
       run: () => {
         const a = document.createElement('a');
-        a.href = 'downloads/nyairo-0.9.2-setup.exe';
-        a.download = 'nyairo-0.9.2-setup.exe';
+        a.href = 'downloads/nyairo-1.0.0-setup.exe';
+        a.download = 'nyairo-1.0.0-setup.exe';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -3635,11 +3635,11 @@ function initCommandPalette() {
       group: '常用文档',
       icon: 'section',
       docKey: 'changelog',
-      title: 'v0.9.2 版本动态与更新说明',
+      title: 'v1.0.0 版本动态与更新说明',
       summary: '查看 24 小时自主起居、五幕愿望主线、荒地演化与 50k 预算前检说明',
       ctaLabel: '跳至更新说明 →',
       badge: 'NEW',
-      href: '#changelog-v0-9-2'
+      href: '#changelog-v1-0-0'
     },
     {
       group: '常用文档',
@@ -4510,15 +4510,15 @@ function initWeeklyReleaseCountdown() {
   const progLabel = document.getElementById('rcb-progress-label');
   if (!pill && !bar) return;
 
-  let latestVersion = (bar && bar.getAttribute('data-latest-version')) || '0.9.2';
-  let releasedDate = (bar && bar.getAttribute('data-released-date')) || '2026-11-30';
+  let latestVersion = (bar && bar.getAttribute('data-latest-version')) || '1.0.0';
+  let releasedDate = (bar && bar.getAttribute('data-released-date')) || '2026-12-05';
 
   const pad2 = n => String(n).padStart(2, '0');
   let timerId = null;
 
   function render() {
     const s = computeWeeklyReleaseState(Date.now(), releasedDate);
-    const verTag = `v${String(latestVersion || '0.9.2').replace(/^v+/i, '')}`;
+    const verTag = `v${String(latestVersion || '1.0.0').replace(/^v+/i, '')}`;
     const hh = pad2(s.hours);
     const mm = pad2(s.mins);
     const ss = pad2(s.secs);
@@ -4527,12 +4527,12 @@ function initWeeklyReleaseCountdown() {
       pill.classList.toggle('is-release-day', s.isReleaseDay);
       if (pillLabel) {
         pillLabel.textContent = s.mode === 'released_today'
-          ? '新版本上线'
+          ? '版本信息'
           : (s.mode === 'shipping' ? '周日发版日' : '每周日更新');
       }
       if (pillTimer) {
         pillTimer.textContent = s.mode === 'released_today'
-          ? '今日已发布'
+          ? '版本信息'
           : (s.mode === 'shipping' ? '新版本发布中' : `${s.days}天 ${hh}:${mm}:${ss}`);
       }
     }
@@ -4541,12 +4541,12 @@ function initWeeklyReleaseCountdown() {
       bar.classList.toggle('is-release-day', s.isReleaseDay);
       if (liveBadge) {
         liveBadge.textContent = s.mode === 'released_today'
-          ? `${verTag} 今日已发布`
-          : '今日发版 · 新版本上线中';
+          ? `${verTag} 版本信息`
+          : '今日发版 · 版本信息中';
       }
       if (sub) {
         sub.textContent = s.mode === 'released_today'
-          ? `${verTag} 已于今日发布 · 下次预计更新 ${s.targetMonth}月${s.targetDay}日 14:00（北京时间）`
+          ? `${verTag} 版本信息 · 下次预计更新 ${s.targetMonth}月${s.targetDay}日 14:00（北京时间）`
           : (s.mode === 'shipping'
             ? '今日发版日 · 新版本整理发布中，稍后刷新即可获取'
             : `下次预计更新 · ${s.targetMonth}月${s.targetDay}日 14:00（北京时间）`);
@@ -4558,7 +4558,7 @@ function initWeeklyReleaseCountdown() {
       if (fillEl) fillEl.style.width = `${s.progressPct.toFixed(1)}%`;
       if (progLabel) {
         progLabel.textContent = s.mode === 'released_today'
-          ? '本周打磨进度 · 100%（已发布）'
+          ? '本周版本信息'
           : (s.mode === 'shipping'
             ? '本周打磨进度 · 100%（发版中）'
             : `本周打磨进度 · ${Math.round(s.progressPct)}%`);

@@ -120,7 +120,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v0.9.2</span>
+            <span class="brand-tag font-mono">v1.0.0</span>
           </span>
         </a>
 
@@ -483,7 +483,7 @@
 
         <article class="markdown-body">
           <h2 id="tb-smartscreen">インストール時に「Windows によって PC が保護されました」(SmartScreen) が表示される</h2>
-<p>有償の商用 EV コード署名証明書を持たない独立系オープンソースビルドのため、<code>nyairo-0.9.2-setup.exe</code> を初めて実行すると Windows SmartScreen の標準的な未署名警告が表示されます。まずダイアログ内の「<strong>詳細情報</strong>」をクリックし、アプリ名と公式サイトで公開されている <code>SHA256</code> ハッシュが一致することを確認したうえで、右下に現れる「<strong>実行</strong>」をクリックしてインストールを進めてください（2パネルのベクター図解は <a href="../windows/#windows-smartscreen">Windows へのインストール · SmartScreen 通過の2ステップ図解</a> をご覧ください）。</p>
+<p>有償の商用 EV コード署名証明書を持たない独立系オープンソースビルドのため、<code>nyairo-1.0.0-setup.exe</code> を初めて実行すると Windows SmartScreen の標準的な未署名警告が表示されます。まずダイアログ内の「<strong>詳細情報</strong>」をクリックし、アプリ名と公式サイトで公開されている <code>SHA256</code> ハッシュが一致することを確認したうえで、右下に現れる「<strong>実行</strong>」をクリックしてインストールを進めてください（2パネルのベクター図解は <a href="../windows/#windows-smartscreen">Windows へのインストール · SmartScreen 通過の2ステップ図解</a> をご覧ください）。</p>
 
 <h2 id="tb-0">nyairo コマンドが見つからない / WSL が開かない</h2>
 <ul>
@@ -507,7 +507,7 @@
 <h2 id="tb-3">Telegram の 409 エラー / QQ が返信しない / バックグラウンド常駐の方法</h2>
 <ul>
 <li><strong>Telegram で <code>409 Conflict: terminated by other getUpdates request</code> が発生する</strong>：同じ Bot Token に対して2つのゲートウェイプロセスが同時に接続している状態です（たとえばデスクトップ版のバックグラウンドで1つ動いているのに、さらにターミナルで <code>nyairo gateway run</code> を実行したなど）。重複している側のウィンドウを停止すればすぐ正常に戻ります。</li>
-<li><strong>QQ Bot は接続済みと表示されるのに、DM（個人チャット）に反応しない</strong>：2点確認してください。1つ目は設定ファイルのキー名が必ず <code>qqbot</code> であることです（<code>qq</code> と書くと無視されます）。2つ目はデスクトップ版の「誰と会話できるか」パネル、または <code>chiyo/config.json</code> の <code>gateway_bindings.qqbot</code> でご自身の DM セッションを許可リストに追加することです（詳細は <a href="../telegram/#qqbot-setup">QQ 連携の落とし穴と注意点</a> をご覧ください）。それでも原因が特定できない場合は、デスクトップ版の「設定 → 環境と診断」から匿名化済み診断パックをワンクリックで書き出して原因を切り分けられます。</li>
+<li><strong>QQ Bot は接続済みと表示されるのに、DM（個人チャット）に反応しない</strong>：2点確認してください。1つ目は設定ファイルのキー名が必ず <code>qqbot</code> であることです（<code>qq</code> と書くと無視されます）。2つ目はデスクトップ版の「誰と会話できるか」パネル、または <code>chiyo/config.json</code> の <code>gateway_bindings.qqbot</code> でご自身の DM セッションを許可リストに追加することです（詳細は <a href="../telegram/#qqbot-setup">QQ 連携の落とし穴と注意点</a> をご覧ください）。それでも原因が特定できない場合は、デスクトップ版の「設定 → 環境と診断」から診断パックを書き出せます。ZIP に入るのは、バージョン、モジュールの有効状態、サービス状態の件数、ファイルの有無、名前と人格のカスタマイズ状態、および解析できたセッション開始時刻などの状態概要です。設定値、会話、人格本文、生ログは含まれません。共有前に ZIP を解凍して内容を確認してください。</li>
 <li><strong>Linux サーバー上で OS 起動時に自動起動・常駐させる</strong>：常時稼働する Linux ホストに nyairo をデプロイしている場合は、<code>systemd</code> サービスファイル <code>/etc/systemd/system/nyairo-gateway.service</code> を作成できます（中の <code>ユーザー名</code> は実際の Linux アカウント名に置き換えてください）：</li>
 </ul>
 <div class="code-block"><div class="code-header"><span>ini</span><button class="copy-btn" type="button">コピー</button></div><pre><code>[Unit]
