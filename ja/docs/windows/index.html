@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Windows へのインストール（デスクトップ版 + WSL 2 / ネイティブ候補） · nyairo ドキュメント</title>
-  <meta name="description" content="管理者権限不要の公式 v1.0.0 デスクトップ版（SmartScreen 2 ステップ図解＋WSL 2 自動構築付き）に加え、WSL 不要の windows-native-v092 並行検証手順をまとめています。">
+  <meta name="description" content="管理者権限不要の公式 v1.0.1 デスクトップ版（SmartScreen 2 ステップ図解＋WSL 2 自動構築付き）に加え、WSL 不要の windows-native-v092 並行検証手順をまとめています。">
   <meta name="author" content="nyairo contributors">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
   <link rel="canonical" href="https://nyairo.com/ja/docs/windows/">
@@ -16,13 +16,13 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="nyairo">
   <meta property="og:title" content="Windows へのインストール（デスクトップ版 + WSL 2 / ネイティブ候補） · nyairo ドキュメント">
-  <meta property="og:description" content="管理者権限不要の公式 v1.0.0 デスクトップ版（SmartScreen 2 ステップ図解＋WSL 2 自動構築付き）に加え、WSL 不要の windows-native-v092 並行検証手順をまとめています。">
+  <meta property="og:description" content="管理者権限不要の公式 v1.0.1 デスクトップ版（SmartScreen 2 ステップ図解＋WSL 2 自動構築付き）に加え、WSL 不要の windows-native-v092 並行検証手順をまとめています。">
   <meta property="og:url" content="https://nyairo.com/ja/docs/windows/">
   <meta property="og:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <meta property="og:locale" content="ja_JP">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Windows へのインストール（デスクトップ版 + WSL 2 / ネイティブ候補） · nyairo ドキュメント">
-  <meta name="twitter:description" content="管理者権限不要の公式 v1.0.0 デスクトップ版（SmartScreen 2 ステップ図解＋WSL 2 自動構築付き）に加え、WSL 不要の windows-native-v092 並行検証手順をまとめています。">
+  <meta name="twitter:description" content="管理者権限不要の公式 v1.0.1 デスクトップ版（SmartScreen 2 ステップ図解＋WSL 2 自動構築付き）に加え、WSL 不要の windows-native-v092 並行検証手順をまとめています。">
   <meta name="twitter:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <script type="application/ld+json">
 {
@@ -31,7 +31,7 @@
     {
       "@type": "TechArticle",
       "headline": "Windows へのインストール（デスクトップ版 + WSL 2 / ネイティブ候補）",
-      "description": "管理者権限不要の公式 v1.0.0 デスクトップ版（SmartScreen 2 ステップ図解＋WSL 2 自動構築付き）に加え、WSL 不要の windows-native-v092 並行検証手順をまとめています。",
+      "description": "管理者権限不要の公式 v1.0.1 デスクトップ版（SmartScreen 2 ステップ図解＋WSL 2 自動構築付き）に加え、WSL 不要の windows-native-v092 並行検証手順をまとめています。",
       "url": "https://nyairo.com/ja/docs/windows/",
       "inLanguage": "ja",
       "dateModified": "2026-12-04",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../../style.css?v=20261204-v092-76">
+  <link rel="stylesheet" href="../../../style.css?v=20261205-v101-1">
   <link rel="icon" href="../../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../../assets/favicon-16.png">
@@ -120,7 +120,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v1.0.0</span>
+            <span class="brand-tag font-mono">v1.0.1</span>
           </span>
         </a>
 
@@ -471,7 +471,7 @@
             <span class="doc-meta-pill">読了目安 約 12 分 · 5 項目</span>
           </div>
           <h1 class="page-title">Windows へのインストール（デスクトップ版 + WSL 2 / ネイティブ候補）</h1>
-          <p class="page-summary">管理者権限不要の公式 v1.0.0 デスクトップ版（SmartScreen 2 ステップ図解＋WSL 2 自動構築付き）に加え、WSL 不要の windows-native-v092 並行検証手順をまとめています。</p>
+          <p class="page-summary">管理者権限不要の公式 v1.0.1 デスクトップ版（SmartScreen 2 ステップ図解＋WSL 2 自動構築付き）に加え、WSL 不要の windows-native-v092 並行検証手順をまとめています。</p>
         </header>
 
         <details class="mobile-toc-bar">
@@ -485,9 +485,9 @@
           <h2 id="windows-desktop">方法 1：Windows デスクトップクライアント（推奨）</h2>
 <p>Windows 10 / 11 をご利用の方は、ネイティブのデスクトップ版をそのまま導入できます（約 6.3 MB・現在のユーザー領域にインストールされるため管理者権限は不要です）：</p>
 <ol>
-<li>インストーラーをダウンロード：<a href="../../downloads/nyairo-1.0.0-setup.exe" download="nyairo-1.0.0-setup.exe"><strong>nyairo-1.0.0-setup.exe</strong></a>（SHA256：<code>878d3e5bc69662cd0d36cf30b2a693a02f76e50b49a8efc274422abd3eb86867</code>）。</li>
+<li>インストーラーをダウンロード：<a href="../../downloads/nyairo-1.0.1-setup.exe" download="nyairo-1.0.1-setup.exe"><strong>nyairo-1.0.1-setup.exe</strong></a>（SHA256：<code>345fc4f95936de18ca1de8eb542d782b4f1bb24a47f0bfd4929f56fc914274c7</code>）。</li>
 <li>ダブルクリックしてインストールを完了し、<strong>nyairo</strong> を起動します（初回起動時に SmartScreen の警告が出た場合は、下の 2 ステップ図解どおり「詳細情報 → 実行」をクリックしてください）。起動後は画面右下のシステムトレイにアイコンが常駐します。</li>
-<li>初回起動時には 2 段階のセットアップウィザードが案内されます。<strong>ステップ 1 では環境を自動構築</strong>し（<code>v1.0.0</code> リリースアーカイブのダウンロードと検証 → Python 依存パッケージの導入 → 独立した個人ディレクトリの作成 → ローカル通信キーの生成 → ゲートウェイ起動 → ヘルスチェック）、<strong>ステップ 2 では初期設定を入力</strong>します（その場でパートナーの呼び名や代名詞、モデル名と API キーを設定でき、ローカルの Ollama にも接続可能です。詳しくは <a href="../configuration/#configuration-beginner-model">初心者向けモデル設定ガイド</a> をご覧ください）。</li>
+<li>初回起動時には 2 段階のセットアップウィザードが案内されます。<strong>ステップ 1 では環境を自動構築</strong>し（<code>v1.0.1</code> リリースアーカイブのダウンロードと検証 → Python 依存パッケージの導入 → 独立した個人ディレクトリの作成 → ローカル通信キーの生成 → ゲートウェイ起動 → ヘルスチェック）、<strong>ステップ 2 では初期設定を入力</strong>します（その場でパートナーの呼び名や代名詞、モデル名と API キーを設定でき、ローカルの Ollama にも接続可能です。詳しくは <a href="../configuration/#configuration-beginner-model">初心者向けモデル設定ガイド</a> をご覧ください）。</li>
 <li>「完了して始める」をクリックするとメイン画面が開きます。各画面の機能やショートカット操作については <a href="../desktop-guide/">デスクトップクライアント操作ガイド</a> をご覧ください。</li>
 </ol>
 <div class="callout callout-info"><div class="callout-title">アンインストールしても記憶は消えません</div><p>デスクトップ版の画面プログラムは <code>%LOCALAPPDATA%\Programs\nyairo</code> にインストールされますが、会話の記憶や人物設定は WSL 側の個人ディレクトリに独立して保存されています。デスクトップクライアントをアンインストールしても、停止されるのはゲートウェイと自動起動設定・ウィンドウキャッシュのみであり、個人データには一切触れません（詳細は <a href="../data/">データディレクトリ・バックアップ・アンインストール</a> をご覧ください）。</p></div>
@@ -496,7 +496,7 @@
 <p>なぜこの確認画面が表示されるのでしょうか？ Microsoft は、年間数万円規模の費用がかかる商用 EV コード署名証明書をまだ取得していない新規公開の独立系オープンソースソフトに対して一律でこの注意表示を出しています。ファイル自体に問題があるわけではありませんので、以下の 3 ステップで確認のうえ起動を許可してください。</p>
 <ol>
 <li><strong>ステップ 1 · 「詳細情報」をクリック</strong>：「Windows によって PC が保護されました」のポップアップ本文の下にある、下線付きの小さな「<strong>詳細情報</strong>」リンクをクリックします。</li>
-<li><strong>SHA256 ハッシュの確認（任意）</strong>：インストーラーを保存したフォルダで PowerShell を開き、<code>Get-FileHash .\nyairo-1.0.0-setup.exe -Algorithm SHA256</code> を実行して、算出されたハッシュ値が公式サイト掲載の <code>878d3e5bc69662cd0d36cf30b2a693a02f76e50b49a8efc274422abd3eb86867</code> と一字一句一致していることを確認します。</li>
+<li><strong>SHA256 ハッシュの確認（任意）</strong>：インストーラーを保存したフォルダで PowerShell を開き、<code>Get-FileHash .\nyairo-1.0.1-setup.exe -Algorithm SHA256</code> を実行して、算出されたハッシュ値が公式サイト掲載の <code>345fc4f95936de18ca1de8eb542d782b4f1bb24a47f0bfd4929f56fc914274c7</code> と一字一句一致していることを確認します。</li>
 <li><strong>ステップ 2 · 「実行」をクリック</strong>：ウィンドウ下部に新しく表示された「<strong>実行</strong>」ボタンをクリックすると、通常どおりインストールが始まります。</li>
 </ol>
 <div class="smartscreen-guide" style="margin: 16px 0 20px;">
@@ -531,7 +531,7 @@
   </g>
   <text x="382" y="64" fill="var(--fg)" font-size="14" font-weight="600" font-family="var(--font-sans, sans-serif)">Windows によって PC が保護されました</text>
   <rect x="382" y="78" width="276" height="66" rx="6" fill="var(--card-2)" stroke="var(--line)" stroke-width="1"/>
-  <text x="394" y="98" fill="var(--fg-2)" font-size="11.5" font-family="var(--font-sans, sans-serif)">アプリ: nyairo-1.0.0-setup.exe</text>
+  <text x="394" y="98" fill="var(--fg-2)" font-size="11.5" font-family="var(--font-sans, sans-serif)">アプリ: nyairo-1.0.1-setup.exe</text>
   <text x="394" y="116" fill="var(--muted)" font-size="11" font-family="var(--font-sans, sans-serif)">発行元: 不明な発行元（ハッシュ一致で安全）</text>
   <text x="394" y="134" fill="var(--accent)" font-size="10.5" font-family="var(--font-mono, monospace)">SHA256: 879ad17e...c649e8</text>
   <text x="528" y="169" text-anchor="middle" fill="var(--accent)" font-size="11.5" font-weight="600" font-family="var(--font-sans, sans-serif)">2. 次に「実行」をクリック</text>
@@ -543,7 +543,7 @@
 </div>
 
 <h2 id="windows-native-candidate">候補プレビュー：WSL 2 不要の純 Windows ネイティブ版（windows-native-v092）</h2>
-<div class="callout callout-info"><div class="callout-title">候補ブランチについて · 標準推奨は引き続き nyairo-1.0.0-setup.exe です</div><p>両リポジトリ（<code>L1AN929/nyairo</code>・<code>L1AN929/nyairo-desktop</code>）にて、WSL 2 を使わず Windows 上で直接動作する公式 <strong><code>windows-native-v092</code></strong> ブランチを公開しました。<strong>メインライン統合と単一インストーラー公開までは標準版の <code>nyairo-1.0.0-setup.exe</code> を推奨</strong>しますが、WSL なしで先行検証したい場合は既存環境を壊さず並行検証できます。</p></div>
+<div class="callout callout-info"><div class="callout-title">候補ブランチについて · 標準推奨は引き続き nyairo-1.0.1-setup.exe です</div><p>両リポジトリ（<code>L1AN929/nyairo</code>・<code>L1AN929/nyairo-desktop</code>）にて、WSL 2 を使わず Windows 上で直接動作する公式 <strong><code>windows-native-v092</code></strong> ブランチを公開しました。<strong>メインライン統合と単一インストーラー公開までは標準版の <code>nyairo-1.0.1-setup.exe</code> を推奨</strong>しますが、WSL なしで先行検証したい場合は既存環境を壊さず並行検証できます。</p></div>
 <ul>
 <li><strong>WSL 2 不要で Windows ネイティブ動作</strong>：<code>scripts/bootstrap_windows.ps1</code> と <code>scripts/windows_runtime.py</code> および同梱の <code>uv 0.11.6</code> により Windows 10/11 上で直接エンジンを起動し、Unix ソケットの代わりに Windows 名前付きパイプとネイティブファイルロック（<code>win_owner_pipe.py</code>、<code>win_pipe_server.py</code>、<code>win_file_lock.py</code>、<code>win_private_dir.py</code>、<code>win_process.py</code>）でプロセス制御を行います。</li>
 <li><strong>既存 WSL 環境との完全並行隔離（上書きゼロ）</strong>：候補版は <code>NyairoNativeCandidate</code> として <code>%LOCALAPPDATA%\Programs\NyairoNativeCandidate</code> に導入され、データは <code>%LOCALAPPDATA%\NyairoNativeCandidate\appdata</code>、通信ポートも専用の <code>18642 / 13831 / 18766</code> を使うため、<strong>既存の <code>nyairo</code> 本体や <code>~/.nyairo</code> に一切干渉しません</strong>。</li>
@@ -572,11 +572,11 @@
 <p>実行前にハッシュ検証を行いたい場合は、以下のコマンドで SHA256 を照合してからインストールできます。</p>
 <div class="code-block">
 <div class="code-header"><span>bash</span><button class="copy-btn" type="button">コピー</button></div>
-<pre><code>curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.0.0/nyairo-v1.0.0.zip
-curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.0.0/nyairo-v1.0.0.zip.sha256
-sha256sum -c nyairo-v1.0.0.zip.sha256
-python3 -m zipfile -e nyairo-v1.0.0.zip "$HOME/apps/nyairo-v1.0.0"
-cd "$HOME/apps/nyairo-v1.0.0" &amp;&amp; bash scripts/bootstrap.sh</code></pre>
+<pre><code>curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.0.1/nyairo-v1.0.1.zip
+curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.0.1/nyairo-v1.0.1.zip.sha256
+sha256sum -c nyairo-v1.0.1.zip.sha256
+python3 -m zipfile -e nyairo-v1.0.1.zip "$HOME/apps/nyairo-v1.0.1"
+cd "$HOME/apps/nyairo-v1.0.1" &amp;&amp; bash scripts/bootstrap.sh</code></pre>
 </div>
 <p>インストール後に画面の指示に沿ってモデルの API キーを入力すれば完了です。以降は Ubuntu を開いて <code>nyairo</code> と入力するだけでいつでも対話できます。</p>
         </article>

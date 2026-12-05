@@ -3,7 +3,7 @@
 set -euo pipefail
 
 main() {
-  local version=v1.0.0
+  local version=v1.0.1
   local expected_sha="${NYAIRO_EXPECTED_SHA256:-}"
   local uv_version="${NYAIRO_UV_VERSION:-0.11.6}"
   local uv_expected_sha="${NYAIRO_UV_SHA256:-}"
@@ -20,7 +20,7 @@ main() {
       --no-launch) launch=0; shift;;
       -h|--help)
         printf '%s\n' 'nyairo 一条命令引导安装（Linux / Windows WSL）' \
-          '默认：下载固定 v1.0.0 正式稳定版→ 准备 uv / Python → 安装依赖 → 创建个人配置 → 模型设置 → 聊天。' \
+          '默认：下载固定 v1.0.1 正式稳定版→ 准备 uv / Python → 安装依赖 → 创建个人配置 → 模型设置 → 聊天。' \
           '--prefix DIR    程序目录，默认 ~/.local/share/nyairo' \
           '--profile DIR   个人数据目录，默认 ~/.nyairo' \
           '--owner ID      本地身份标识，默认 local-owner' \
@@ -110,7 +110,42 @@ main() {
   printf '\n[2/5] 下载并核对 nyairo %s\n' "$version"
   local asset="https://github.com/L1AN929/nyairo/releases/download/$version/nyairo-$version.zip"
   curl -fsSL --retry 2 --connect-timeout 20 "$asset.sha256" -o "$temp/source.sha256"
-  archive_sha=$(awk 'NR==1 {print $1}' "$temp/source.sha256")
+  curl -fsSL --retry 2 --connect-timeout 20 "$asset.sha256.sig" -o "$temp/source.sha256.sig"
+  "$python" -c 'import hashlib,sys
+p=(1<<255)-19;l=(1<<252)+27742317777372353535851937790883648493;d=(-121665*pow(121666,p-2,p))%p;I=pow(2,(p-1)//4,p)
+def xr(y):
+ x2=(y*y-1)*pow(d*y*y+1,p-2,p)%p;x=pow(x2,(p+3)//8,p)
+ if(x*x-x2)%p:x=(x*I)%p
+ if(x*x-x2)%p:raise ValueError("pt")
+ return p-x if x&1 else x
+def dp(b):
+ y=int.from_bytes(b,"little");s=y>>255;y&=(1<<255)-1
+ if y>=p:raise ValueError("y")
+ x=xr(y)
+ if x==0 and s:raise ValueError("z")
+ return(p-x if(x&1)!=s else x,y)
+def ep(q):x,y=q;return((y%p)|(((x%p)&1)<<255)).to_bytes(32,"little")
+def ad(u,v):
+ x1,y1=u;x2,y2=v;c=(d*x1*x2*y1*y2)%p
+ return((x1*y2+y1*x2)*pow(1+c,p-2,p)%p,(y1*y2+x1*x2)*pow(1-c,p-2,p)%p)
+def ml(n,q):
+ r=(0,1)
+ while n>0:
+  if n&1:r=ad(r,q)
+  q=ad(q,q);n>>=1
+ return r
+try:
+ pub=bytes.fromhex("b0c531c07e68316933796efaf74d796f5806e2ea5ba48a5cae040ce79d77381a")
+ msg=open(sys.argv[1],"rb").read();raw=open(sys.argv[2],"rb").read();st=raw.strip()
+ try:sig=bytes.fromhex(st.decode("ascii")) if len(st)==128 else raw
+ except UnicodeDecodeError:sig=raw
+ assert len(sig)==64;R=dp(sig[:32]);A=dp(pub);s=int.from_bytes(sig[32:],"little");assert 0<=s<l
+ gy=(4*pow(5,p-2,p))%p;G=(xr(gy),gy);k=int.from_bytes(hashlib.sha512(sig[:32]+pub+msg).digest(),"little")%l
+ assert ep(ml(s,G))==ep(ad(R,ml(k,A)))
+except Exception:
+ raise SystemExit(1)
+' "$temp/source.sha256" "$temp/source.sha256.sig" || { printf '发行校验文件发布签名无效。\n' >&2; return 1; }
+  archive_sha=$(awk 'NR==1 {print tolower($1)}' "$temp/source.sha256")
   [[ $archive_sha =~ ^[0-9a-f]{64}$ ]] || { printf '发行校验值无效。\n' >&2; return 1; }
   if [[ -n $expected_sha ]]; then
     [[ $archive_sha == "${expected_sha,,}" ]] || { printf '发行包校验值与固定签名不一致。\n' >&2; return 1; }
