@@ -377,15 +377,18 @@ def _read_proactive_outbox_zero_write(
     rb = state.get("reality_bridge") if isinstance(state, Mapping) else None
     records = rb.get("outbound_records") if isinstance(rb, Mapping) else None
     pending: list[Mapping[str, Any]] = []
+    policy = rb.get("outbound_policy") if isinstance(rb, Mapping) else None
+    delivery = eco_bridge.read_outreach_delivery_policy(
+        resolved_root, policy if isinstance(policy, Mapping) else {}, now_dt,
+    )
     if isinstance(records, list):
         for rec in records:
             if not isinstance(rec, Mapping):
                 continue
             status = str(rec.get("status") or "").strip().upper()
             if status in PROACTIVE_PENDING_STATUSES:
-                pending.append(rec)
-    quiet_flag = _read_quiet_hours_active_zero_write(resolved_root, now_dt)
-    return pending, quiet_flag
+                pending.append({**rec, "deliverable_now": delivery.hold_reason() is None})
+    return pending, delivery.quiet_active
 
 
 def _read_deferred_replies_zero_write(
@@ -459,7 +462,7 @@ def _sanitize_proactive_item(
         "text": text,
         "created_at": created_at,
         "quiet_hours_held": held,
-        "deliverable_now": not held,
+        "deliverable_now": not held and raw.get("deliverable_now", True) is True,
     }
     claimed_at = _clean_short_str(raw.get("claimed_at"), max_len=64)
     if claimed_at:
@@ -926,6 +929,17 @@ def _fallback_ack_proactive_outbound(
             found["transport_receipt_id"] = transport_receipt_id
 
         if action == "claim":
+            policy = rb.get("outbound_policy")
+            hold = eco_bridge.read_outreach_delivery_policy(
+                resolved_root, policy if isinstance(policy, Mapping) else {}, now_dt,
+            ).hold_reason()
+            if hold:
+                raise OutboundOutboxError(409, hold, "Proactive delivery on hold")
+            if _is_proactive_item_expired(
+                found, now_dt=now_dt,
+                weather_clear_and_dry=_read_v04_weather_clear_and_dry_zero_write(resolved_root),
+            ):
+                raise OutboundOutboxError(409, "OUTBOUND_EXPIRED", "Proactive delivery expired")
             if prev_status != "APPROVED_FOR_DELIVERY":
                 raise OutboundOutboxError(
                     409,

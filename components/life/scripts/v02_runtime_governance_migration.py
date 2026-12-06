@@ -8340,6 +8340,20 @@ def _is_inside_quiet_hours_east8(
     return cur_m >= start_m or cur_m < end_m
 
 
+def read_stored_outreach_preferences(day_root: Path) -> Mapping[str, Any]:
+    """Read the actual opt-in record without materializing F-113 defaults for legacy roots."""
+    path = _state_file_path(day_root)
+    if _has_symlink_in_readonly_path(path, root=day_root):
+        return {"enabled": False}
+    exists, valid, doc = _read_json_safe(path, root=day_root)
+    if not valid:
+        return {"enabled": False}
+    if not exists or "proactive_outbound" not in doc:
+        return {}
+    preferences = doc["proactive_outbound"]
+    return preferences if isinstance(preferences, Mapping) else {"enabled": False}
+
+
 def _project_proactive_outbound(state: Mapping[str, Any], *, now_dt: datetime) -> dict[str, Any]:
     raw_po = state.get("proactive_outbound")
     po = dict(raw_po) if isinstance(raw_po, Mapping) else _default_proactive_outbound_state()
@@ -8412,6 +8426,8 @@ def _apply_configure_proactive_outbound(
     if "quiet_end_hm" in payload and payload["quiet_end_hm"] is not None:
         norm_e, _ = _parse_hm_minutes(payload["quiet_end_hm"], "quiet_end_hm")
         po["quiet_end_hm"] = norm_e
+    if any(payload.get(k) is not None for k in ("quiet_start_hm", "quiet_end_hm")):
+        po["quiet_revision"] = int(state.get("revision") or 0) + 1
     if "daily_cap" in payload and payload["daily_cap"] is not None:
         po["daily_cap"] = _strict_non_bool_int(
             payload["daily_cap"],

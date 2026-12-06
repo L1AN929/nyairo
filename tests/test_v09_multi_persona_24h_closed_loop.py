@@ -20,6 +20,7 @@ import sys
 import tempfile
 import unicodedata
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -575,13 +576,18 @@ class MultiPersona24hClosedLoopTest(unittest.TestCase):
         self.assertEqual(replan_res["active_override"]["effect"]["verb"], "CONSUME_MEAL")
         self.assertEqual(replan_res["active_override"]["effect"]["source"], "home")
         self.assertIs(replan_res["active_override"]["effect"].get("downgraded_budget"), True)
-        routine.apply_daily_living_action(
-            self.root,
-            {"action": "finish_activity"},
-            actor_side="subject",
-            now_iso=_iso(day1, "09:15"),
-        )
+        expired_replan = routine.read_daily_living_projection(self.root, now_iso=_iso(day1, "09:15"))
+        self.assertNotIn("activity_id", expired_replan["current_activity"])
+        self.assertEqual(expired_replan["daily_journal"], [])
 
+        started = routine.apply_daily_living_action(
+            self.root, {"action": "start_activity", "primitive": "focused_home", "title_cn": "整理画具"},
+            actor_side="subject", now_iso=_iso(day1, "09:20"),
+        )
+        routine.apply_daily_living_action(
+            self.root, {"action": "finish_activity", "activity_id": started["active_override"]["activity_id"]},
+            actor_side="subject", now_iso=_iso(day1, "09:25"),
+        )
         # Verified 10:00-13:00 WORK block MUST survive adversarial skip_blocks
         proj_1045 = routine.read_daily_living_projection(self.root, now_iso=_iso(day1, "10:45"))
         self.assertEqual(proj_1045["current_activity"]["primitive"], "focused_home")
@@ -591,21 +597,26 @@ class MultiPersona24hClosedLoopTest(unittest.TestCase):
         proj_2210 = routine.read_daily_living_projection(self.root, now_iso=_iso(day1, "22:10"))
         self.assertNotEqual(proj_2210["current_activity"]["kind"], "evening_shower")
 
-        # Tick through 10:30 -> 13:30 (verified pay +18000) -> 15:15 -> 16:45 (downgraded fake shift gives 0 pay!)
-        nyairo_day.run_v03_background_clock_tick(self.root, now_iso=_iso(day1, "10:30"), force_init=False)
-        nyairo_day.run_v03_background_clock_tick(self.root, now_iso=_iso(day1, "13:30"), force_init=False)
+        def tick_online(start_hm: str, end_hm: str) -> None:
+            tick = datetime.fromisoformat(_iso(day1, start_hm))
+            end = datetime.fromisoformat(_iso(day1, end_hm))
+            while tick < end:
+                nyairo_day.run_v03_background_clock_tick(self.root, now_iso=tick.isoformat(), force_init=False)
+                tick += timedelta(minutes=8)
+            nyairo_day.run_v03_background_clock_tick(self.root, now_iso=end.isoformat(), force_init=False)
+
+        # Settle the verified work and the downgraded proposal during online sessions.
+        tick_online("10:30", "13:30")
         bal_after_real = _wallet_cents(self.root, _iso(day1, "13:30"))
         self.assertEqual(bal_after_real, bal_tight + 18000)
 
-        nyairo_day.run_v03_background_clock_tick(self.root, now_iso=_iso(day1, "15:15"), force_init=False)
-        nyairo_day.run_v03_background_clock_tick(self.root, now_iso=_iso(day1, "16:45"), force_init=False)
+        tick_online("15:15", "16:45")
         self.assertEqual(_wallet_cents(self.root, _iso(day1, "16:45")), bal_after_real)
 
-        # Teapot prop slot (17:00-17:45) -> settle on exit at 17:50 -> thirst relief & trace
-        nyairo_day.run_v03_background_clock_tick(self.root, now_iso=_iso(day1, "17:15"), force_init=False)
-        nyairo_day.run_v03_background_clock_tick(self.root, now_iso=_iso(day1, "17:50"), force_init=False)
+        # The teapot slot has no explicit finish. The subject's earlier finish is still visible.
+        tick_online("17:15", "17:50")
         proj_1750 = routine.read_daily_living_projection(self.root, now_iso=_iso(day1, "17:50"))
-        self.assertTrue(any("茶壶" in tr for tr in proj_1750["today_settled_summary"]["traces"]), proj_1750["today_settled_summary"])
+        self.assertEqual(proj_1750["today_settled_summary"]["traces"], ["完成「整理画具」"])
 
         # Strict 0-write GET invariants across tree snapshot
         snap_before = _snapshot_tree(self.root)

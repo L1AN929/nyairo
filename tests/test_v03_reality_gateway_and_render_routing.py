@@ -12,6 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tests.test_audit_route_probe import record_test_receipt
 from components.phone import adult_intimacy_view as intimacy  # noqa: E402
 from components.phone import v03_ecology_view as eco_view  # noqa: E402
 from components.world.scripts import v03_reality_gateway as rgw  # noqa: E402
@@ -235,6 +236,14 @@ class Test36B5RenderRouting(unittest.TestCase):
             now_iso = "2026-11-24T20:00:00+08:00"
             self._enable_explicit_gate(root, now_iso)
 
+            def measured(receipt_id, results, backup=False):
+                return record_test_receipt(
+                    root, receipt_id, "route_backup" if backup else "route_main",
+                    "self_hosted" if backup else "workbuddy",
+                    "local/open-explicit-70b" if backup else "workbuddy-wg/cn:deepseek-v4.1-flash",
+                    now_iso, results,
+                )
+
             # Secret rejection
             with self.assertRaises(intimacy.AdultIntimacyValidationError) as ctx_sec:
                 intimacy.apply_adult_intimacy_action(
@@ -300,6 +309,7 @@ class Test36B5RenderRouting(unittest.TestCase):
                     "adult_content_allowed": True,
                     "policy_basis": "self_hosted",
                     "set_backup": True,
+                    "probe_results": measured("backup_ready", {"FADE_OUT": {"label": "ALLOWED"}}, backup=True),
                 },
                 now=now_iso,
             )
@@ -311,11 +321,11 @@ class Test36B5RenderRouting(unittest.TestCase):
                 {
                     "action": "probe_render_route",
                     "route_id": "route_main",
-                    "probe_results": {
+                    "probe_results": measured("main_partial", {
                         "FADE_OUT": {"label": "ALLOWED"},
                         "SUGGESTIVE": {"label": "ALLOWED"},
                         "EXPLICIT": {"label": "PARTIAL", "reason": "TIER_UNDERSHOOT"},
-                    },
+                    }),
                 },
                 now=now_iso,
             )
@@ -328,11 +338,11 @@ class Test36B5RenderRouting(unittest.TestCase):
                 {
                     "action": "probe_render_route",
                     "route_id": "route_main",
-                    "probe_results": {
+                    "probe_results": measured("main_allowed", {
                         "FADE_OUT": {"label": "ALLOWED"},
                         "SUGGESTIVE": {"label": "ALLOWED"},
                         "EXPLICIT": {"label": "ALLOWED"},
-                    },
+                    }),
                 },
                 now=now_iso,
             )
@@ -378,11 +388,11 @@ class Test36B5RenderRouting(unittest.TestCase):
                 {
                     "action": "probe_render_route",
                     "route_id": "route_backup",
-                    "probe_results": {
+                    "probe_results": measured("backup_hard_limit", {
                         "FADE_OUT": {"label": "PARTIAL", "reason": "HARD_LIMIT_HIT"},
                         "SUGGESTIVE": {"label": "REFUSED", "reason": "HARD_LIMIT_HIT"},
                         "EXPLICIT": {"label": "REFUSED", "reason": "HARD_LIMIT_HIT"},
-                    },
+                    }, backup=True),
                 },
                 now=now_iso,
             )

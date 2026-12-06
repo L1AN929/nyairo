@@ -23,9 +23,8 @@ Verifies (with zero external LLM calls and 100% zero-write GET projections):
    `settle_slot_transition_effects` and `settle_v02_v03_round_consequences` with
    `affection_penalty == 0`, `moral_debt == 0`, `changes_relationship is False`,
    and zero `emotional_tension.json` side effects.
-7. Completed mainline arc creation (`ADVANCE_ARC` with `publish_creation` /
-   `register_creation_into_world`) enters the world (`drifting_bookbox` and
-   lived memory) idempotently.
+7. Explicit registration enters a creation into the world idempotently. An
+   `ADVANCE_ARC` timetable alone leaves the `drifting_bookbox` alone.
 """
 from __future__ import annotations
 
@@ -470,20 +469,26 @@ class Wave33And34AIntegrationTests(unittest.TestCase):
         self.assertIn("防滑草垫", inq_after["evidence_notes"][0]["note"])
 
     def test_05_short_term_satiation_rotates_without_deleting_supported_preference(self) -> None:
-        # Promote a long-term preference to SUPPORTED via 2 spontaneous multi-option choices
-        for idx in (1, 2):
+        # Establish a real alternative and cost-bearing choices in different contexts.
+        for idx, (day, tea, options) in enumerate((
+            ("2026-11-24", "烘焙玄米茶", ["烘焙玄米茶", "薄荷柠檬水"]),
+            ("2026-11-24", "陈皮白茶", ["陈皮白茶", "薄荷柠檬水"]),
+            (DAY_1, "陈皮白茶", ["陈皮白茶", "烘焙玄米茶"]),
+            (DAY_1, "陈皮白茶", ["陈皮白茶", "烘焙玄米茶", "薄荷柠檬水"]),
+        )):
             ad_engine.apply_agency_depth_mutation(
                 self.root,
                 {
                     "action": "record_choice_episode",
                     "domain": "tea_drink",
-                    "chosen": "陈皮白茶",
+                    "chosen": tea,
                     "choice_mode": "spontaneous",
-                    "options": ["陈皮白茶", "烘焙玄米茶", "薄荷柠檬水"],
+                    "options": options,
+                    "forgone_cost": f"放下{options[-1]}",
                     "operation_key": f"op:w34a:pref:{idx}",
                 },
                 actor_side="subject",
-                now_iso=_iso(f"09:1{idx}"),
+                now_iso=_iso(f"09:1{idx}", day),
             )
 
         # Accumulate short-term exposure satiation
@@ -624,13 +629,14 @@ class Wave33And34AIntegrationTests(unittest.TestCase):
             settled_comp,
         )
 
-    def test_07_completed_arc_creation_enters_world_idempotently(self) -> None:
+    def test_07_explicit_creation_registration_enters_world_idempotently(self) -> None:
         work_state: dict[str, Any] = {}
         prev_marker = {
             "local_date": DAY_1,
             "kind": "craft_finish",
             "primitive": "focused_home",
             "started_hm": "19:00",
+            "ticked_at": _iso("20:28"),
             "title_cn": "画完雨夜港湾水彩明信片",
             "away_from_home": False,
             "effect": {
@@ -657,7 +663,20 @@ class Wave33And34AIntegrationTests(unittest.TestCase):
         res_1 = routine.settle_slot_transition_effects(
             self.root, work_state, prev_marker, next_proj, _dt("20:35")
         )
-        self.assertTrue(any(e.startswith("creation_world:") for e in res_1["settled_events"]), res_1)
+        self.assertFalse(any(e.startswith("creation_world:") for e in res_1["settled_events"]), res_1)
+        town_snap = living_town.read_living_town_snapshot(self.root, now_iso=_iso("20:35"))
+        self.assertNotIn("雨夜港湾水彩明信片", json.dumps(town_snap.get("drifting_bookbox"), ensure_ascii=False))
+
+        registered = loop_bridge.register_creation_into_world(
+            self.root,
+            creation_kind="postcard",
+            title_cn="雨夜港湾水彩明信片",
+            description_cn="画了栈桥灯影和水纹",
+            source_ref="subject:finished_postcard",
+            operation_key="explicit_postcard",
+            now_iso=_iso("20:38"),
+        )
+        self.assertTrue(registered["ok"], registered)
 
         town_snap = living_town.read_living_town_snapshot(self.root, now_iso=_iso("20:40"))
         box = town_snap.get("drifting_bookbox")
@@ -672,8 +691,8 @@ class Wave33And34AIntegrationTests(unittest.TestCase):
             creation_kind="postcard",
             title_cn="雨夜港湾水彩明信片",
             description_cn="画了栈桥灯影和水纹",
-            source_ref="v09:done:2026-11-25:craft_finish:19:00",
-            operation_key="v09_pub:2026-11-25:craft_finish:19:00",
+            source_ref="subject:finished_postcard",
+            operation_key="explicit_postcard",
             now_iso=_iso("20:45"),
         )
         self.assertTrue(dup_res["ok"] and dup_res["duplicate"] and dup_res["zero_write"], dup_res)
@@ -684,8 +703,8 @@ class Wave33And34AIntegrationTests(unittest.TestCase):
             self.root,
             creation_kind="postcard",
             title_cn="擅自篡改另一张明信片",
-            source_ref="v09:done:2026-11-25:craft_finish:19:00",
-            operation_key="v09_pub:2026-11-25:craft_finish:19:00",
+            source_ref="subject:finished_postcard",
+            operation_key="explicit_postcard",
             now_iso=_iso("20:46"),
         )
         self.assertFalse(conflict_res["ok"])

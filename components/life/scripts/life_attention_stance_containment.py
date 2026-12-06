@@ -3126,6 +3126,9 @@ def apply_attention_stance_containment_action(
             reason_code="PRIVATE_NOTE_INVALID",
         )
 
+        if " ".join(text.split()) == " ".join(str(old_st["text"]).split()):
+            raise LifeStanceContainmentConflictError("STANCE_TEXT_UNCHANGED")
+
         if len(stances) >= MAX_STANCES:
             raise LifeStanceContainmentConflictError("STANCE_LIMIT_REACHED")
 

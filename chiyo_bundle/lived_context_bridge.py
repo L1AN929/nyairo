@@ -2747,6 +2747,16 @@ _INTIMACY_OUTSIDE_TOPIC_ZH = {
 }
 
 
+def _render_route_cap(route: Any, moment: datetime) -> str:
+    """Use the phone owner's evidence and expiry rules for raw and projected snapshots."""
+    try:
+        from components.phone.adult_intimacy_view import _derive_route_tier_and_status
+        cap, status, _ = _derive_route_tier_and_status(route, now_dt=moment)
+    except (ImportError, TypeError, ValueError):
+        return "FADE_OUT"
+    return cap if status in ("ACTIVE", "DEGRADED") else "FADE_OUT"
+
+
 def _format_adult_intimacy_boundary(
     intimacy_doc: Optional[Mapping[str, Any]],
     *,
@@ -2787,9 +2797,12 @@ def _format_adult_intimacy_boundary(
             if isinstance(intimacy_doc.get("presentation_router"), Mapping)
             else {}
         )
-        effective_tier = str(
-            pr.get("effective_tier") or active_p.get("effective_tier") or active_p.get("tier_cap") or "FADE_OUT"
-        ).upper()
+        routes = pr.get("routes") if isinstance(pr.get("routes"), Mapping) else {}
+        active_route = routes.get(pr.get("default_route_id")) or pr.get("active_render_route")
+        effective_tier = _min_tier(
+            str(pr.get("effective_tier") or active_p.get("effective_tier") or active_p.get("tier_cap") or "FADE_OUT").upper(),
+            _render_route_cap(active_route, moment),
+        )
         ps = intimacy_doc.get("private_space") if isinstance(intimacy_doc.get("private_space"), Mapping) else {}
         space_sec = ps
         door_ok = bool(ps.get("door_closed"))
@@ -2826,13 +2839,14 @@ def _format_adult_intimacy_boundary(
             and (gate_cfg.get("feature_enabled") is True or gate_cfg.get("deploy_enabled") is True)
             and not gate_cfg.get("user_scope_closed")
         )
+        router = intimacy_doc.get("router") if isinstance(intimacy_doc.get("router"), Mapping) else {}
+        routes = router.get("routes") if isinstance(router.get("routes"), Mapping) else {}
+        route_cap = _render_route_cap(routes.get(router.get("default_route_id") or "primary_safe_route"), moment)
         direct_permit = intimacy_doc.get("permit") if isinstance(intimacy_doc.get("permit"), Mapping) else None
         if direct_permit is not None:
             rec = direct_permit
             permit_state = _resolve_effective_permit_state_readonly(rec, now_dt=now_dt)
-            effective_tier = str(
-                rec.get("effective_tier") or rec.get("tier_cap") or "FADE_OUT"
-            ).upper()
+            effective_tier = _min_tier(str(rec.get("effective_tier") or rec.get("tier_cap") or "FADE_OUT").upper(), route_cap)
         else:
             permits = intimacy_doc.get("permits") if isinstance(intimacy_doc.get("permits"), Mapping) else {}
             active_id = str(permits.get("active_permit_id") or "").strip()
@@ -2840,24 +2854,11 @@ def _format_adult_intimacy_boundary(
             rec = records.get(active_id) if active_id and isinstance(records.get(active_id), Mapping) else {}
             permit_state = _resolve_effective_permit_state_readonly(rec, now_dt=now_dt)
             plim = intimacy_doc.get("partner_limits") if isinstance(intimacy_doc.get("partner_limits"), Mapping) else {}
-            router = intimacy_doc.get("router") if isinstance(intimacy_doc.get("router"), Mapping) else {}
-            routes = router.get("routes") if isinstance(router.get("routes"), Mapping) else {}
-            def_rid = str(router.get("default_route_id") or "primary_safe_route")
-            route_rec = routes.get(def_rid) or {}
-            if (
-                str(route_rec.get("status") or "").upper() == "SUSPENDED"
-                or str(route_rec.get("policy_basis") or "none").lower() == "none"
-            ):
-                r_cap = "FADE_OUT"
-            else:
-                r_cap = str(
-                    route_rec.get("derived_max_tier") or route_rec.get("max_tier") or "SUGGESTIVE"
-                ).upper()
             effective_tier = _min_tier(
                 str(rec.get("tier_cap") or "EXPLICIT").upper(),
                 str(gate_cfg.get("deploy_tier_cap") or "FADE_OUT").upper(),
                 str(plim.get("preferred_tier") or "FADE_OUT").upper(),
-                r_cap,
+                route_cap,
             )
         sp = (
             intimacy_doc.get("space")

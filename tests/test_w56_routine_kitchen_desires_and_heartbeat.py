@@ -4,7 +4,7 @@
 1. Ch.69 dynamic venue binding (expanded keyword map + active topology nodes).
 2. Ch.98/99/129 live meal improvisation + recipe promotion, stale-placement discovery on
    return home, rainy ginger-soup courtesy auto-redeem (coin 0).
-3. Ch.100/101 co-reading desk booklet page advance with aged-leaf ``state_cn``; bookbox field fix.
+3. Ch.100/101 co-reading bookmark and margin note from an explicit owner page turn.
 4. Ch.103/130 COMPROMISE_MIDDLE bias, window-shopping itch / friction, purchase satisfaction,
    once-per-day zero-LLM desire emergence on initialized workspaces only.
 5. Ch.24/25/31/39/43/51 couplings: corner habits, cooled interests, FIXED windows,
@@ -141,8 +141,8 @@ class TestW56Invariants(_TmpCase):
     def test_new_code_is_pronoun_free_vegetarian_and_emoji_free(self) -> None:
         meat = tuple(getattr(dl._llm_planner, "VEG_FORBIDDEN_MEAT_TERMS", ()))
         funcs = [
-            dl._read_topology_nodes_zero_write, dl._bind_venue_to_topology_zero_write, dl._aged_leaf_state_cn,
-            dl._settle_custom_desk_booklet_pages, dl._settle_live_home_meal_improvisation,
+            dl._read_topology_nodes_zero_write, dl._bind_venue_to_topology_zero_write,
+            dl._settle_live_home_meal_improvisation,
             dl._promote_improvised_dish_to_home_recipes, dl._settle_return_home_stale_discovery,
             dl._settle_rainy_ginger_soup_courtesy, dl._maybe_decline_draining_npc_commitment,
             dl._settle_buy_desire_coupling, dl._maybe_tick_daily_desire_emergence, dl._read_routine_bias_zero_write,
@@ -286,40 +286,24 @@ class TestW56KitchenAndCourtesy(_TmpCase):
 
 
 class TestW56CoReading(_TmpCase):
-    def test_desk_booklet_advances_and_reveals_aged_leaf(self) -> None:
+    def test_explicit_desk_booklet_page_turn_reveals_only_the_authored_note(self) -> None:
         root = self.root("booklet")
-        reading.bind_custom_desk_booklet(
+        bound = reading.bind_custom_desk_booklet(
             root, title="海边小册", pages=["第一页", "第二页", "第三页", "第四页", "第五页"],
             ta_current_page=1, now_iso="2026-11-10T09:00:00+08:00",
         )
         reading.add_custom_booklet_margin_note(
-            root, page=2, note_cn="夹了一片银杏叶", author_side="partner", now_iso="2026-11-13T09:00:00+08:00",
+            root, page=2, note_cn="读到这里歇一下", author_side="partner", now_iso="2026-11-13T09:00:00+08:00",
         )
-        state: dict[str, Any] = {}
-        events: list[str] = []
-        mem: list[dict[str, Any]] = []
-        out = dl._settle_custom_desk_booklet_pages(
-            root, local_date=D1, now_iso=T_EVE, state=state, slot_key="done:test",
-            p_prim="focused_home", settled_events=events, memory_events=mem,
+        out = reading.advance_custom_desk_booklet_page(
+            root, booklet_id=bound["booklet_id"], new_page=2, reader_side="subject", now_iso=T_EVE,
         )
-        self.assertIsNotNone(out)
-        self.assertIn(out["target_page"], (2, 3))
-        doc = json.loads((root / "phone" / "custom_desk_booklet.json").read_text(encoding="utf-8"))
-        self.assertEqual(doc["ta_current_page"], out["target_page"])
-        self.assertEqual(out["book_title"], "海边小册")
-        self.assertEqual(out["state_cn"], "微卷半干叶")
-        refs = mem[0]["source_refs"]
-        self.assertEqual(refs["book_title"], "海边小册")
-        self.assertEqual(refs["target_page"], out["target_page"])
-        self.assertIn(refs["state_cn"], ("微凉鲜叶", "微卷半干叶", "压平干叶标本"))
-        self.assertEqual(dl._aged_leaf_state_cn("2026-11-01T00:00:00+08:00", T_EVE), "压平干叶标本")
-        self.assertEqual(dl._aged_leaf_state_cn("2026-11-23T00:00:00+08:00", T_EVE), "微凉鲜叶")
-        empty = self.root("booklet_absent")
-        self.assertIsNone(dl._settle_custom_desk_booklet_pages(
-            empty, local_date=D1, now_iso=T_EVE, state={}, slot_key="x", p_prim="free_home",
-            settled_events=[], memory_events=[],
-        ))
-        self.assertEqual(_snapshot_tree(empty), {})
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["ta_current_page"], 2)
+        self.assertEqual(out["partner_current_page"], 1)
+        notes = out["newly_revealed_margin_notes"]
+        self.assertEqual([note["note_cn"] for note in notes], ["读到这里歇一下"])
+        self.assertNotIn("state_cn", notes[0])
 
 
 class TestW56Desires(_TmpCase):

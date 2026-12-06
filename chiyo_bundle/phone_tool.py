@@ -434,6 +434,8 @@ PHONE_TOOL_SCHEMA = {
         "主体子动作包括开放动作 start_activity、finish_activity、skip_block 及基础起居动作："
         "start_meal、finish_meal、start_sleep、wake_up、attend_class、start_study、finish_study、"
         "take_nap、go_to_library、attend_club、go_errand_outing、prepare_meal、take_shower。"
+        "finish_activity 必须提交要结束的活动的 payload.activity_id，从开始回执的 receipt.active_override.activity_id "
+        "或读取日常作息的 data.current_activity.activity_id 取得。"
         "TA 侧严禁调用伴侣专属动作（open_blind_choice/partner_submit_blind_choice/"
         "partner_discuss_blind_choice/partner_persuade_stance/register_unformed_topic/"
         "place_partner_reservation/propose_shared_appointment/operator_generate_shop_arrivals/"
@@ -500,9 +502,9 @@ PHONE_TOOL_SCHEMA = {
                     "assign_or_move_category_item/revise_custom_category/record_blocked_attempt；"
                     "v09_world_commitments_act 支持 create_commitment/contact_npc_or_venue/"
                     "advance_due_commitments/generate_world_content_batch；"
-                    "v09_daily_living_act 只支持 start_meal/finish_meal/start_sleep/wake_up/"
+                    "v09_daily_living_act 支持 start_activity/finish_activity/skip_block 及 start_meal/finish_meal/start_sleep/wake_up/"
                     "attend_class/start_study/finish_study/take_nap/go_to_library/attend_club/"
-                    "go_errand_outing/prepare_meal/take_shower）；"
+                    "go_errand_outing/prepare_meal/take_shower；finish_activity 必须传入要结束的 activity_id）；"
                     "严禁包含 uid/authority/main_self_verified/actor_side/author_side/"
                     "clear_reservations 等禁止字段，也严禁冒充 partner/user 替伴侣表态或签同意。"
                 ),
@@ -2921,6 +2923,9 @@ _V09_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
     "v09_daily_living_act": {
         "endpoint": "/api/phone/v09/daily-living",
         "subject_actions": [
+            "start_activity",
+            "finish_activity",
+            "skip_block",
             "start_meal",
             "finish_meal",
             "start_sleep",
@@ -2936,6 +2941,9 @@ _V09_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
             "take_shower",
         ],
         "core_fields": {
+            "start_activity": ["primitive", "title_cn"],
+            "finish_activity": ["activity_id"],
+            "skip_block": [],
             "start_meal": ["meal_slot(breakfast|lunch|dinner|meal)"],
             "finish_meal": [],
             "start_sleep": [],
@@ -3883,6 +3891,8 @@ def phone_handler(args: Mapping[str, Any], **kwargs: Any) -> str:
                 message = "同一意图此前已在 v0.9 日常作息面生效，未重复写入。"
             elif status == "rejected":
                 message = "手机服务拒绝了这次 v0.9 日常作息操作，作息状态未改变。"
+                if doc.get("reason_code") in ("ACTIVITY_ID_REQUIRED", "ACTIVITY_CHANGED"):
+                    message = "请重新读取日常作息，确认要结束的活动，再提交这项活动的 activity_id。"
         try:
             from .companion_extras import record_phone_action_receipt
             receipt_args = (

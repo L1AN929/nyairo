@@ -254,9 +254,6 @@ class PropSchemaAlignmentAndIllnessTests(unittest.TestCase):
             json.dumps({"illness": {"phase": "convalescence"}}, ensure_ascii=False),
             encoding="utf-8",
         )
-        routine.apply_daily_living_action(
-            self.root, {"action": "finish_activity"}, actor_side="subject", now_iso=_iso("11:20")
-        )
         props_conv = routine.read_active_prop_affordances_zero_write(
             self.root, routine._parse_now(_iso("11:25"))
         )
@@ -389,6 +386,8 @@ class Layer3UsePropSettlementClosureTests(unittest.TestCase):
 
         # Slot 1: plant -> hydration rises above 35.0 and prop clears
         routine.tick_daily_living_routine(self.root, _iso("09:40"))
+        for hhmm in ("09:48", "09:56"):
+            routine.tick_daily_living_routine(self.root, _iso(hhmm))
         r_plant = routine.tick_daily_living_routine(self.root, _iso("10:05"))
         self.assertTrue(any(str(e).startswith("prop_plant:") for e in r_plant["settled_events"]), r_plant)
         nb_after, _ = v04_nb.load_state_readonly(self.root)
@@ -396,6 +395,8 @@ class Layer3UsePropSettlementClosureTests(unittest.TestCase):
 
         # Slot 2: craft carton -> unpacked into object_patina & carton ALL_SETTLED
         routine.tick_daily_living_routine(self.root, _iso("10:25"))
+        for hhmm in ("10:33", "10:41", "10:49"):
+            routine.tick_daily_living_routine(self.root, _iso(hhmm))
         r_craft = routine.tick_daily_living_routine(self.root, _iso("10:55"))
         self.assertTrue(any(str(e).startswith("prop_craft:") for e in r_craft["settled_events"]), r_craft)
         hc_snap = v05_hc.read_home_craft_snapshot(self.root, now_iso=_iso("10:56"))
@@ -404,6 +405,8 @@ class Layer3UsePropSettlementClosureTests(unittest.TestCase):
 
         # Slot 3: commitment -> PICKED_UP and prop clears (plus duplicate tick idempotency)
         routine.tick_daily_living_routine(self.root, _iso("14:10"))
+        for hhmm in ("14:18", "14:26", "14:34"):
+            routine.tick_daily_living_routine(self.root, _iso(hhmm))
         r_cm = routine.tick_daily_living_routine(self.root, _iso("14:45"))
         self.assertTrue(any(str(e).startswith("prop_commitment:") for e in r_cm["settled_events"]), r_cm)
         self.assertIsNone(routine.tick_daily_living_routine(self.root, _iso("14:48")))
@@ -411,19 +414,21 @@ class Layer3UsePropSettlementClosureTests(unittest.TestCase):
         settled_cm = next(c for c in cm_view["commitments"] if c["commitment_id"] == cid)
         self.assertEqual(settled_cm["state"], "PICKED_UP")
 
-        # Slot 4: workbench -> records workbench_touched_date & touched_refs; suppresses same day only
+        # Slot 4: the workbench stays untouched until there is an actual action.
         routine.tick_daily_living_routine(self.root, _iso("15:15"))
+        for hhmm in ("15:23", "15:31", "15:39"):
+            routine.tick_daily_living_routine(self.root, _iso(hhmm))
         r_wb = routine.tick_daily_living_routine(self.root, _iso("15:45"))
-        self.assertTrue(any(str(e).startswith("prop_workbench:") for e in r_wb["settled_events"]), r_wb)
+        self.assertFalse(any(str(e).startswith("prop_workbench:") for e in r_wb["settled_events"]), r_wb)
 
         props_after_all = routine.read_active_prop_affordances_zero_write(
             self.root, routine._parse_now(_iso("16:00")), limit=8
         )
-        self.assertEqual(props_after_all, [])
+        self.assertEqual([p["prop_ref"] for p in props_after_all], ["workbench:work"])
 
         dl_doc = json.loads(routine.daily_living_state_path(self.root).read_text(encoding="utf-8"))
-        self.assertEqual(dl_doc["workbench_touched_date"], DAY_1)
-        self.assertIn("art_sketch_01", dl_doc["touched_refs"])
+        self.assertEqual(dl_doc["workbench_touched_date"], "")
+        self.assertNotIn("art_sketch_01", dl_doc["touched_refs"])
 
         # Next day (Day 2), untouched unfinished workbench item surfaces cleanly again
         props_day2 = routine.read_active_prop_affordances_zero_write(

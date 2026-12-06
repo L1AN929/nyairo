@@ -42,8 +42,10 @@ for _entry in (str(_REPO_ROOT), str(_SCRIPTS_DIR), str(_WORLD_SCRIPTS_DIR), str(
         sys.path.insert(0, _entry)
 
 try:
+    from components.life.scripts import life_dwell as _dwell
     from components.life.scripts import state_tx_guard as _tx
 except ImportError:  # pragma: no cover
+    import life_dwell as _dwell
     import state_tx_guard as _tx  # type: ignore[no-redef]
 
 try:
@@ -2097,6 +2099,15 @@ def _phase(
     return out
 
 
+def _open_activity_id(override: Mapping[str, Any]) -> str:
+    if override.get("action") != "start_activity":
+        return ""
+    stored_id = override.get("activity_id")
+    if isinstance(stored_id, str) and stored_id:
+        return stored_id
+    return f"legacy_activity_{_tx.payload_fingerprint(override)}"
+
+
 def _override_phase(override: Mapping[str, Any], now_dt: datetime) -> Optional[dict[str, Any]]:
     ends_at = override.get("ends_at")
     end_dt = _parse_iso_strict(ends_at)
@@ -2124,7 +2135,7 @@ def _override_phase(override: Mapping[str, Any], now_dt: datetime) -> Optional[d
     elif not zone:
         zone = _default_zone_for_primitive(prim, kind)
     eff = override.get("effect")
-    return _phase(
+    phase = _phase(
         kind,
         str(override.get("label_cn") or override.get("title_cn") or "自由生活"),
         str(override.get("detail_cn") or ""),
@@ -2145,6 +2156,10 @@ def _override_phase(override: Mapping[str, Any], now_dt: datetime) -> Optional[d
         effect=eff if isinstance(eff, Mapping) else None,
         dish_cn=str(override.get("dish_cn") or ""),
     )
+    activity_id = _open_activity_id(override)
+    if activity_id:
+        phase["activity_id"] = activity_id
+    return phase
 
 
 def _kind_to_primitive(kind: str, away: bool) -> str:
@@ -3025,82 +3040,9 @@ def _today_meals(
     return meals
 
 
-def _journal_slot_entry(
-    slot: Mapping[str, Any],
-    now_dt: datetime,
-    *,
-    bio: Mapping[str, Any],
-    llm_meals: Optional[Mapping[str, Any]],
-    recipes_pool: tuple[str, ...],
-    dislikes: tuple[str, ...],
-) -> Optional[dict[str, str]]:
-    kind = str(slot.get("kind") or "")
-    prim = str(slot.get("primitive") or _kind_to_primitive(kind, bool(slot.get("away_from_home"))))
-    label_cn = str(slot.get("label_cn") or "")
-    title = str(slot.get("title_cn") or label_cn or "")
-    location_cn = str(slot.get("location_cn") or "屋里")
-    time_hm = str(slot.get("start_hm") or "")
-    if kind in ("sleeping", "free_living") or prim == "sleeping" or (
-        prim == "free_home" and title in ("", "自在生活")
-    ):
-        return None
-    if kind == "morning_wash":
-        title_cn, detail_cn = label_cn or "醒后洗漱", "醒来洗漱，慢慢清醒过来"
-    elif prim == "eating" or kind == "eating":
-        slot_k = _slot_of_label(label_cn) or _slot_by_bio(_hm_to_minutes(time_hm or "12:00"), bio)
-        dish_cn, flavor_cn = _pick_dish_for_slot(
-            slot_k, now_dt, llm_meals=llm_meals, recipes_pool=recipes_pool, dislikes=dislikes
-        )
-        title_cn = label_cn or "吃饭"
-        detail_cn = f"在{location_cn}吃了{dish_cn}，{flavor_cn}"
-    elif prim == "meal_prep" or kind == "cooking_prep":
-        title_cn, detail_cn = label_cn or "准备餐食", f"在{location_cn}准备餐食"
-    elif kind == "evening_shower":
-        title_cn, detail_cn = "洗热水澡", f"在{location_cn}洗澡放松"
-    elif kind == "evening_wash":
-        title_cn, detail_cn = "睡前洗漱", "洗漱准备休息"
-    elif prim == "napping" or kind == "afternoon_nap":
-        title_cn, detail_cn = label_cn or "小憩", "安静眯了一会儿"
-    elif kind == "in_class":
-        ct = str(slot.get("course_title") or title)
-        title_cn = title or "上课"
-        detail_cn = f"在{location_cn}上《{ct}》" if ct else f"在{location_cn}上课"
-    else:
-        title_cn = title or "日程安排"
-        detail_cn = str(slot.get("detail_cn") or (f"在{location_cn}{title_cn}" if location_cn not in title_cn else title_cn))
-    return {"time_hm": time_hm, "kind": kind or prim, "primitive": prim, "title_cn": title_cn, "detail_cn": detail_cn}
-
-
-def _build_daily_journal(
-    state: Mapping[str, Any],
-    now_dt: datetime,
-    *,
-    timeline: list[Mapping[str, Any]],
-    bio: Mapping[str, Any],
-    llm_meals: Optional[Mapping[str, Any]],
-    recipes_pool: tuple[str, ...],
-    dislikes: tuple[str, ...],
-) -> list[dict[str, str]]:
-    now_min = now_dt.hour * 60 + now_dt.minute
+def _build_daily_journal(state: Mapping[str, Any], now_dt: datetime) -> list[dict[str, str]]:
     local_date = now_dt.date().isoformat()
-    entries: list[dict[str, str]] = []
-    seen: set[tuple[str, str]] = set()
-
-    for slot in timeline:
-        if str(slot.get("status") or "") not in ("done", "active"):
-            start = _hm_to_minutes(str(slot.get("start_hm") or "00:00"))
-            if start > now_min:
-                continue
-        entry = _journal_slot_entry(
-            slot, now_dt, bio=bio, llm_meals=llm_meals, recipes_pool=recipes_pool, dislikes=dislikes
-        )
-        if entry is None:
-            continue
-        marker = (entry["time_hm"], entry["kind"])
-        if marker in seen:
-            continue
-        seen.add(marker)
-        entries.append(entry)
+    entries = [dict(row) for row in _journal_receipts(state, local_date)]
 
     for treat in (state.get("treats") or []):
         if not isinstance(treat, Mapping):
@@ -3113,6 +3055,7 @@ def _build_daily_journal(
         entries.append(
             {
                 "time_hm": recorded_at[11:16] or now_dt.strftime("%H:%M"),
+                "receipt_ref": f"treat:{recorded_at}:{item_cn}:{note_cn}",
                 "kind": "treat",
                 "primitive": "eating",
                 "title_cn": "收到点心",
@@ -3123,18 +3066,15 @@ def _build_daily_journal(
     for note in (state.get("partner_notes") or []):
         if not isinstance(note, Mapping):
             continue
-        if not _is_partner_note_active_for_date(note, local_date):
-            continue
         recorded_at = str(note.get("recorded_at") or "")
+        if not recorded_at.startswith(local_date):
+            continue
         nk = str(note.get("kind") or "note")
-        time_hm = (
-            "07:35"
-            if bool(note.get("carried_over")) and not recorded_at.startswith(local_date)
-            else (recorded_at[11:16] or now_dt.strftime("%H:%M"))
-        )
+        time_hm = recorded_at[11:16]
         entries.append(
             {
                 "time_hm": time_hm,
+                "receipt_ref": f"note:{nk}:{recorded_at}:{note.get('note_cn', '')}",
                 "kind": nk,
                 "primitive": "free_home",
                 "title_cn": _JOURNAL_TITLES.get(nk, "留言"),
@@ -3142,84 +3082,35 @@ def _build_daily_journal(
             }
         )
 
-    override = state.get("active_override")
-    if isinstance(override, Mapping):
-        started_at = str(override.get("started_at") or "")
-        if started_at.startswith(local_date):
-            ov_kind = str(override.get("kind") or "free_living")
-            ov_prim = str(override.get("primitive") or _kind_to_primitive(ov_kind, bool(override.get("away_from_home"))))
-            marker = (started_at[11:16], ov_kind)
-            if marker not in seen:
-                seen.add(marker)
-                entries.append(
-                    {
-                        "time_hm": started_at[11:16] or now_dt.strftime("%H:%M"),
-                        "kind": ov_kind,
-                        "primitive": ov_prim,
-                        "title_cn": f"开始{override.get('label_cn') or '小事'}",
-                        "detail_cn": str(override.get("detail_cn") or "").strip(),
-                    }
-                )
-
-    llm_ctl = state.get("llm_control")
-    if isinstance(llm_ctl, Mapping) and str(llm_ctl.get("calls_date") or "") == local_date:
-        thought = str(llm_ctl.get("last_decision_cn") or "").strip()
-        call_at = str(llm_ctl.get("last_call_at") or "")
-        if thought and call_at.startswith(local_date):
-            marker = (call_at[11:16], "llm_plan")
-            if marker not in seen:
-                entries.append(
-                    {
-                        "time_hm": call_at[11:16],
-                        "kind": "llm_plan",
-                        "primitive": "free_home",
-                        "title_cn": "今日随想",
-                        "detail_cn": thought,
-                    }
-                )
-
-    entries.sort(key=lambda item: (item["time_hm"], item["kind"]))
-    return entries[-20:]
+    by_receipt = {}
+    for entry in entries:
+        by_receipt.setdefault(entry["receipt_ref"], entry)
+    return sorted(by_receipt.values(), key=lambda row: str(row.get("time_hm") or ""))[-20:]
 
 
 _RHYTHM_STUDY_KINDS: frozenset[str] = frozenset({"studying", "library_study"})
 _RHYTHM_MEAL_KINDS: frozenset[str] = frozenset({"eating", "meal"})
 
 
+def _journal_receipts(state: Mapping[str, Any], date: str) -> list[Mapping[str, Any]]:
+    rows = (state.get("journal_history") or {}).get(date, [])
+    return [
+        row for row in rows if isinstance(row, Mapping)
+        and str(row.get("receipt_ref") or "").startswith(("activity_finish:", "note:", "treat:"))
+    ]
+
+
+def _journal_activity_titles(state: Mapping[str, Any], date: str) -> list[str]:
+    return [
+        str(row["title_cn"]) for row in _journal_receipts(state, date)
+        if row.get("kind") == "activity_finish" and row.get("title_cn")
+    ]
+
+
 def _summarize_previous_day(state: Mapping[str, Any], previous_date: str) -> str:
-    counters = state.get("day_counters")
-    if not isinstance(counters, Mapping) or str(counters.get("local_date") or "") != previous_date:
-        counters = {}
-    history = state.get("journal_history")
-    entries = history.get(previous_date) if isinstance(history, Mapping) else None
-
-    meals = _safe_int(counters.get("meals_today"), 0)
-    blocks_done = _safe_int(counters.get("blocks_done_today"), 0)
-    classes = _safe_int(counters.get("classes_done_today"), 0)
-    study = _safe_int(counters.get("study_done_today"), 0)
-    treats = _safe_int(counters.get("treats_today"), 0)
-
-    if isinstance(entries, list):
-        j_meals = sum(1 for e in entries if isinstance(e, Mapping) and str(e.get("kind") or "") in _RHYTHM_MEAL_KINDS)
-        j_blocks = sum(
-            1
-            for e in entries
-            if isinstance(e, Mapping)
-            and str(e.get("primitive") or "") in ("engaged_away", "casual_away", "focused_home")
-        )
-        meals = max(meals, j_meals)
-        blocks_done = max(blocks_done, j_blocks, classes + study)
-
-    parts: list[str] = []
-    if meals:
-        parts.append(f"用完{meals}餐")
-    if blocks_done:
-        parts.append(f"完成{blocks_done}项安排")
-    if treats:
-        parts.append(f"收到{treats}份点心")
-    if not parts:
-        parts.append("自在安静度过")
-    return f"{previous_date}：" + "、".join(parts) + "。"
+    entries = _journal_receipts(state, previous_date)
+    titles = [str(row["title_cn"]) for row in entries if row.get("title_cn")]
+    return f"{previous_date}：" + "、".join(titles[-3:]) if titles else ""
 
 
 def _is_next_calendar_day(prev_date: str, cur_date: str) -> bool:
@@ -3255,18 +3146,9 @@ def _maybe_rollover_journal(state: dict[str, Any], now_dt: datetime) -> bool:
     today = now_dt.date().isoformat()
     if not prev_date or prev_date == today:
         return False
-    state["yesterday_journal_summary"] = _summarize_previous_day(state, prev_date)
-    prev_traces: list[str] = []
-    for tr in state.get("settled_traces") or []:
-        if not isinstance(tr, Mapping):
-            continue
-        if str(tr.get("local_date") or "") == prev_date:
-            s_cn = str(tr.get("summary_cn") or "").strip()
-            if s_cn and s_cn not in prev_traces:
-                prev_traces.append(s_cn[:120])
-    if prev_traces:
-        state["yesterday_traces"] = prev_traces[-6:]
-
+    state["yesterday_journal_summary"] = (
+        _summarize_previous_day(state, prev_date) if _is_next_calendar_day(prev_date, today) else ""
+    )
     is_adjacent_tomorrow = _is_next_calendar_day(prev_date, today)
     raw_notes = state.get("partner_notes")
     if isinstance(raw_notes, list):
@@ -3295,7 +3177,9 @@ def _record_journal_history(state: dict[str, Any], projection: Mapping[str, Any]
         state["journal_history"] = history
     local_date = str(projection.get("local_date") or now_dt.date().isoformat())
     entries = projection.get("daily_journal")
-    history[local_date] = copy.deepcopy(list(entries)) if isinstance(entries, list) else []
+    verified = _journal_receipts(state, local_date)
+    legacy = [row for row in history.get(local_date, []) if isinstance(row, Mapping) and row not in verified]
+    history[local_date] = legacy + (copy.deepcopy(entries) if isinstance(entries, list) else [])
     for stale in sorted(history)[:-7]:
         history.pop(stale, None)
 
@@ -3568,8 +3452,7 @@ def _build_rhythm_habits(
         history = {}
 
     def _entries_for(day_iso: str) -> list[Mapping[str, Any]]:
-        entries = history.get(day_iso)
-        return [e for e in entries if isinstance(e, Mapping)] if isinstance(entries, list) else []
+        return _journal_receipts(state, day_iso)
 
     def _has_active_focus(day_iso: str) -> bool:
         for e in _entries_for(day_iso):
@@ -3580,7 +3463,7 @@ def _build_rhythm_habits(
                 return True
         return False
 
-    history_dates = sorted(str(k) for k, v in history.items() if isinstance(v, list))[-7:]
+    history_dates = sorted(str(k) for k in history if _entries_for(str(k)))[-7:]
     recorded_days = len(history_dates)
     today = now_dt.date()
     today_iso = today.isoformat()
@@ -7239,34 +7122,6 @@ def _settle_world_commitment_prop(
     return False
 
 
-def _settle_workbench_work_prop(resolved_root: Path, state: dict[str, Any], *, local_date: str) -> bool:
-    art_id = ""
-    for wb_name in ("workbench_tray.json", "workbench_curio.json"):
-        wb_path = resolved_root / "phone" / wb_name
-        if not _is_regular_file(wb_path):
-            continue
-        wb_doc = _read_json_readonly(wb_path)
-        if isinstance(wb_doc, Mapping):
-            tray = wb_doc.get("tray") if isinstance(wb_doc.get("tray"), Mapping) else {}
-            work_obj = tray.get("work") if isinstance(tray.get("work"), Mapping) else {}
-            art_id = str(work_obj.get("artifact_id") or "").strip()[:80]
-        if art_id:
-            break
-    prev_wb_date = str(state.get("workbench_touched_date") or "")
-    touched_list = (
-        [str(x).strip() for x in (state.get("touched_refs") or []) if isinstance(x, str) and x.strip()]
-        if prev_wb_date == local_date
-        else []
-    )
-    tokens = [f"workbench:{art_id}", art_id] if art_id else ["workbench:work"]
-    for tok in tokens:
-        if tok and tok not in touched_list:
-            touched_list.append(tok)
-    state["workbench_touched_date"] = local_date
-    state["touched_refs"] = touched_list[-32:]
-    return True
-
-
 def _mutate_runtime_metrics(rt_path: Path, *, fatigue_delta: float = 0.0, hunger_delta: float = 0.0, thirst_delta: float = 0.0) -> bool:
     try:
         with _tx.state_file_lock(rt_path):
@@ -7296,124 +7151,6 @@ def _mutate_runtime_metrics(rt_path: Path, *, fatigue_delta: float = 0.0, hunger
             return True
     except Exception:
         return False
-
-
-def _settle_book_page_advance(
-    resolved_root: Path,
-    *,
-    book_title: str,
-    local_date: str,
-    now_iso: str,
-    state: dict[str, Any],
-    slot_key: str,
-    p_prim: str,
-    settled_events: list[str],
-    memory_events: list[dict[str, Any]],
-) -> None:
-    """Ch.111 book-page foreshadow coupling: advance +8..+15 pages, emit episode on revealed notes.
-
-    Ch.100/101: when ``phone/custom_desk_booklet.json`` exists, the co-read desk booklet's
-    ``ta_current_page`` also advances by 1-2 pages; a tucked note/leaf that unlocks carries
-    ``book_title``, ``target_page`` and an aged-leaf ``state_cn``.
-    """
-    if not book_title or not resolved_root:
-        return
-    _settle_custom_desk_booklet_pages(
-        resolved_root,
-        local_date=local_date,
-        now_iso=now_iso,
-        state=state,
-        slot_key=slot_key,
-        p_prim=p_prim,
-        settled_events=settled_events,
-        memory_events=memory_events,
-    )
-    try:
-        from components.life.scripts import v05_dreams_desires_foreshadow as _v05_bk
-    except Exception:
-        try:
-            import v05_dreams_desires_foreshadow as _v05_bk  # type: ignore[no-redef]
-        except Exception:
-            return
-    spark_path = resolved_root / "life" / "v05_inner_spark.json"
-    if not _is_regular_file(spark_path):
-        return
-    page_offset = 8 + int(hashlib.sha256(f"{local_date}:{book_title}".encode()).hexdigest()[:2], 16) % 8
-    try:
-        proj = _v05_bk.project_v05_inner_spark_state(
-            resolved_root, has_subject_capability=True, now_iso=now_iso,
-        )
-        books = proj.get("foreshadow_books") or []
-        cur_page = 1
-        total_pages = 60
-        for b in books:
-            if isinstance(b, Mapping) and str(b.get("book_title") or "") == book_title:
-                cur_page = int(b.get("current_page") or 1)
-                total_pages = int(b.get("total_pages") or 60)
-                break
-        new_page = min(cur_page + page_offset, total_pages)
-        if new_page <= cur_page:
-            return
-        adv_res = _v05_bk.advance_reading_page(
-            resolved_root,
-            book_title=book_title,
-            new_page=new_page,
-            now_iso=now_iso,
-            actor_side="subject",
-        )
-    except Exception:
-        return
-    if not isinstance(adv_res, Mapping):
-        return
-    settled_events.append(f"book_page:{slot_key}")
-    revealed = adv_res.get("newly_revealed_notes") or []
-    if revealed:
-        first_note = revealed[0] if isinstance(revealed, list) and isinstance(revealed[0], Mapping) else {}
-        leaf_state_cn = _aged_leaf_state_cn(
-            first_note.get("created_at") or first_note.get("tucked_at") if isinstance(first_note, Mapping) else None,
-            now_iso,
-        )
-        trace_cn_bk = "翻书时掉出一张夹页字条"
-        _append_settled_trace(
-            state,
-            local_date=local_date,
-            slot_key=f"book:{slot_key}",
-            now_iso=now_iso,
-            primitive=p_prim,
-            summary_cn=trace_cn_bk,
-        )
-        settled_events.append(f"book_note:{slot_key}")
-        bk_refs = {
-            "slot_key": slot_key,
-            "book_title": book_title[:20],
-            "target_page": int(new_page),
-            "state_cn": leaf_state_cn,
-        }
-        try:
-            from components.life.scripts import lived_memory_sink as _mem_bk
-            _mem_bk.emit_lived_episode_safe(
-                resolved_root,
-                episode_key=f"v09_book_note:{slot_key}"[:120],
-                domain="v09_daily_living",
-                topic=f"翻书《{book_title[:20]}》发现夹页字条",
-                exact_detail=trace_cn_bk,
-                gist_summary=trace_cn_bk,
-                occurred_at=now_iso,
-                emotional_salience=0.52,
-                source_refs=dict(bk_refs),
-            )
-        except Exception:
-            pass
-        memory_events.append({
-            "episode_key": f"v09_book_note:{slot_key}"[:120],
-            "domain": "v09_daily_living",
-            "topic": f"翻书《{book_title[:20]}》发现夹页字条",
-            "exact_detail": trace_cn_bk,
-            "gist_summary": trace_cn_bk,
-            "occurred_at": now_iso,
-            "emotional_salience": 0.52,
-            "source_refs": dict(bk_refs),
-        })
 
 
 def _append_settled_trace(
@@ -8147,97 +7884,6 @@ def _bind_venue_to_topology_zero_write(
         ):
             return node["node_id"], node["label_cn"] or node["node_id"]
     return "", ""
-
-
-def _aged_leaf_state_cn(created_at: Any, now_iso: Any) -> str:
-    """Ch.101 aged-leaf state for a tucked pressed leaf: fresh -> half-dry curl -> flat specimen."""
-    c_dt = _parse_iso_strict(created_at)
-    n_dt = _parse_iso_strict(now_iso)
-    if c_dt is None or n_dt is None:
-        return "微凉鲜叶"
-    try:
-        days = (n_dt - c_dt).total_seconds() / 86400.0
-    except Exception:
-        return "微凉鲜叶"
-    if days < 3.0:
-        return "微凉鲜叶"
-    if days < 14.0:
-        return "微卷半干叶"
-    return "压平干叶标本"
-
-
-def _settle_custom_desk_booklet_pages(
-    resolved_root: Path,
-    *,
-    local_date: str,
-    now_iso: str,
-    state: dict[str, Any],
-    slot_key: str,
-    p_prim: str,
-    settled_events: list[str],
-    memory_events: list[dict[str, Any]],
-) -> Optional[dict[str, Any]]:
-    """Ch.100/101: advance the co-read desk booklet ``ta_current_page`` by 1-2 pages."""
-    rel = ("phone", "custom_desk_booklet.json")
-    doc = _w56_read_rel_doc(resolved_root, *rel)
-    if not isinstance(doc, Mapping) or not isinstance(doc.get("pages"), list) or not doc["pages"]:
-        return None
-    _rlf_bk, barrier_bk = _load_forget_barrier_fail_closed_zero_write(resolved_root)
-    if bool(barrier_bk.get("fail_closed")):
-        return None
-    total = len(doc["pages"])
-    cur = max(1, min(total, _safe_int(doc.get("ta_current_page", doc.get("current_page")), 1)))
-    if cur >= total:
-        return None
-    step = 1 + hashlib.sha256(f"{local_date}:{slot_key}".encode("utf-8")).digest()[0] % 2
-    target = min(total, cur + step)
-    try:
-        from components.life.scripts import phone_reading as _pr_bk
-        res = _pr_bk.advance_custom_desk_booklet_page(
-            resolved_root, new_page=int(target), reader_side="subject", now_iso=now_iso,
-        )
-    except Exception:
-        return None
-    if not isinstance(res, Mapping) or not res.get("ok"):
-        return None
-    settled_events.append(f"desk_booklet_page:{slot_key}")
-    book_title = _strip_so(str(res.get("title") or doc.get("title") or "桌边小册")).strip()[:20] or "桌边小册"
-    revealed = [
-        n for n in list(res.get("newly_revealed_margin_notes") or []) + list(res.get("revealed_foreshadow_notes") or [])
-        if isinstance(n, Mapping)
-    ]
-    out: dict[str, Any] = {"book_title": book_title, "target_page": int(target), "revealed_count": len(revealed)}
-    if revealed:
-        first = revealed[0]
-        leaf_state_cn = _aged_leaf_state_cn(first.get("created_at") or first.get("tucked_at"), now_iso)
-        trace_cn = f"翻到《{book_title}》第{int(target)}页，夹着一片{leaf_state_cn}和一张字条"
-        _append_settled_trace(
-            state,
-            local_date=local_date,
-            slot_key=f"booklet:{slot_key}",
-            now_iso=now_iso,
-            primitive=p_prim,
-            summary_cn=trace_cn,
-        )
-        settled_events.append(f"desk_booklet_note:{slot_key}")
-        refs = {
-            "slot_key": slot_key,
-            "book_title": book_title,
-            "target_page": int(target),
-            "state_cn": leaf_state_cn,
-        }
-        memory_events.append({
-            "episode_key": f"v09_booklet_note:{slot_key}"[:120],
-            "domain": "v09_daily_living",
-            "topic": f"共读《{book_title}》翻到夹页",
-            "exact_detail": trace_cn,
-            "gist_summary": trace_cn,
-            "occurred_at": now_iso,
-            "emotional_salience": 0.54,
-            "source_refs": refs,
-        })
-        out.update({"state_cn": leaf_state_cn, "trace_cn": trace_cn})
-    return out
 
 
 def _w56_meal_slot_for(start_hm: str) -> str:
@@ -8986,6 +8632,21 @@ def _w56_template_matches(tpl: Mapping[str, Any], needles: Sequence[str], *, min
     return False
 
 
+def _interrupted_slot(marker: Optional[Mapping[str, Any]], now_dt: datetime) -> bool:
+    if marker is None:
+        return False
+    ticked = _parse_iso_strict(marker.get("ticked_at"))
+    return (bool(marker.get("interrupted")) or ticked is None or ticked > now_dt
+            or _dwell.evaluate_host_gap(ticked, now_dt) is not None)
+
+
+def _same_observed_slot(marker: Mapping[str, Any], projection: Mapping[str, Any]) -> bool:
+    active = projection["current_activity"]
+    return (marker.get("local_date") == projection["local_date"]
+            and marker.get("kind") == active["kind"]
+            and marker.get("started_hm") == active["started_hm"])
+
+
 def settle_slot_transition_effects(
     resolved_root: Path,
     state: dict[str, Any],
@@ -9001,7 +8662,7 @@ def settle_slot_transition_effects(
     now_iso = now_dt.replace(microsecond=0).isoformat()
     local_date = str(projection.get("local_date") or now_dt.date().isoformat())
     cur = projection.get("current_activity")
-    if not isinstance(cur, Mapping):
+    if not isinstance(cur, Mapping) or _interrupted_slot(prev_marker, now_dt):
         return {"settled_events": settled_events, "should_release_autonomy": False, "memory_events": memory_events}
 
     settled_keys = state.setdefault("settled_slot_keys", [])
@@ -9045,7 +8706,9 @@ def settle_slot_transition_effects(
                 )
             )
         )
-        if not is_midnight_continuation and prev_sig != cur_sig and p_prim and done_key not in seen_keys:
+        expected_end = _parse_iso_strict(prev_marker.get("ends_at"))
+        if (not is_midnight_continuation and prev_sig != cur_sig and p_prim and done_key not in seen_keys
+                and (expected_end is None or now_dt >= expected_end)):
             p_title = str(prev_marker.get("title_cn") or p_kind or p_prim).strip()[:32]
             p_eff = prev_marker.get("effect") if isinstance(prev_marker.get("effect"), Mapping) else {}
             p_verb = str(p_eff.get("verb") or "").upper()
@@ -9553,34 +9216,6 @@ def settle_slot_transition_effects(
                 prop_label = str(
                     p_eff.get("target_cn") or p_eff.get("prop_ref") or p_eff.get("note_cn") or p_title
                 ).strip()[:20]
-                # --- W38: book-page foreshadow coupling (Ch.111) ---
-                _book_title_cand = str(
-                    p_eff.get("book_title") or p_eff.get("prop_ref") or ""
-                ).strip()[:40]
-                if _book_title_cand and any(
-                    tok in (p_title + _book_title_cand)
-                    for tok in ("书", "读", "翻", "绘本", "图册", "小册", "booklet")
-                ):
-                    _settle_book_page_advance(
-                        resolved_root,
-                        book_title=_book_title_cand,
-                        local_date=p_date,
-                        now_iso=now_iso,
-                        state=state,
-                        slot_key=done_key,
-                        p_prim=p_prim,
-                        settled_events=settled_events,
-                        memory_events=memory_events,
-                    )
-                if any(tok in prop_label for tok in ("茶", "水", "杯", "壶", "汤", "饮")):
-                    fat_d, thi_d = -0.02, -0.10
-                elif p_prim == "casual_away":
-                    fat_d, thi_d = 0.05, 0.06
-                elif p_prim == "focused_home":
-                    fat_d, thi_d = 0.05, 0.05
-                else:
-                    fat_d, thi_d = 0.02, 0.03
-                trace_cn = f"摆弄了会儿{prop_label}"
                 p_prop_ref = str(p_eff.get("prop_ref") or "").strip()
                 safe_ref_tok = re.sub(r"[^A-Za-z0-9_.:-]+", "_", p_prop_ref or "prop")[:32]
                 prop_op_key = f"v09_prop:{safe_slot_tok}:{safe_ref_tok}"[:96]
@@ -9674,9 +9309,6 @@ def settle_slot_transition_effects(
                         skip_social_appointments=bool(w56_declined_cid),
                     ):
                         settled_events.append(f"prop_commitment:{done_key}")
-                elif p_prop_ref == "workbench:work":
-                    if _settle_workbench_work_prop(resolved_root, state, local_date=p_date):
-                        settled_events.append(f"prop_workbench:{done_key}")
                 elif p_prop_ref == "matter:soiled_cleanup":
                     if _settle_soiled_matter_cleanup_prop(resolved_root, prop_op_key=prop_op_key, now_iso=now_iso):
                         settled_events.append(f"prop_matter_cleanup:{done_key}")
@@ -9688,24 +9320,6 @@ def settle_slot_transition_effects(
                 else:
                     fat_d, thi_d = 0.08, 0.08
                 trace_cn = f"屋里忙完了「{p_title}」"
-                # --- W38: book-page foreshadow coupling for STUDY/focused reading (Ch.111) ---
-                _study_book_cand = str(
-                    p_eff.get("book_title") or ""
-                ).strip()[:40]
-                if _study_book_cand or any(
-                    tok in p_title for tok in ("书", "读", "翻", "绘本", "图册", "小册")
-                ):
-                    _settle_book_page_advance(
-                        resolved_root,
-                        book_title=_study_book_cand or p_title[:40],
-                        local_date=p_date,
-                        now_iso=now_iso,
-                        state=state,
-                        slot_key=done_key,
-                        p_prim=p_prim,
-                        settled_events=settled_events,
-                        memory_events=memory_events,
-                    )
             elif p_prim == "casual_away" or p_kind == "errand_outing" or p_verb == "VISIT_PLACE":
                 fat_d, thi_d = 0.05, 0.06
                 trace_cn = f"外头逛了趟「{p_title}」"
@@ -9845,7 +9459,7 @@ def settle_slot_transition_effects(
                 except Exception:
                     pass
 
-            if trace_cn:
+            if trace_cn and p_prim != "focused_home" and p_verb != "ADVANCE_ARC":
                 _append_settled_trace(
                     state,
                     local_date=p_date,
@@ -9970,27 +9584,6 @@ def settle_slot_transition_effects(
                         now_iso=now_iso,
                     )
                     settled_events.append(f"so_rule:{_so_rule_id}:{done_key}")
-                except Exception:
-                    pass
-
-            # --- W34: mainline arc completion publishes creation into world ---
-            _pub_creation = p_eff.get("publish_creation") if isinstance(p_eff.get("publish_creation"), Mapping) else None
-            _arc_completed = bool(arc_salience and arc_salience >= 0.68) if p_verb == "ADVANCE_ARC" else False
-            if p_verb == "ADVANCE_ARC" and (_pub_creation or _arc_completed):
-                try:
-                    from components.life.scripts import v02_v03_daily_loop_bridge as _br_pub
-                    _br_pub.register_creation_into_world(
-                        resolved_root,
-                        creation=dict(_pub_creation) if _pub_creation else {
-                            "creation_kind": "booklet",
-                            "title_cn": str(p_eff.get("arc_title_cn") or p_title or "").strip()[:48],
-                            "detail_cn": str(p_eff.get("step_note_cn") or trace_cn or "").strip()[:80],
-                        },
-                        source_ref=f"v09:{done_key}"[:80],
-                        operation_key=f"v09_pub:{safe_slot_tok}"[:80],
-                        now_iso=now_iso,
-                    )
-                    settled_events.append(f"creation_world:{done_key}")
                 except Exception:
                     pass
 
@@ -10796,57 +10389,21 @@ def _project(
         active_started_hm=str(active["started_hm"]),
     )
 
-    started_meal_slots = {
-        slot_k
-        for slot_k, _lbl, start, end in bio["meal_slots"]
-        if (end > start and now_min >= start) or (end < start and _in_arc(now_min, start, bio["sleep_start"]))
-    }
-    if not bio["night_shift_sleep"]:
-        # Diurnal standard count from fixed wake+25..18:50
-        started_meal_slots = {
-            slot_k
-            for slot_k, _lbl, start, _end in bio["meal_slots"]
-            if now_min >= start
-        }
-    manual_meal_slots = {
-        str(s) for s in (counters.get("meal_slots_done") or []) if isinstance(s, str) and s
-    }
-
-    blocks_done = sum(
-        1
-        for slot in timeline
-        if str(slot.get("status") or "") == "done"
-        and str(slot.get("primitive") or "") in ("engaged_away", "casual_away", "focused_home")
-    )
+    daily_journal = _build_daily_journal(state, now_dt)
+    completed = [row for row in _journal_receipts(state, local_date) if row.get("kind") == "activity_finish"]
+    blocks_done = sum(row.get("primitive") in ("engaged_away", "casual_away", "focused_home")
+                      for row in completed)
+    manual_meal_slots = {slot for slot in counters.get("meal_slots_done", []) if slot}
     blocks_total = sum(
         1
         for slot in timeline
         if str(slot.get("primitive") or "") in ("engaged_away", "casual_away", "focused_home")
     )
-    scheduled_class_keys = {
-        str(slot.get("start_hm") or "")
-        for slot in timeline
-        if str(slot.get("status") or "") == "done" and str(slot.get("kind") or "") == "in_class"
-    }
-    manual_class_keys = {
-        str(s) for s in (counters.get("class_keys_done") or []) if isinstance(s, str) and s
-    }
-    study_done_slots = sum(
-        1
-        for slot in timeline
-        if str(slot.get("status") or "") == "done" and str(slot.get("kind") or "") in _RHYTHM_STUDY_KINDS
-    )
-
-    meals_today = min(
-        3,
-        max(_safe_int(counters.get("meals_today"), 0), len(started_meal_slots | manual_meal_slots)),
-    )
-    classes_done_today = max(
-        _safe_int(counters.get("classes_done_today"), 0),
-        len((scheduled_class_keys | manual_class_keys) - {""}),
-    )
-    study_done_today = max(_safe_int(counters.get("study_done_today"), 0), study_done_slots)
-    blocks_done_today = max(_safe_int(counters.get("blocks_done_today"), 0), blocks_done)
+    class_keys = set(counters.get("class_keys_done") or [])
+    meals_today = min(3, len(manual_meal_slots))
+    study_done_today = _safe_int(counters.get("study_done_today"), 0)
+    blocks_done_today = blocks_done
+    classes_done_today = len(class_keys)
     treats_today = sum(
         1
         for t in (state.get("treats") or [])
@@ -10874,13 +10431,8 @@ def _project(
     llm_control_proj["configured"] = bool(llm_status_view.get("configured"))
     llm_control_proj["model_available"] = str(llm_status_view.get("model_name") or "")
 
-    today_traces = [
-        str(tr.get("summary_cn") or "")
-        for tr in (state.get("settled_traces") or [])
-        if isinstance(tr, Mapping)
-        and str(tr.get("local_date") or "") == local_date
-        and str(tr.get("summary_cn") or "").strip()
-    ]
+    today_traces = _journal_activity_titles(state, local_date)
+    yesterday = (now_dt.date() - timedelta(days=1)).isoformat()
 
     obs_iso = now_dt.replace(microsecond=0).isoformat()
     if _include_world_extensions:
@@ -10989,23 +10541,15 @@ def _project(
         "weather_outfit": _build_weather_outfit(
             day_root, now_dt, accessories=char_ctx["accessories"], llm_carry_hint=llm_carry_hint
         ),
-        "daily_journal": _build_daily_journal(
-            state,
-            now_dt,
-            timeline=timeline,
-            bio=bio,
-            llm_meals=llm_meals,
-            recipes_pool=tuple(recipes),
-            dislikes=tuple(dislikes),
-        ),
-        "yesterday_journal_summary": str(state.get("yesterday_journal_summary") or ""),
+        "daily_journal": daily_journal,
+        "yesterday_journal_summary": _summarize_previous_day(state, yesterday),
         "active_prop_affordances": prop_affordances,
         "today_settled_summary": {
             "local_date": local_date,
             "count": len(today_traces),
             "traces": today_traces[-6:],
         },
-        "yesterday_traces": list(state.get("yesterday_traces") or [])[:6],
+        "yesterday_traces": _journal_activity_titles(state, yesterday)[-6:],
         "llm_control": llm_control_proj,
         "llm_day_plan": copy.deepcopy(dict(llm_plan)) if llm_for_today else {},
         "life_arcs": _project_life_arcs_summary(state),
@@ -11633,11 +11177,34 @@ def _apply_subject_action(
             quiet_sleep=(prim in ("sleeping", "napping")),
             hand_busy_private=(prim == "washing"),
         )
+        ov["activity_id"] = f"activity_{_safe_int(state.get('revision'), 0) + 1}"
         return {"action": action, "active_override": ov}
 
     if action == "finish_activity":
-        prev = _clear_override(state)
-        return {"action": action, "finished": prev.get("primitive") if prev else None}
+        activity_id = payload.get("activity_id")
+        if not isinstance(activity_id, str) or not activity_id or len(activity_id) > 96:
+            raise DailyLivingError(400, "ACTIVITY_ID_REQUIRED", "请先读取当前作息，确认要结束的活动并提交其 activity_id。")
+        active = state.get("active_override")
+        if not isinstance(active, Mapping) or _open_activity_id(active) != activity_id:
+            raise DailyLivingError(409, "ACTIVITY_CHANGED", "这项活动已切换或结束，请重新读取作息确认。")
+        started = _parse_iso_strict(active.get("started_at"))
+        ends = _parse_iso_strict(active.get("ends_at"))
+        title = str(active.get("title_cn") or "").strip()
+        if not title or started is None or ends is None or not started <= now_dt < ends:
+            raise DailyLivingError(409, "ACTIVITY_CHANGED", "这项活动已切换或结束，请重新读取作息确认。")
+
+        _clear_override(state)
+        primitive = str(active.get("primitive") or "")
+        rows = state.setdefault("journal_history", {}).setdefault(now_dt.date().isoformat(), [])
+        rows.append({
+            "receipt_ref": f"activity_finish:{activity_id}",
+            "time_hm": now_dt.strftime("%H:%M"),
+            "kind": "activity_finish",
+            "primitive": primitive,
+            "title_cn": f"完成「{title}」",
+            "detail_cn": "",
+        })
+        return {"action": action, "finished": primitive, "activity_id": activity_id}
 
     if action == "skip_block":
         _clear_override(state)
@@ -11979,7 +11546,8 @@ def _collect_recent_multiday_recalls_zero_write(
                 elif isinstance(row, str):
                     _push_recall(row)
 
-    for yt in list(work_state.get("yesterday_traces") or [])[-4:]:
+    previous_date = (datetime.fromisoformat(local_date).date() - timedelta(days=1)).isoformat()
+    for yt in _journal_activity_titles(work_state, previous_date)[-4:]:
         if not isinstance(yt, str) or not yt.strip():
             continue
         if _is_forget_blocked_safe(rlf_mod, barrier, {"summary": yt}, (yt,)):
@@ -12083,7 +11651,7 @@ def _build_safe_llm_context(
         "sleep_rhythm": dict(rhythm),
         "fixed_blocks": fixed_summary[:8],
         "world_commitments": [str(c.get("title_cn") or "") for c in commitments][:4],
-        "recent_yesterday_summary": str(work_state.get("yesterday_journal_summary") or "")[:120],
+        "recent_yesterday_summary": str(proj.get("yesterday_journal_summary") or "")[:120],
         "recent_multiday_recalls": _collect_recent_multiday_recalls_zero_write(
             resolved_root, work_state, local_date=local_date, now_iso=now_iso
         ),
@@ -12647,12 +12215,11 @@ def check_daily_living_tick_needed_zero_write(
     marker = state.get("last_tick_marker")
     if not isinstance(marker, Mapping):
         return True
-    active = projection["current_activity"]
-    return not (
-        str(marker.get("local_date") or "") == projection["local_date"]
-        and str(marker.get("kind") or "") == active["kind"]
-        and str(marker.get("started_hm") or "") == active["started_hm"]
-    )
+    if not _same_observed_slot(marker, projection):
+        return True
+    ticked = _parse_iso_strict(marker.get("ticked_at"))
+    # The host polls every minute. Keep occasional proof of attendance in long slots.
+    return ticked is None or (now_dt - ticked).total_seconds() >= _dwell.HOST_GAP_MIN_SECONDS // 2
 
 
 def _compute_planned_wake_iso(
@@ -12849,6 +12416,15 @@ def tick_daily_living_routine(
         local_date = projection["local_date"]
         active = projection["current_activity"]
 
+        interrupted = _interrupted_slot(prev_marker, now_dt)
+        if prev_marker is not None and _same_observed_slot(prev_marker, projection):
+            # A mid-slot resume can refresh attendance, but cannot complete the lost interval.
+            prev_marker["ticked_at"] = now_dt.replace(microsecond=0).isoformat()
+            prev_marker["interrupted"] = interrupted
+            state["last_tick_marker"] = prev_marker
+            _tx.atomic_write_json(state_path, state)
+            return None
+
         settle_res = settle_slot_transition_effects(
             resolved_root,
             state,
@@ -12857,6 +12433,7 @@ def tick_daily_living_routine(
             now_dt,
         )
 
+        projection["daily_journal"] = _build_daily_journal(state, now_dt)
         _sync_counters_from_projection(state, now_dt, projection)
         _record_journal_history(state, projection, now_dt)
 
@@ -12875,6 +12452,7 @@ def tick_daily_living_routine(
             "away_from_home": bool(active.get("away_from_home")),
             "quiet_sleep": bool(active.get("quiet_sleep")),
             "ticked_at": now_dt.replace(microsecond=0).isoformat(),
+            "ends_at": (now_dt + timedelta(minutes=active["remaining_minutes"])).isoformat(timespec="minutes"),
         }
         if active.get("obligation_id"):
             marker_doc["obligation_id"] = str(active["obligation_id"])[:48]
@@ -12893,7 +12471,8 @@ def tick_daily_living_routine(
     # 0-LLM sleep-onset & wake-onset cross-module transitions
     _settle_sleep_wake_transitions(
         resolved_root,
-        prev_prim=str((prev_marker or {}).get("primitive") or ""),
+        prev_prim=(str(active.get("primitive") or "") if interrupted
+                   else str((prev_marker or {}).get("primitive") or "")),
         cur_prim=str(active.get("primitive") or ""),
         active=active,
         local_date=local_date,

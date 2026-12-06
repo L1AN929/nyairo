@@ -45,7 +45,7 @@ import tempfile
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 _WORLD_SCRIPTS = REPO_ROOT / "components" / "world" / "scripts"
@@ -705,6 +705,7 @@ def default_ecology_state() -> dict[str, Any]:
         "economy": {
             "living_floor_cents": DEFAULT_LIVING_FLOOR_CENTS,
             "ledger_entries": [],
+            "ledger_carry_cents": {},
             "savings_goals": {},
             "budget_deliberations": [],
             "stipend_escrow": {},
@@ -775,7 +776,11 @@ def read_stored_ecology_zero_write(day_root: Path | str) -> tuple[dict[str, Any]
             if key in parsed:
                 merged[key] = copy.deepcopy(parsed[key])
         if isinstance(merged.get("economy"), dict):
-            merged["economy"].setdefault("item_gift_escrow", {})
+            eco = merged["economy"]
+            eco.setdefault("item_gift_escrow", {})
+            entries = eco.get("ledger_entries")
+            if isinstance(entries, list) and len(entries) > MAX_LEDGER_ENTRIES:
+                _retain_ledger_window(eco, entries)
         return merged, None
     except Exception:
         return default_ecology_state(), "V03_ECOLOGY_STATE_CORRUPT"
@@ -1276,32 +1281,44 @@ def _sync_acute_illness_to_adult_intimacy(day_root: Path, *, is_acute: bool, pha
 # ---------------------------------------------------------------------------
 
 
+_LEDGER_KINDS = frozenset({
+    "INDEPENDENT_WORK_CREDIT", "TOWN_LIVELIHOOD_CREDIT", "PARTNER_STIPEND_ESCROW_RELEASE",
+    "INDEPENDENT_PURCHASE_DEBIT", "PARTNER_STIPEND_PURCHASE_DEBIT",
+})
+
+
+def _ledger_totals(eco: Mapping[str, Any], entries: list) -> dict[str, int]:
+    # Old files only establish balances for their surviving detail window.
+    totals = dict(eco.get("ledger_carry_cents") or {})
+    for entry in entries:
+        if isinstance(entry, Mapping) and entry.get("entry_kind") in _LEDGER_KINDS:
+            kind = entry["entry_kind"]
+            totals[kind] = totals.get(kind, 0) + int(entry.get("amount_cents") or 0)
+    return totals
+
+
+def _retain_ledger_window(eco: dict[str, Any], entries: list) -> None:
+    if len(entries) > MAX_LEDGER_ENTRIES:
+        eco["ledger_carry_cents"] = _ledger_totals(eco, entries[:-MAX_LEDGER_ENTRIES])
+        entries = entries[-MAX_LEDGER_ENTRIES:]
+    eco["ledger_entries"] = entries
+
+
+def _append_ledger_entry(eco: dict[str, Any], entry: dict[str, Any]) -> None:
+    _retain_ledger_window(eco, [*(eco.get("ledger_entries") or []), entry])
+
+
 def _derive_economy_numbers(
     eco_state: Mapping[str, Any],
     upstream_wallet: Mapping[str, Any],
 ) -> dict[str, int]:
     base_cents = int(upstream_wallet["base_balance_cents"])
-    self_earned = 0
-    town_livelihood_earned = 0
-    stipend_accepted = 0
-    self_spent = 0
-    stipend_spent = 0
-    for entry in eco_state.get("ledger_entries") or []:
-        if not isinstance(entry, Mapping):
-            continue
-        amt = int(entry.get("amount_cents") or 0)
-        kind = entry.get("entry_kind")
-        if kind == "INDEPENDENT_WORK_CREDIT":
-            self_earned += amt
-        elif kind == "TOWN_LIVELIHOOD_CREDIT":
-            self_earned += amt
-            town_livelihood_earned += amt
-        elif kind == "PARTNER_STIPEND_ESCROW_RELEASE":
-            stipend_accepted += amt
-        elif kind == "INDEPENDENT_PURCHASE_DEBIT":
-            self_spent += amt
-        elif kind == "PARTNER_STIPEND_PURCHASE_DEBIT":
-            stipend_spent += amt
+    totals = _ledger_totals(eco_state, eco_state.get("ledger_entries") or [])
+    town_livelihood_earned = totals.get("TOWN_LIVELIHOOD_CREDIT", 0)
+    self_earned = totals.get("INDEPENDENT_WORK_CREDIT", 0) + town_livelihood_earned
+    self_spent = totals.get("INDEPENDENT_PURCHASE_DEBIT", 0)
+    stipend_accepted = totals.get("PARTNER_STIPEND_ESCROW_RELEASE", 0)
+    stipend_spent = totals.get("PARTNER_STIPEND_PURCHASE_DEBIT", 0)
 
     escrow_pending = 0
     for esc in (eco_state.get("stipend_escrow") or {}).values():
@@ -1397,6 +1414,58 @@ def _is_quiet_hours(now_dt: datetime, quiet_start: str, quiet_end: str) -> bool:
         return start_min <= cur_min < end_min
     # Crosses midnight, e.g. 23:30 -> 07:30
     return cur_min >= start_min or cur_min < end_min
+
+
+class OutreachDeliveryPolicy(NamedTuple):
+    enabled: bool
+    quiet_start: str
+    quiet_end: str
+    quiet_active: bool
+
+    def hold_reason(self) -> Optional[str]:
+        if not self.enabled:
+            return "PROACTIVE_DISABLED"
+        if self.quiet_active:
+            return "QUIET_HOURS_ACTIVE"
+        return None
+
+
+def read_outreach_delivery_policy(
+    root: Path, policy: Mapping[str, Any], now_dt: datetime,
+    *, preferences: Optional[Mapping[str, Any]] = None,
+) -> OutreachDeliveryPolicy:
+    from components.life.scripts import v02_runtime_governance_migration as governance
+
+    if preferences is None:
+        preferences = governance.read_stored_outreach_preferences(root)
+    eco_start = str(policy.get("quiet_start_hhmm") or DEFAULT_QUIET_START_HHMM)
+    eco_end = str(policy.get("quiet_end_hhmm") or DEFAULT_QUIET_END_HHMM)
+    ui_start = preferences.get("quiet_start_hm")
+    ui_end = preferences.get("quiet_end_hm")
+    quiet_revision = preferences.get("quiet_revision", 0)
+    # An ecology edit made after the last UI edit takes effect immediately.
+    # Older files have no revision marker. Keep an old custom ecology window
+    # when F-113 only has defaults, and honor an old custom F-113 window.
+    use_ui = (
+        isinstance(ui_start, str) and HHMM_RE.fullmatch(ui_start)
+        and isinstance(ui_end, str) and HHMM_RE.fullmatch(ui_end)
+        and policy.get("runtime_quiet_revision") != quiet_revision
+        and (
+            quiet_revision
+            or (eco_start, eco_end) == (DEFAULT_QUIET_START_HHMM, DEFAULT_QUIET_END_HHMM)
+            or (ui_start, ui_end) != (governance.PROACTIVE_DEFAULT_QUIET_START_HM,
+                                      governance.PROACTIVE_DEFAULT_QUIET_END_HM)
+        )
+    )
+    if use_ui:
+        quiet_start, quiet_end = ui_start, ui_end
+        now_dt = now_dt.astimezone(governance.DEFAULT_TZ)
+    else:
+        quiet_start, quiet_end = eco_start, eco_end
+    return OutreachDeliveryPolicy(
+        preferences.get("enabled", True) is True, quiet_start, quiet_end,
+        _is_quiet_hours(now_dt, quiet_start, quiet_end),
+    )
 
 
 def _wall_day_str(dt: datetime) -> str:
@@ -1775,8 +1844,8 @@ def project_v03_ecology(
     # 3. Reality Bridge projection
     rb = state["reality_bridge"]
     raw_policy = rb.get("outbound_policy") if isinstance(rb.get("outbound_policy"), Mapping) else {}
-    quiet_start = str(raw_policy.get("quiet_start_hhmm") or DEFAULT_QUIET_START_HHMM)
-    quiet_end = str(raw_policy.get("quiet_end_hhmm") or DEFAULT_QUIET_END_HHMM)
+    delivery = read_outreach_delivery_policy(root_path, raw_policy, now_dt)
+    quiet_start, quiet_end = delivery.quiet_start, delivery.quiet_end
     daily_quota = int(
         raw_policy["daily_proactive_quota"]
         if raw_policy.get("daily_proactive_quota") is not None
@@ -1841,7 +1910,7 @@ def project_v03_ecology(
 
     unanswered_streak = int(rb.get("unanswered_streak") or 0)
     proactive_paused = unanswered_streak >= backoff_limit
-    quiet_now = _is_quiet_hours(now_dt, quiet_start, quiet_end)
+    quiet_now = delivery.quiet_active
 
     today_key = _wall_day_str(now_dt)
     outbound_records_out: list[dict[str, Any]] = []
@@ -2689,7 +2758,7 @@ def _apply_v03_ecology_command_locked(
         if private_note is not None:
             entry["private_note"] = private_note
 
-        eco["ledger_entries"] = [*(eco.get("ledger_entries") or []), entry][-MAX_LEDGER_ENTRIES:]
+        _append_ledger_entry(eco, entry)
         return _commit_state(
             extra_receipt={
                 "settlement_transaction_id": tx_id,
@@ -2847,7 +2916,7 @@ def _apply_v03_ecology_command_locked(
                 "appraisal_excluded": True,
                 "mood_delta_forbidden": True,
             }
-            eco["ledger_entries"] = [*(eco.get("ledger_entries") or []), debit_entry][-MAX_LEDGER_ENTRIES:]
+            _append_ledger_entry(eco, debit_entry)
 
         goal_id_ref = (
             _clean_id(payload["goal_id"], field="goal_id")
@@ -3150,7 +3219,7 @@ def _apply_v03_ecology_command_locked(
                 "appraisal_excluded": True,
                 "mood_delta_forbidden": True,
             }
-            eco["ledger_entries"] = [*(eco.get("ledger_entries") or []), credit_entry][-MAX_LEDGER_ENTRIES:]
+            _append_ledger_entry(eco, credit_entry)
         else:
             esc["status"] = "DECLINED_RETURNED"
             esc["returned_to_partner"] = True
@@ -3275,7 +3344,7 @@ def _apply_v03_ecology_command_locked(
             "appraisal_excluded": True,
             "mood_delta_forbidden": True,
         }
-        eco["ledger_entries"] = [*(eco.get("ledger_entries") or []), stipend_debit][-MAX_LEDGER_ENTRIES:]
+        _append_ledger_entry(eco, stipend_debit)
         return _commit_state(
             extra_receipt={
                 "purchase_transaction_id": spend_tx_id,
@@ -3990,16 +4059,24 @@ def _apply_v03_ecology_command_locked(
             if payload.get("quiet_start_hhmm") is not None
             else payload.get("quiet_hours_start")
         )
-        if raw_qs is not None:
-            qs = _clean_str(raw_qs, field="quiet_start_hhmm", max_len=5)
-            if not HHMM_RE.fullmatch(qs):
-                raise V03ValidationError("INVALID_HHMM:quiet_start_hhmm")
-            policy["quiet_start_hhmm"] = qs
         raw_qe = (
             payload["quiet_end_hhmm"]
             if payload.get("quiet_end_hhmm") is not None
             else payload.get("quiet_hours_end")
         )
+        if raw_qs is not None or raw_qe is not None:
+            from components.life.scripts import v02_runtime_governance_migration as governance
+
+            prefs = governance.read_stored_outreach_preferences(root_path)
+            previous = read_outreach_delivery_policy(root_path, policy, now_dt, preferences=prefs)
+            policy["quiet_start_hhmm"] = previous.quiet_start
+            policy["quiet_end_hhmm"] = previous.quiet_end
+            policy["runtime_quiet_revision"] = prefs.get("quiet_revision", 0)
+        if raw_qs is not None:
+            qs = _clean_str(raw_qs, field="quiet_start_hhmm", max_len=5)
+            if not HHMM_RE.fullmatch(qs):
+                raise V03ValidationError("INVALID_HHMM:quiet_start_hhmm")
+            policy["quiet_start_hhmm"] = qs
         if raw_qe is not None:
             qe = _clean_str(raw_qe, field="quiet_end_hhmm", max_len=5)
             if not HHMM_RE.fullmatch(qe):
@@ -4024,6 +4101,10 @@ def _apply_v03_ecology_command_locked(
                     cleaned_ch.append(c_str)
             policy["enabled_channels"] = cleaned_ch
         policy_snapshot = copy.deepcopy(policy)
+        policy_snapshot.pop("runtime_quiet_revision", None)
+        effective = read_outreach_delivery_policy(root_path, policy, now_dt)
+        policy_snapshot["quiet_start_hhmm"] = effective.quiet_start
+        policy_snapshot["quiet_end_hhmm"] = effective.quiet_end
         policy_snapshot["daily_max_messages"] = policy_snapshot.get("daily_proactive_quota")
         policy_snapshot["daily_max"] = policy_snapshot.get("daily_proactive_quota")
         policy_snapshot["daily_limit"] = policy_snapshot.get("daily_proactive_quota")
@@ -4179,12 +4260,10 @@ def _apply_v03_ecology_command_locked(
             )
 
         # Anti-harassment Guard 2: Quiet hours (default 23:30-07:30)
-        if _is_quiet_hours(
-            now_dt,
-            str(policy.get("quiet_start_hhmm") or DEFAULT_QUIET_START_HHMM),
-            str(policy.get("quiet_end_hhmm") or DEFAULT_QUIET_END_HHMM),
-        ):
-            raise V03ConflictError("QUIET_HOURS_ACTIVE")
+        delivery = read_outreach_delivery_policy(root_path, policy, now_dt)
+        hold = delivery.hold_reason()
+        if hold:
+            raise V03ConflictError(hold)
 
         # Anti-harassment Guard 2b: Enabled channels filter
         enabled_ch = policy.get("enabled_channels")
@@ -4595,6 +4674,14 @@ def _apply_v03_ecology_command_locked(
         backoff_limit = int(policy.get("backoff_streak_limit") or DEFAULT_BACKOFF_STREAK_LIMIT)
 
         if ack_action == "claim":
+            hold = read_outreach_delivery_policy(root_path, policy, now_dt).hold_reason()
+            if hold:
+                raise V03ConflictError(hold)
+            if _is_pending_outbound_expired_zero_write(
+                found_out, now_dt=now_dt,
+                weather_clear_and_dry=_read_v04_weather_clear_and_dry_zero_write(root_path),
+            ):
+                raise V03ConflictError("OUTBOUND_EXPIRED")
             if prev_status != "APPROVED_FOR_DELIVERY":
                 raise V03ConflictError(
                     "INVALID_OUTBOUND_STATE_TRANSITION",
@@ -4940,7 +5027,7 @@ def credit_town_livelihood_cents(
             "appraisal_excluded": True,
             "mood_delta_forbidden": True,
         }
-        eco["ledger_entries"] = [*(eco.get("ledger_entries") or []), entry][-MAX_LEDGER_ENTRIES:]
+        _append_ledger_entry(eco, entry)
 
         derived_nums = _derive_economy_numbers(eco, upstream_wallet)
         next_rev = int(state.get("revision") or 0) + 1
@@ -5395,10 +5482,10 @@ def read_pending_proactive_outbox_zero_write(
     state, state_reason = read_stored_ecology_zero_write(root_path)
     rb = state.get("reality_bridge") if isinstance(state.get("reality_bridge"), Mapping) else {}
     raw_policy = rb.get("outbound_policy") if isinstance(rb.get("outbound_policy"), Mapping) else {}
-    quiet_start = str(raw_policy.get("quiet_start_hhmm") or DEFAULT_QUIET_START_HHMM)
-    quiet_end = str(raw_policy.get("quiet_end_hhmm") or DEFAULT_QUIET_END_HHMM)
+    delivery = read_outreach_delivery_policy(root_path, raw_policy, now_dt)
+    quiet_start, quiet_end = delivery.quiet_start, delivery.quiet_end
     backoff_limit = int(raw_policy.get("backoff_streak_limit") or DEFAULT_BACKOFF_STREAK_LIMIT)
-    quiet_active = _is_quiet_hours(now_dt, quiet_start, quiet_end)
+    quiet_active = delivery.quiet_active
     unanswered_streak = int(rb.get("unanswered_streak") or 0)
 
     if state_reason is not None:
@@ -5446,6 +5533,7 @@ def read_pending_proactive_outbox_zero_write(
             "text": str(rec.get("text") or ""),
             "created_at": str(rec.get("created_at") or effective_now_iso),
             "quiet_hours_held": bool(quiet_active),
+            "deliverable_now": delivery.hold_reason() is None,
         }
         if rec.get("claimed_at") is not None:
             item_doc["claimed_at"] = str(rec["claimed_at"])

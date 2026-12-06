@@ -754,7 +754,8 @@ class TestWave58DeepOutlineClosureCapstone(unittest.TestCase):
         meal_r1 = routine.settle_slot_transition_effects(
             inland_root,
             dl_state,
-            {"local_date": d02, "kind": "eating", "primitive": "eating", "started_hm": "18:00", "title_cn": "晚饭", "effect": {}},
+            {"local_date": d02, "kind": "eating", "primitive": "eating", "started_hm": "18:00",
+             "ticked_at": _iso(d02, "19:25"), "title_cn": "晚饭", "effect": {}},
             {"local_date": d02, "current_activity": meal_cur_home},
             _dt(d02, "19:30"),
         )
@@ -777,7 +778,8 @@ class TestWave58DeepOutlineClosureCapstone(unittest.TestCase):
         meal_r2 = routine.settle_slot_transition_effects(
             inland_root,
             dl_state,
-            {"local_date": d03, "kind": "eating", "primitive": "eating", "started_hm": "18:00", "title_cn": "晚饭", "effect": {}},
+            {"local_date": d03, "kind": "eating", "primitive": "eating", "started_hm": "18:00",
+             "ticked_at": _iso(d03, "19:25"), "title_cn": "晚饭", "effect": {}},
             {"local_date": d03, "current_activity": meal_cur_home},
             _dt(d03, "19:30"),
         )
@@ -786,8 +788,8 @@ class TestWave58DeepOutlineClosureCapstone(unittest.TestCase):
         self.assertIsNone(rec_err)
         self.assertGreaterEqual(len(rec_state["recipes"]), 1)
 
-        # Day 3: Ch.100/109/113 co-reading (anti-spoiler + aged leaf state_cn) & co-listening
-        phone_reading.bind_custom_desk_booklet(
+        # Day 3: Ch.100/109/113 co-reading (anti-spoiler and an explicit page turn) & co-listening
+        bound_booklet = phone_reading.bind_custom_desk_booklet(
             inland_root,
             title="山麓风物小册",
             pages=["第一页：溪声与青苔。", "第二页：果园旧木阶。", "第三页：山雾散开后。", "第四页：檐下挂风铃。"],
@@ -822,16 +824,21 @@ class TestWave58DeepOutlineClosureCapstone(unittest.TestCase):
                 "kind": "studying",
                 "primitive": "focused_home",
                 "started_hm": "10:00",
+                "ticked_at": _iso(d03, "10:55"),
                 "title_cn": "翻看山麓风物小册",
                 "effect": {"verb": "EXERT_FOCUS", "book_title": "山麓风物小册"},
             },
             {"local_date": d03, "current_activity": {"kind": "free_home", "primitive": "free_home", "started_hm": "11:00", "title_cn": "自在生活"}},
             _dt(d03, "11:00"),
         )
-        self.assertTrue(any(e.startswith("desk_booklet_note:") for e in read_res["settled_events"]), read_res)
-        self.assertGreaterEqual(
-            phone_reading.read_visible_pages_anti_spoiler_zero_write(inland_root)["ta_current_page"], 2
+        self.assertFalse(any(e.startswith("desk_booklet_note:") for e in read_res["settled_events"]), read_res)
+        self.assertEqual(phone_reading.read_visible_pages_anti_spoiler_zero_write(inland_root)["ta_current_page"], 1)
+        page_turn = phone_reading.advance_custom_desk_booklet_page(
+            inland_root, booklet_id=bound_booklet["booklet_id"], new_page=2,
+            reader_side="subject", now_iso=_iso(d03, "11:05"),
         )
+        self.assertTrue(page_turn["ok"], page_turn)
+        self.assertEqual(page_turn["ta_current_page"], 2)
 
         # Co-listening: pocket tape, 4-station FM radio (muffle + blackout silence), music box metadata
         _, exp_tape = craft_view.handle_v05_home_craft_action(
@@ -1052,6 +1059,7 @@ class TestWave58DeepOutlineClosureCapstone(unittest.TestCase):
                 "primitive": "casual_away",
                 "started_hm": "10:00",
                 "title_cn": "看中青瓷小碟",
+                "ticked_at": _iso(d05, "10:25"),
                 "away_from_home": True,
                 "effect": {"verb": "BUY_SMALL_ITEM", "item_title": "青瓷小碟", "venue_cn": "器物工坊", "price_cents": 680},
             },
@@ -1082,6 +1090,7 @@ class TestWave58DeepOutlineClosureCapstone(unittest.TestCase):
                 "primitive": "casual_away",
                 "started_hm": "15:00",
                 "title_cn": "买回青瓷小碟",
+                "ticked_at": _iso(d05, "15:25"),
                 "away_from_home": True,
                 "effect": {"verb": "BUY_SMALL_ITEM", "item_title": "青瓷小碟", "venue_cn": "器物工坊", "price_cents": 680},
             },

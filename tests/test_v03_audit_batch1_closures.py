@@ -116,8 +116,25 @@ class TestLivedContext36BRouteTierFallback(unittest.TestCase):
         }
 
     def test_raw_disk_uses_derived_max_tier_and_clamps_suspended_or_no_basis(self) -> None:
-        active_line = lcb._format_adult_intimacy_boundary(self._raw_intimacy_doc())
-        self.assertIn("生效呈现尺度=SUGGESTIVE", active_line)
+        from datetime import datetime, timezone
+        from components.phone import adult_intimacy_view as intimacy
+        from tests.test_audit_route_probe import record_test_receipt
+
+        raw = self._raw_intimacy_doc()
+        legacy = raw["router"]["routes"]["primary_safe_route"]
+        legacy.update(probe_at="2026-11-24T12:00:00Z", probe_results={"FADE_OUT": {"label": "ALLOWED"}})
+        self.assertIn("生效呈现尺度=FADE_OUT", lcb._format_adult_intimacy_boundary(raw))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = datetime(2026, 11, 24, 12, tzinfo=timezone.utc)
+            reference = record_test_receipt(root, "example", "primary_safe_route", "local", "model",
+                                            now.isoformat(), {"FADE_OUT": {"label": "ALLOWED"}, "SUGGESTIVE": {"label": "ALLOWED"}})
+            intimacy.apply_adult_intimacy_action(root, {
+                "action": "register_render_route", "route_id": "primary_safe_route", "provider": "local", "model": "model",
+                "adult_content_allowed": True, "policy_basis": "deployer_attested", "max_tier": "EXPLICIT", "probe_results": reference,
+            }, now=now)
+            raw["router"] = json.loads(intimacy.adult_intimacy_state_path(root).read_text())["router"]
+            self.assertIn("生效呈现尺度=SUGGESTIVE", lcb._format_adult_intimacy_boundary(raw, now_dt=now))
 
         suspended_doc = self._raw_intimacy_doc(status="SUSPENDED")
         suspended_doc["router"]["routes"]["primary_safe_route"]["derived_max_tier"] = "EXPLICIT"

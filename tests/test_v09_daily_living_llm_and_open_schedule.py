@@ -384,7 +384,10 @@ class MultiSourceZeroWriteCompositionTests(unittest.TestCase):
         self.assertEqual(walk["current_activity"]["title_cn"], "去河堤散步")
         self.assertTrue(walk["current_activity"]["away_from_home"])
 
-        routine.apply_daily_living_action(self.root, {"action": "finish_activity"}, actor_side="subject", now_iso=_iso("11:00"))
+        routine.apply_daily_living_action(
+            self.root, {"action": "finish_activity", "activity_id": walk["current_activity"]["activity_id"]},
+            actor_side="subject", now_iso=_iso("11:00"),
+        )
         routine.apply_daily_living_action(
             self.root, {"action": "skip_block"}, actor_side="subject", now_iso=_iso("10:10", "2026-11-30")
         )

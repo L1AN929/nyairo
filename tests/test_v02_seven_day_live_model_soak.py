@@ -1248,18 +1248,23 @@ class TestV02SevenDayLiveModelSoak(unittest.TestCase):
 
             # =================================================================
             # DAY 1 (2026-11-01):
-            # - 自发多选形成偏好（2 次自发多选升格 SUPPORTED，对照单选不升格）；
+            # - 自发多选形成偏好（实际选过替代项，跨日、跨备选并有取舍记录后升格，对照单选不升格）；
             # - 用 Python zlib 构造真实双色 PNG 字节落入相册，做真像素提取色板并应用到作品；
             # - 经真实 127.0.0.1 OpenAI /v1/chat/completions 往返获取决策与 tool_calls。
             # =================================================================
-            for idx, ts in enumerate(("2026-11-01T09:30:00+08:00", "2026-11-01T14:20:00+08:00"), start=1):
+            for idx, (ts, tea, options) in enumerate((
+                ("2026-10-31T08:30:00+08:00", "茉莉银针", ["茉莉银针", "冷泡煎茶"]),
+                ("2026-10-31T09:30:00+08:00", "炭焙乌龙", ["炭焙乌龙", "冷泡煎茶"]),
+                ("2026-11-01T09:30:00+08:00", "炭焙乌龙", ["炭焙乌龙", "茉莉银针"]),
+                ("2026-11-01T14:20:00+08:00", "炭焙乌龙", ["炭焙乌龙", "茉莉银针", "冷泡煎茶"]),
+            ), start=1):
                 c_ep, b_ep = ad_view.mutate_v02_agency_depth_view(
                     self.day_root,
                     {
                         "action": "record_choice_episode",
                         "domain": "tea_pairing",
-                        "chosen": "炭焙乌龙",
-                        "options": ["炭焙乌龙", "茉莉银针", "冷泡煎茶"],
+                        "chosen": tea,
+                        "options": options,
                         "choice_mode": "spontaneous",
                         "forgone_cost": "放下今天试新绿茶的机会",
                         "shared": True,

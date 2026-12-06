@@ -25,11 +25,13 @@ from typing import Any, Mapping, Optional, Sequence
 
 try:
     from components.life.scripts import state_tx_guard as _tx_guard
+    from components.life.scripts.v02_agency_depth_engine import reconcile_preference_evidence
 except ImportError:  # pragma: no cover - flat life/scripts import path
     _LIFE_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
     if _LIFE_SCRIPTS_DIR not in sys.path:
         sys.path.insert(0, _LIFE_SCRIPTS_DIR)
     import state_tx_guard as _tx_guard  # type: ignore[no-redef]
+    from v02_agency_depth_engine import reconcile_preference_evidence
 
 
 SCHEMA_VERSION = "nyairo.v02.personality_drift_recheck.v1"
@@ -550,6 +552,8 @@ def _collect_local_evidence_readonly(day_root: Path | str) -> dict[str, Any]:
     ag_exists, ag_doc = _read_json_readonly_safe(root / "state" / "v02_agency_depth_state.json")
     if not ag_exists:
         ag_exists, ag_doc = _read_json_readonly_safe(root / "phone" / "v02_agency_depth_state.json")
+
+    reconcile_preference_evidence(ag_doc)
 
     # 2. Crossmodal perception state (supports both v02_crossmodal_perception.json & v02_crossmodal.json)
     cm1_exists, cm1_doc = _read_json_readonly_safe(root / "phone" / "v02_crossmodal_perception.json")
@@ -1090,13 +1094,16 @@ def _build_recheck_items_from_local_state(
         topic = str(pref.get("topic") or pref.get("domain") or pref.get("title") or "").strip()
         if not topic:
             continue
-        st = str(pref.get("status") or "TENTATIVE")
+        st = str(pref.get("status") or "UNKNOWN")
+        if st not in {"TENTATIVE", "SUPPORTED"}:
+            continue
+        label = "既有长期偏好记录" if st == "SUPPORTED" else "近期选择倾向"
         dim = _infer_dimension_for_text(topic, default="routine_steadiness")
         _add_candidate(
             f"pref:{topic}",
             dim,
             f"换模型后再次面对「{topic}」相关选项时，TA 的自然取向是否与之前一致？",
-            f"既有长期偏好记录（{st}）：{topic}",
+            f"{label}（{st}）：{topic}",
             "agency_preference",
         )
 

@@ -3,8 +3,7 @@
 
 对标设计覆盖（F-125 ~ F-131, F-134）：
 1. 真偏好 vs 被迫单选/迎合分离（F-127, F-128, F-134）：
-   - 仅 ``choice_mode == "spontaneous"`` 且有效去重选项数 ``>= 2`` 才推进
-     ``UNKNOWN -> TENTATIVE -> SUPPORTED``；
+   - 自发多选可形成近期倾向；跨日、跨备选情境的重复选择有实际取舍记录才支持长期偏好；
    - ``requested / constrained / forced_single`` 或单选（有效选项 ``< 2``）绝不升格 ``SUPPORTED``。
 2. 长期喜欢 vs 短期看腻饱和分离（F-130）：
    - 连续重复接触推高 ``satiation_score >= 0.70`` 进入 ``saturated``，候选权重乘数降至 ``0.25``，
@@ -480,6 +479,7 @@ def _derive_satiation_metrics(
 def _evaluate_preference_at_time(pref: Mapping[str, Any], obs_iso: str) -> dict[str, Any]:
     """零写实时评估单条偏好在 ``obs_iso`` 时刻的连续衰减饱和度与候选权重。"""
     doc = copy.deepcopy(dict(pref))
+    doc.pop("choice_evidence_verified", None)
     stored_score = float(doc.get("satiation_score") or 0.0)
     anchor_iso = doc.get("last_satiation_at") or doc.get("updated_at")
     dt_hours = _hours_between(anchor_iso, obs_iso)
@@ -563,7 +563,27 @@ def _load_state_readonly(day_root: Path | str) -> tuple[bool, dict[str, Any]]:
         raise V02AgencyDepthError(503, "CORRUPT_STATE_FILE", "Invalid schema in agency depth state file")
     merged = _empty_raw_state()
     merged.update(copy.deepcopy(doc))
+    reconcile_preference_evidence(merged)
     return True, merged
+
+
+def reconcile_preference_evidence(state: dict[str, Any]) -> None:
+    """Normalize stored preference labels in a caller-owned, in-memory snapshot."""
+    # Older builds marked the second choice as supported. Reconcile from retained
+    # owner episodes in memory; reads must never rewrite the file.
+    for pref in state.get("preferences") or []:
+        if not isinstance(pref, dict):
+            continue
+        if pref.get("status") == "SUPPORTED" and not pref.get("choice_evidence_verified"):
+            if _supports_long_term_choice(
+                state.get("choice_episodes") or [],
+                str(pref.get("domain") or ""),
+                str(pref.get("title") or pref.get("chosen") or ""),
+            ):
+                pref["choice_evidence_verified"] = True
+            else:
+                pref["status"] = "TENTATIVE"
+        pref["horizon"] = "long_term" if pref.get("status") == "SUPPORTED" else "recent"
 
 
 def _atomic_write_state(day_root: Path | str, state: Mapping[str, Any]) -> None:
@@ -896,6 +916,61 @@ def _find_preference(
     return None
 
 
+def _has_recorded_cost(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    note = " ".join(value.casefold().split()).strip(" .!?。！？")
+    if note in {"", "-", "—", "无", "否", "没有", "未知", "不清楚", "不适用", "未记录",
+                "none", "no", "n/a", "na", "unknown", "unspecified", "nothing", "0"}:
+        return False
+    return not re.fullmatch(
+        r"(?:(?:无|零|未有|没有|没)(?:付出|放弃|牺牲)?(?:任何|什么|额外|明显|实际)?"
+        r"(?:代价|成本|取舍|损失|机会成本|东西)?|(?:无需|不需要)(?:付出|放弃|牺牲)(?:任何|什么)?"
+        r"(?:代价|成本|东西)?|(?:no|zero|without)(?: any)?(?: extra| real)? "
+        r"(?:costs?|trade[- ]?offs?|sacrifices?|loss)|nothing (?:foregone|forgone|lost))", note,
+    )
+
+
+def _supports_long_term_choice(episodes: list, domain: str, title: str) -> bool:
+    """Evaluate recorded opportunities since the last voluntary choice of another offered option."""
+    title_key = title.lower()
+    domain_key = domain.lower()
+    chosen_times = set()
+    choice_sets = set()
+    exercised_alternatives = set()
+    observed_cost = False
+    before_counterexample = False
+    for episode in episodes:  # newest first
+        if not isinstance(episode, dict) or episode.get("choice_mode") != "spontaneous":
+            continue
+        if str(episode.get("domain") or "").lower() != domain_key:
+            continue
+        options = frozenset(opt.lower() for opt in episode.get("options") or [] if isinstance(opt, str))
+        picked = str(episode.get("chosen", "")).lower()
+        when = _parse_iso_utc(episode.get("recorded_at"))
+        if when is None or len(options) < 2 or picked not in options:
+            continue
+        if picked != title_key:
+            exercised_alternatives.add(picked)
+            if title_key in options:
+                before_counterexample = True
+            continue
+        if before_counterexample or when in chosen_times:
+            continue
+        chosen_times.add(when)
+        choice_sets.add(options)
+        observed_cost |= _has_recorded_cost(episode.get("forgone_cost"))
+
+    # A listed alternative alone does not establish that it was ever usable.
+    return (
+        len(chosen_times) >= 3
+        and len({t.date() for t in chosen_times}) >= 2
+        and len(choice_sets) >= 2
+        and observed_cost
+        and any(options & exercised_alternatives for options in choice_sets)
+    )
+
+
 def _handle_record_choice_episode(
     state: dict[str, Any],
     payload: Mapping[str, Any],
@@ -941,7 +1016,7 @@ def _handle_record_choice_episode(
             "title": chosen,
             "chosen": chosen,
             "status": "UNKNOWN",
-            "horizon": "long_term",
+            "horizon": "recent",
             "spontaneous_multi_count": 0,
             "constrained_or_single_count": 0,
             "satiation_score": 0.0,
@@ -965,12 +1040,11 @@ def _handle_record_choice_episode(
     pref["satiation_score"] = live_score
     pref["last_satiation_at"] = obs_iso
 
+    previous_status = pref["status"]
     if qualifies_for_promotion:
         spont_cnt = int(pref.get("spontaneous_multi_count") or 0) + 1
         pref["spontaneous_multi_count"] = spont_cnt
-        if spont_cnt >= 2:
-            pref["status"] = "SUPPORTED"
-        elif pref.get("status") == "UNKNOWN":
+        if pref.get("status") == "UNKNOWN":
             pref["status"] = "TENTATIVE"
 
         if bool(pref.get("ever_saturated", False)) and live_score < SATIATION_THRESHOLD:
@@ -1005,8 +1079,6 @@ def _handle_record_choice_episode(
         "options": unique_options,
         "effective_option_count": effective_opt_count,
         "choice_mode": raw_mode,
-        "promoted_preference": qualifies_for_promotion,
-        "resulting_status": pref["status"],
         "forgone_cost": forgone_cost,
         "note_cn": note_cn,
         "shared": shared,
@@ -1015,6 +1087,23 @@ def _handle_record_choice_episode(
     episodes: list[dict[str, Any]] = list(state.get("choice_episodes") or [])
     episodes.insert(0, episode_doc)
     state["choice_episodes"] = episodes[:120]
+    if qualifies_for_promotion:
+        # Picking an alternative can validate an older choice from another menu.
+        # Reconcile this domain after the new episode is included in the evidence.
+        for candidate in prefs:
+            if str(candidate.get("domain") or "").lower() != domain.lower():
+                continue
+            title = str(candidate.get("title") or candidate.get("chosen") or "")
+            offered_but_not_chosen = title.lower() in seen_lower and title.lower() != chosen.lower()
+            if offered_but_not_chosen and candidate.get("status") == "SUPPORTED":
+                candidate.update(status="TENTATIVE", horizon="recent", updated_at=obs_iso)
+                candidate.pop("choice_evidence_verified", None)
+            elif (candidate.get("status") == "TENTATIVE"
+                  and _supports_long_term_choice(state["choice_episodes"], domain, title)):
+                candidate.update(status="SUPPORTED", horizon="long_term", updated_at=obs_iso,
+                                 choice_evidence_verified=True)
+    episode_doc["promoted_preference"] = pref["status"] != previous_status
+    episode_doc["resulting_status"] = pref["status"]
 
 
 def _handle_record_exposure_satiation(
@@ -1056,7 +1145,7 @@ def _handle_record_exposure_satiation(
             "title": title,
             "chosen": title,
             "status": "UNKNOWN",
-            "horizon": "long_term",
+            "horizon": "recent",
             "spontaneous_multi_count": 0,
             "constrained_or_single_count": 0,
             "satiation_score": 0.0,

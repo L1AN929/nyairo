@@ -101,7 +101,7 @@ class TestV02AgencyDepthEngineAndView(unittest.TestCase):
         self.assertEqual(before_stat.st_mtime_ns, after_stat.st_mtime_ns)
         self.assertEqual(list(state_file.parent.iterdir()), [state_file])
 
-    def test_03_spontaneous_multi_option_promotes_unknown_tentative_supported(self) -> None:
+    def test_03_two_spontaneous_choices_stay_tentative(self) -> None:
         c1, d1 = ad_view.mutate_v02_agency_depth_view(
             self.day_root,
             {
@@ -131,7 +131,7 @@ class TestV02AgencyDepthEngineAndView(unittest.TestCase):
             now_iso="2026-11-13T15:00:00Z",
         )
         self.assertEqual(c2, 200)
-        self.assertEqual(d2["preferences"][0]["status"], "SUPPORTED")
+        self.assertEqual(d2["preferences"][0]["status"], "TENTATIVE")
         self.assertEqual(d2["preferences"][0]["spontaneous_multi_count"], 2)
 
     def test_04_forced_single_or_duplicate_options_never_promote_supported(self) -> None:
@@ -197,7 +197,22 @@ class TestV02AgencyDepthEngineAndView(unittest.TestCase):
         pref_music = [p for p in doc2["preferences"] if p["domain"] == "音乐"][0]
         self.assertEqual(pref_music["status"], "TENTATIVE")
 
+    def record_earlier_choices(self, domain, title, alternative):
+        # The alternative was actually chosen, then forgone in a later choice.
+        for chosen, options, when, cost in (
+            (alternative, [alternative, title], "07:00", ""),
+            (title, [title, alternative, "其他选项"], "08:00", f"放下{alternative}"),
+        ):
+            code, _ = ad_view.mutate_v02_agency_depth_view(
+                self.day_root,
+                {"action": "record_choice_episode", "domain": domain, "chosen": chosen,
+                 "options": options, "choice_mode": "spontaneous", "forgone_cost": cost or None},
+                actor_side="subject", now_iso=f"2026-11-09T{when}:00Z",
+            )
+            self.assertEqual(code, 200)
+
     def test_06_exposure_satiation_lowers_weight_without_erasing_supported_status(self) -> None:
+        self.record_earlier_choices("绘画题材", "雨夜街角", "晴日海岸")
         for hr in ("09", "12"):
             ad_view.mutate_v02_agency_depth_view(
                 self.day_root,
@@ -266,6 +281,7 @@ class TestV02AgencyDepthEngineAndView(unittest.TestCase):
         self.assertEqual(pref["candidate_weight_multiplier"], 0.25)
 
     def test_08_continuous_decay_and_spontaneous_rediscovery_boosts_multiplier(self) -> None:
+        self.record_earlier_choices("茶饮", "桂花乌龙", "茉莉绿茶")
         for t in ("08:00:00Z", "10:00:00Z"):
             ad_view.mutate_v02_agency_depth_view(
                 self.day_root,

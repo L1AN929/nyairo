@@ -34,7 +34,7 @@
       "description": "Upgrades replace only the program directory without touching your chat history or persona; if a new release does not suit you, one command rolls back to the previous version.",
       "url": "https://nyairo.com/en/docs/update/",
       "inLanguage": "en",
-      "dateModified": "2026-12-05",
+      "dateModified": "2026-12-06",
       "isPartOf": {
         "@type": "WebSite",
         "name": "nyairo",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../../style.css?v=20261205-v101-2">
+  <link rel="stylesheet" href="../../../style.css?v=20261206-v102-1">
   <link rel="icon" href="../../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../../assets/favicon-16.png">
@@ -120,7 +120,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v1.0.1</span>
+            <span class="brand-tag font-mono">v1.0.2</span>
           </span>
         </a>
 
@@ -483,7 +483,7 @@
 
         <article class="markdown-body">
           <p>The default candidate channel includes public candidates and stable releases. Use <code>nyairo update --channel stable</code> to follow stable releases only.</p>
-          <p>For Windows desktop v0.9.0, follow the <a href="https://github.com/L1AN929/nyairo/blob/v1.0.1/UPDATE.md">WSL backend migration instructions</a> to retain your existing profile.</p>
+          <p>For Windows desktop v0.9.0, follow the <a href="https://github.com/L1AN929/nyairo/blob/v1.0.2/UPDATE.md">WSL backend migration instructions</a> to retain your existing profile.</p>
 <h2 id="update-section-0">Pre-Upgrade Check &amp; Backup</h2>
 <p>nyairo installs the application under <code>~/.local/share/nyairo</code> and stores your personal data (<code>SOUL.md</code>, model API keys, chat database, and memories) separately in <code>~/.nyairo</code>. Normal upgrades do not overwrite personal data, but because upgrades may change installed program files, <strong>exit any running chat sessions and gateway processes before upgrading and take a quick backup archive</strong>:</p>
 <div class="code-block">
@@ -498,10 +498,10 @@
 <div class="code-block">
 <div class="code-header"><span>bash</span><button class="copy-btn" type="button">Copy</button></div>
 <pre><code>nyairo update --check</code></pre></div>
-<p>When you are ready to upgrade (to select a specific release, such as <code>v1.0.1</code>), run:</p>
+<p>When you are ready to upgrade (to select a specific release, such as <code>v1.0.2</code>), run:</p>
 <div class="code-block">
 <div class="code-header"><span>bash</span><button class="copy-btn" type="button">Copy</button></div>
-<pre><code>nyairo update --version v1.0.1</code></pre></div>
+<pre><code>nyairo update --version v1.0.2</code></pre></div>
 <p>The updater automatically downloads the official release archive, verifies its SHA256 checksum and file manifest, configures the new environment, and switches the active entry point.</p>
 
 <h2 id="update-section-2">One-Command Rollback &amp; Interrupted Recovery</h2>

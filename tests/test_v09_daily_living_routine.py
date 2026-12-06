@@ -1087,6 +1087,19 @@ class DailyLivingEnrichmentTest(unittest.TestCase):
         self.assertIn("折叠晴雨伞", weather["carry_items_cn"])
 
     def test_05_daily_journal_is_ordered_and_zero_write(self) -> None:
+        self.assertEqual(routine.read_daily_living_projection(self.root, now_iso=_iso("18:30"))["daily_journal"], [])
+        routine.apply_daily_living_action(
+            self.root, {"action": "bring_meal_treat", "item_name_cn": "热豆浆"}, now_iso=_iso("09:30"),
+        )
+        routine.apply_daily_living_action(
+            self.root, {"action": "start_activity", "primitive": "focused_home", "title_cn": "整理纸张"},
+            actor_side="subject", now_iso=_iso("11:00"),
+        )
+        current = routine.read_daily_living_projection(self.root, now_iso=_iso("11:19"))["current_activity"]
+        routine.apply_daily_living_action(
+            self.root, {"action": "finish_activity", "activity_id": current["activity_id"]},
+            actor_side="subject", now_iso=_iso("11:20"),
+        )
         before = _snapshot_tree(self.root)
         projection = routine.read_daily_living_projection(self.root, now_iso=_iso("18:30"))
         self.assertEqual(_snapshot_tree(self.root), before)
@@ -1096,9 +1109,7 @@ class DailyLivingEnrichmentTest(unittest.TestCase):
         times = [entry["time_hm"] for entry in journal]
         self.assertEqual(times, sorted(times))
         titles = [entry["title_cn"] for entry in journal]
-        self.assertIn("晨间洗漱", titles)
-        self.assertIn("早饭", titles)
-        self.assertIn("午饭", titles)
+        self.assertEqual(titles, ["收到点心", "完成「整理纸张」"])
         for entry in journal:
             for key in ("time_hm", "kind", "title_cn", "detail_cn"):
                 self.assertIn(key, entry)
@@ -1412,22 +1423,22 @@ class DailyLivingWave6PreviewAndHabitsTest(unittest.TestCase):
             },
             "journal_history": {
                 "2026-11-23": [
-                    {"kind": "studying"},
-                    {"kind": "eating"},
-                    {"kind": "eating"},
-                    {"kind": "eating"},
+                    {"kind": "studying", "receipt_ref": "activity_finish:study_23"},
+                    {"kind": "eating", "receipt_ref": "activity_finish:meal_23_1"},
+                    {"kind": "eating", "receipt_ref": "activity_finish:meal_23_2"},
+                    {"kind": "eating", "receipt_ref": "activity_finish:meal_23_3"},
                 ],
                 "2026-11-22": [
-                    {"kind": "library_study"},
-                    {"kind": "eating"},
-                    {"kind": "eating"},
-                    {"kind": "eating"},
+                    {"kind": "library_study", "receipt_ref": "activity_finish:study_22"},
+                    {"kind": "eating", "receipt_ref": "activity_finish:meal_22_1"},
+                    {"kind": "eating", "receipt_ref": "activity_finish:meal_22_2"},
+                    {"kind": "eating", "receipt_ref": "activity_finish:meal_22_3"},
                 ],
                 "2026-11-21": [
-                    {"kind": "studying"},
-                    {"kind": "eating"},
-                    {"kind": "eating"},
-                    {"kind": "eating"},
+                    {"kind": "studying", "receipt_ref": "activity_finish:study_21"},
+                    {"kind": "eating", "receipt_ref": "activity_finish:meal_21_1"},
+                    {"kind": "eating", "receipt_ref": "activity_finish:meal_21_2"},
+                    {"kind": "eating", "receipt_ref": "activity_finish:meal_21_3"},
                 ],
             },
             "treats": [
@@ -1487,6 +1498,12 @@ class DailyLivingWave6PreviewAndHabitsTest(unittest.TestCase):
         self.assertNotIn("；快到", lcb._format_v09_daily_living_line(unknown))
 
     def test_06_wave9_treat_does_not_inflate_meals_today_and_boosts_fullness(self) -> None:
+        routine.apply_daily_living_action(
+            self.root, {"action": "start_meal", "meal_slot": "breakfast"}, actor_side="subject", now_iso=_iso("07:55"),
+        )
+        routine.apply_daily_living_action(
+            self.root, {"action": "finish_meal"}, actor_side="subject", now_iso=_iso("08:15"),
+        )
         before = self._project("10:15")["vitals"]
         self.assertEqual(before["meals_today"], 1)
         self.assertEqual(before["treats_today"], 0)
@@ -1723,9 +1740,10 @@ class DailyLivingWave10AuditFixesTest(unittest.TestCase):
         # Saturday 15:35: no study block scheduled -> should not miscount.
         sat = routine.read_daily_living_projection(self.root, now_iso="2026-11-28T17:00:00+08:00")
         self.assertEqual(sat["vitals"]["study_done_today"], 0)
-        # Sunday 12:00: completed library_study (10:00-11:30) increments study_done_today.
+        # Sunday after the study block: passing the planned end records no study completion.
         sun = routine.read_daily_living_projection(self.root, now_iso="2026-11-29T12:00:00+08:00")
-        self.assertEqual(sun["vitals"]["study_done_today"], 1)
+        self.assertEqual(sun["vitals"]["study_done_today"], 0)
+        self.assertEqual(sun["vitals"]["classes_done_today"], 0)
 
         # Action-only Day 1 (no late tick) -> Day 2 rollover summarizes Day 1 accurately.
         routine.apply_daily_living_action(
@@ -1741,8 +1759,9 @@ class DailyLivingWave10AuditFixesTest(unittest.TestCase):
             now_iso="2026-11-24T08:00:00+08:00",
         )
         day2 = routine.read_daily_living_projection(self.root, now_iso="2026-11-24T08:05:00+08:00")
-        self.assertIn("用完3餐", day2["yesterday_journal_summary"])
-        self.assertIn("完成2项安排", day2["yesterday_journal_summary"])
+        self.assertIn("2026-11-23", day2["yesterday_journal_summary"])
+        self.assertNotIn("用完3餐", day2["yesterday_journal_summary"])
+        self.assertNotIn("完成2项安排", day2["yesterday_journal_summary"])
 
         # start_meal right after breakfast tick deduplicates breakfast instead of double-counting 2 meals at 08:05.
         meal_res = routine.apply_daily_living_action(

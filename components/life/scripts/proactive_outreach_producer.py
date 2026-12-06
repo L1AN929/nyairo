@@ -221,6 +221,9 @@ def _check_runtime_governance_suppression_zero_write(root: Path) -> Optional[str
     mode_cfg = rm_doc.get("mode_config")
     if isinstance(mode_cfg, Mapping) and str(mode_cfg.get("mode") or "") == "DORMANT":
         return "DORMANT_BLOCKED"
+    prefs = rm_doc.get("proactive_outbound")
+    if isinstance(prefs, Mapping) and prefs.get("enabled", True) is not True:
+        return "PROACTIVE_DISABLED"
     return None
 
 
@@ -841,6 +844,7 @@ def evaluate_and_enqueue_lived_outreach(
 
 
 def _fast_outbox_gate_check_zero_write(
+    root: Path,
     eco_state: Mapping[str, Any],
     now_dt: datetime,
 ) -> Optional[str]:
@@ -849,10 +853,9 @@ def _fast_outbox_gate_check_zero_write(
     backoff_limit = int(policy.get("backoff_streak_limit") or v03_eco.DEFAULT_BACKOFF_STREAK_LIMIT)
     if int(rb.get("unanswered_streak") or 0) >= backoff_limit:
         return "PROACTIVE_PAUSED_BY_BACKOFF"
-    q_start = str(policy.get("quiet_start_hhmm") or v03_eco.DEFAULT_QUIET_START_HHMM)
-    q_end = str(policy.get("quiet_end_hhmm") or v03_eco.DEFAULT_QUIET_END_HHMM)
-    if v03_eco._is_quiet_hours(now_dt, q_start, q_end):
-        return "QUIET_HOURS_ACTIVE"
+    hold = v03_eco.read_outreach_delivery_policy(root, policy, now_dt).hold_reason()
+    if hold:
+        return hold
     min_interval_hours = float(
         policy["min_outbound_interval_hours"]
         if policy.get("min_outbound_interval_hours") is not None
@@ -1187,7 +1190,7 @@ def evaluate_heartbeat_outreach_triggers(
             "llm_calls": 0,
         }
 
-    gate_fast_reason = _fast_outbox_gate_check_zero_write(eco_state, now_dt)
+    gate_fast_reason = _fast_outbox_gate_check_zero_write(root, eco_state, now_dt)
     if gate_fast_reason is not None:
         return {
             "ok": True,

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Installing on Windows (Desktop Client + WSL2 / Native Candidate) · nyairo Docs</title>
-  <meta name="description" content="Recommended path: admin-free v1.0.1 Windows desktop installer with SmartScreen visual guide and WSL 2 setup—plus side-by-side preview notes for the WSL-free windows-native-v092 branch.">
+  <meta name="description" content="Recommended path: admin-free v1.0.2 Windows desktop installer with SmartScreen visual guide and WSL 2 setup—plus side-by-side preview notes for the WSL-free windows-native-v092 branch.">
   <meta name="author" content="nyairo contributors">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
   <link rel="canonical" href="https://nyairo.com/en/docs/windows/">
@@ -16,13 +16,13 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="nyairo">
   <meta property="og:title" content="Installing on Windows (Desktop Client + WSL2 / Native Candidate) · nyairo Docs">
-  <meta property="og:description" content="Recommended path: admin-free v1.0.1 Windows desktop installer with SmartScreen visual guide and WSL 2 setup—plus side-by-side preview notes for the WSL-free windows-native-v092 branch.">
+  <meta property="og:description" content="Recommended path: admin-free v1.0.2 Windows desktop installer with SmartScreen visual guide and WSL 2 setup—plus side-by-side preview notes for the WSL-free windows-native-v092 branch.">
   <meta property="og:url" content="https://nyairo.com/en/docs/windows/">
   <meta property="og:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <meta property="og:locale" content="en_US">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Installing on Windows (Desktop Client + WSL2 / Native Candidate) · nyairo Docs">
-  <meta name="twitter:description" content="Recommended path: admin-free v1.0.1 Windows desktop installer with SmartScreen visual guide and WSL 2 setup—plus side-by-side preview notes for the WSL-free windows-native-v092 branch.">
+  <meta name="twitter:description" content="Recommended path: admin-free v1.0.2 Windows desktop installer with SmartScreen visual guide and WSL 2 setup—plus side-by-side preview notes for the WSL-free windows-native-v092 branch.">
   <meta name="twitter:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <script type="application/ld+json">
 {
@@ -31,7 +31,7 @@
     {
       "@type": "TechArticle",
       "headline": "Installing on Windows (Desktop Client + WSL2 / Native Candidate)",
-      "description": "Recommended path: admin-free v1.0.1 Windows desktop installer with SmartScreen visual guide and WSL 2 setup—plus side-by-side preview notes for the WSL-free windows-native-v092 branch.",
+      "description": "Recommended path: admin-free v1.0.2 Windows desktop installer with SmartScreen visual guide and WSL 2 setup—plus side-by-side preview notes for the WSL-free windows-native-v092 branch.",
       "url": "https://nyairo.com/en/docs/windows/",
       "inLanguage": "en",
       "dateModified": "2026-12-04",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../../style.css?v=20261205-v101-2">
+  <link rel="stylesheet" href="../../../style.css?v=20261206-v102-1">
   <link rel="icon" href="../../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../../assets/favicon-16.png">
@@ -120,7 +120,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v1.0.1</span>
+            <span class="brand-tag font-mono">v1.0.2</span>
           </span>
         </a>
 
@@ -471,7 +471,7 @@
             <span class="doc-meta-pill">~5 min read · 5 sections</span>
           </div>
           <h1 class="page-title">Installing on Windows (Desktop Client + WSL2 / Native Candidate)</h1>
-          <p class="page-summary">Recommended path: admin-free v1.0.1 Windows desktop installer with SmartScreen visual guide and WSL 2 setup—plus side-by-side preview notes for the WSL-free windows-native-v092 branch.</p>
+          <p class="page-summary">Recommended path: admin-free v1.0.2 Windows desktop installer with SmartScreen visual guide and WSL 2 setup—plus side-by-side preview notes for the WSL-free windows-native-v092 branch.</p>
         </header>
 
         <details class="mobile-toc-bar">
@@ -485,9 +485,9 @@
           <h2 id="windows-desktop">Option 1: Windows Desktop Client (Recommended)</h2>
 <p>Windows 10 / 11 users can install the native desktop client directly (about 6.3 MB; installs into your current user directory with no administrator privileges required):</p>
 <ol>
-<li>Download the installer: <a href="../../downloads/nyairo-1.0.1-setup.exe" download="nyairo-1.0.1-setup.exe"><strong>nyairo-1.0.1-setup.exe</strong></a> (SHA256: <code>345fc4f95936de18ca1de8eb542d782b4f1bb24a47f0bfd4929f56fc914274c7</code>);</li>
+<li>Download the installer: <a href="../../downloads/nyairo-1.0.2-setup.exe" download="nyairo-1.0.2-setup.exe"><strong>nyairo-1.0.2-setup.exe</strong></a> (SHA256: <code>53b63e302687bd32bf3d4d833212f44c199734524648391e77e4a41e335731a6</code>);</li>
 <li>Double-click to install and launch <strong>nyairo</strong> (if a SmartScreen prompt appears on first launch, follow the two-step diagram below: click "More info → Run anyway"). The app icon stays accessible in the bottom-right system tray;</li>
-<li>On first startup, the client walks you through a two-step setup: <strong>Step 1 prepares the environment automatically</strong> (downloads and verifies the <code>v1.0.1</code> release bundle → installs Python dependencies → initializes an isolated personal data directory → generates a local communication token → starts the gateway → runs a health check); <strong>Step 2 handles configuration</strong> (set how to address your companion, their pronouns, model name, and API Key on the spot, or connect to a local Ollama instance—see the <a href="../configuration/#configuration-beginner-model">Zero-Barrier Beginner Model Guide</a>);</li>
+<li>On first startup, the client walks you through a two-step setup: <strong>Step 1 prepares the environment automatically</strong> (downloads and verifies the <code>v1.0.2</code> release bundle → installs Python dependencies → initializes an isolated personal data directory → generates a local communication token → starts the gateway → runs a health check); <strong>Step 2 handles configuration</strong> (set how to address your companion, their pronouns, model name, and API Key on the spot, or connect to a local Ollama instance—see the <a href="../configuration/#configuration-beginner-model">Zero-Barrier Beginner Model Guide</a>);</li>
 <li>Click "Finish and Start" to open the main window. For details on each view and keyboard shortcuts, see the <a href="../desktop-guide/">Desktop Client User Guide</a>.</li>
 </ol>
 <div class="callout callout-info"><div class="callout-title">Uninstalling Will Not Delete Memories</div><p>The desktop UI is installed under <code>%LOCALAPPDATA%\Programs\nyairo</code>, while chat memories and persona files live separately inside your WSL personal data directory. Uninstalling the desktop client only stops the gateway and cleans up auto-start entries and window caches—your personal data stays untouched (see <a href="../data/">Data Directories, Backups, and Uninstallation</a>).</p></div>
@@ -496,7 +496,7 @@
 <p>Why does this prompt appear? Microsoft shows this standard warning for newly released independent open-source software that has not purchased a commercial EV code-signing certificate (which costs thousands of RMB per year)—it does not mean the file is unsafe. Follow these three steps to verify and run it:</p>
 <ol>
 <li><strong>Step 1 · Click "More info"</strong>: Below the "Windows protected your PC" warning text, click the underlined "<strong>More info</strong>" link;</li>
-<li><strong>Verify the SHA256 checksum (optional)</strong>: Open PowerShell in the folder containing the installer, run <code>Get-FileHash .\nyairo-1.0.1-setup.exe -Algorithm SHA256</code>, and confirm the output matches <code>345fc4f95936de18ca1de8eb542d782b4f1bb24a47f0bfd4929f56fc914274c7</code> published on the official site character for character;</li>
+<li><strong>Verify the SHA256 checksum (optional)</strong>: Open PowerShell in the folder containing the installer, run <code>Get-FileHash .\nyairo-1.0.2-setup.exe -Algorithm SHA256</code>, and confirm the output matches <code>53b63e302687bd32bf3d4d833212f44c199734524648391e77e4a41e335731a6</code> published on the official site character for character;</li>
 <li><strong>Step 2 · Click "Run anyway"</strong>: Click the newly revealed "<strong>Run anyway</strong>" button at the bottom of the window to start installation normally.</li>
 </ol>
 <div class="smartscreen-guide" style="margin: 16px 0 20px;">
@@ -531,7 +531,7 @@
   </g>
   <text x="382" y="64" fill="var(--fg)" font-size="14" font-weight="600" font-family="var(--font-sans, sans-serif)">Windows protected your PC</text>
   <rect x="382" y="78" width="276" height="66" rx="6" fill="var(--card-2)" stroke="var(--line)" stroke-width="1"/>
-  <text x="394" y="98" fill="var(--fg-2)" font-size="11.5" font-family="var(--font-sans, sans-serif)">App: nyairo-1.0.1-setup.exe</text>
+  <text x="394" y="98" fill="var(--fg-2)" font-size="11.5" font-family="var(--font-sans, sans-serif)">App: nyairo-1.0.2-setup.exe</text>
   <text x="394" y="116" fill="var(--muted)" font-size="11" font-family="var(--font-sans, sans-serif)">Publisher: Unknown (safe once hash matches)</text>
   <text x="394" y="134" fill="var(--accent)" font-size="10.5" font-family="var(--font-mono, monospace)">SHA256: 879ad17e...c649e8</text>
   <text x="528" y="169" text-anchor="middle" fill="var(--accent)" font-size="11.5" font-weight="600" font-family="var(--font-sans, sans-serif)">2. Click "Run anyway"</text>
@@ -543,7 +543,7 @@
 </div>
 
 <h2 id="windows-native-candidate">Candidate Preview: Pure Windows Native Without WSL 2 (windows-native-v092)</h2>
-<div class="callout callout-info"><div class="callout-title">Candidate Status · nyairo-1.0.1-setup.exe Remains the Default Release</div><p>Both upstream repositories (<code>L1AN929/nyairo</code> and <code>L1AN929/nyairo-desktop</code>) now carry the official <strong><code>windows-native-v092</code></strong> pure Windows native branch ahead of main-line merge. <strong>For daily reliability, keep using <code>nyairo-1.0.1-setup.exe</code> (WSL 2 build)</strong>; if you want to try nyairo on Windows 10/11 without WSL 2, follow the isolated candidate build details below.</p></div>
+<div class="callout callout-info"><div class="callout-title">Candidate Status · nyairo-1.0.2-setup.exe Remains the Default Release</div><p>Both upstream repositories (<code>L1AN929/nyairo</code> and <code>L1AN929/nyairo-desktop</code>) now carry the official <strong><code>windows-native-v092</code></strong> pure Windows native branch ahead of main-line merge. <strong>For daily reliability, keep using <code>nyairo-1.0.2-setup.exe</code> (WSL 2 build)</strong>; if you want to try nyairo on Windows 10/11 without WSL 2, follow the isolated candidate build details below.</p></div>
 <ul>
 <li><strong>Runs directly on Windows without WSL 2</strong>: Uses <code>scripts/bootstrap_windows.ps1</code>, <code>scripts/windows_runtime.py</code>, and bundled <code>uv 0.11.6</code> to run the engine natively on Windows, backed by Windows Named Pipes and native file locks (<code>win_owner_pipe.py</code>, <code>win_pipe_server.py</code>, <code>win_file_lock.py</code>, <code>win_private_dir.py</code>, <code>win_process.py</code>) instead of Unix sockets or Ubuntu WSL.</li>
 <li><strong>Strictly isolated side-by-side install (zero overwrite risk)</strong>: Builds and runs under the <code>NyairoNativeCandidate</code> identity in <code>%LOCALAPPDATA%\Programs\NyairoNativeCandidate</code>, storing runtime data in <code>%LOCALAPPDATA%\NyairoNativeCandidate\appdata</code> on isolated ports <code>18642</code> / <code>13831</code> / <code>18766</code>—<strong>leaving any existing <code>%LOCALAPPDATA%\Programs\nyairo</code> and <code>~/.nyairo</code> untouched</strong>.</li>
@@ -572,11 +572,11 @@
 <p>If you prefer to verify the checksum before running the installer, use these commands to check the SHA256 hash first:</p>
 <div class="code-block">
 <div class="code-header"><span>bash</span><button class="copy-btn" type="button">Copy</button></div>
-<pre><code>curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.0.1/nyairo-v1.0.1.zip
-curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.0.1/nyairo-v1.0.1.zip.sha256
-sha256sum -c nyairo-v1.0.1.zip.sha256
-python3 -m zipfile -e nyairo-v1.0.1.zip "$HOME/apps/nyairo-v1.0.1"
-cd "$HOME/apps/nyairo-v1.0.1" &amp;&amp; bash scripts/bootstrap.sh</code></pre>
+<pre><code>curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.0.2/nyairo-v1.0.2.zip
+curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.0.2/nyairo-v1.0.2.zip.sha256
+sha256sum -c nyairo-v1.0.2.zip.sha256
+python3 -m zipfile -e nyairo-v1.0.2.zip "$HOME/apps/nyairo-v1.0.2"
+cd "$HOME/apps/nyairo-v1.0.2" &amp;&amp; bash scripts/bootstrap.sh</code></pre>
 </div>
 <p>Follow the on-screen prompts to enter your model API Key. Afterward, whenever you open Ubuntu, simply type <code>nyairo</code> to start chatting.</p>
         </article>

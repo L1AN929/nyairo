@@ -8580,7 +8580,7 @@ def v02_v03_round_event_for_selected_candidate(
     """Build the settlement round event for any selected 0.2/0.3 daily opportunity.
 
     This is the superset of ``v04_round_event_for_selected_candidate``: the six real
-    v0.4 neighborhood commands keep their exact previous event (and operation key), and
+    v0.4 neighborhood commands bind their operation key to the same committed Decision, and
     the 0.3 care / idle / independent-work / purchase / intimacy-resume clues get their
     own executable event.  Returns ``None`` when the selected ref names no executable
     command.
@@ -8592,7 +8592,9 @@ def v02_v03_round_event_for_selected_candidate(
     candidate_id, desc = match
     raw_ref = str(desc.get("source_ref") or "").strip()
     if raw_ref.startswith("v04_") and str(desc.get("v04_action") or "").strip():
-        event = v04_round_event_for_selected_candidate(collected, raw_ref, now_iso=now_iso)
+        event = v04_round_event_for_selected_candidate(
+            collected, raw_ref, now_iso=now_iso, decision_id=decision_id
+        )
     else:
         event = _v02v03_event_from_descriptor(candidate_id, desc, decision_id=decision_id)
     if isinstance(event, dict):
@@ -8632,6 +8634,7 @@ def v04_round_event_for_selected_candidate(
     selected_source_ref: Any,
     *,
     now_iso: Optional[str] = None,
+    decision_id: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     """Build the settlement round event for a selected ``v04_*`` opportunity.
 
@@ -8667,7 +8670,8 @@ def v04_round_event_for_selected_candidate(
             "v04_payload": dict(desc.get("v04_payload") or {}),
             "source_ref": raw_ref,
             "receipt_ref": f"v04:{candidate_id}",
-            "operation_key": _v04_operation_key(f"resident_v04_{raw_ref}"),
+            "operation_key": (_v02v03_operation_key(raw_ref, decision_id) if decision_id
+                              else _v04_operation_key(f"resident_v04_{raw_ref}")),
         }
     return None
 
@@ -12001,7 +12005,7 @@ def _maybe_settle_facet_scoped_containment_stance_revision(
     if not isinstance(stance_dom, Mapping):
         return
     raw_stances = stance_dom.get("stances")
-    if not isinstance(raw_stances, list) or not raw_stances:
+    if not isinstance(raw_stances, list):
         return
 
     action_kind = str(round_event.get("action_kind") or "").strip().upper()
@@ -12026,12 +12030,11 @@ def _maybe_settle_facet_scoped_containment_stance_revision(
     }
     has_reading_signal = (
         action_kind in reading_or_encounter_actions
-        or bool(explicit_scope)
         or round_event.get("obtained_pages") is not None
         or round_event.get("max_obtained_page") is not None
         or str(round_event.get("epistemic_stage") or "").strip().upper() == "NUANCED_RECOGNITION"
     )
-    if not has_reading_signal:
+    if not has_reading_signal or not explicit_scope:
         return
 
     # Optional owner-gated page recording when round_event carries newly read pages for an existing scope.
@@ -12065,7 +12068,7 @@ def _maybe_settle_facet_scoped_containment_stance_revision(
             stance_dom = cur_state["stance_domain"]
             raw_stances = stance_dom["stances"]
         except Exception:
-            pass
+            return
 
     src_reg = stance_dom.get("source_registry") if isinstance(stance_dom.get("source_registry"), Mapping) else {}
     withdrawn = stance_dom.get("withdrawn_sources") if isinstance(stance_dom.get("withdrawn_sources"), Mapping) else {}
@@ -12119,6 +12122,8 @@ def _maybe_settle_facet_scoped_containment_stance_revision(
         active_by_scope.setdefault(sref, []).append(st)
 
     req_facet = str(round_event.get("facet") or "").strip()
+    if req_facet and req_facet not in _lasc.STANCE_FACETS:
+        return
     facet_priority = (
         (req_facet,)
         if req_facet in ("appearance", "content", "method_fit")
@@ -12159,7 +12164,9 @@ def _maybe_settle_facet_scoped_containment_stance_revision(
                     if not page_advanced and round_event.get("page_or_anchor"):
                         candidate_anchor = str(round_event["page_or_anchor"])
 
-            if page_advanced or nuanced_advanced:
+            reported_text = round_event.get("revised_stance_text") or round_event.get("stance_text")
+            if page_advanced or nuanced_advanced or (isinstance(reported_text, str) and reported_text.strip()):
+                candidate_anchor = str(round_event.get("page_or_anchor") or candidate_anchor)
                 chosen_st = cand_st
                 chosen_anchor = candidate_anchor or old_anchor
                 by_nuanced = nuanced_advanced
@@ -12175,24 +12182,18 @@ def _maybe_settle_facet_scoped_containment_stance_revision(
             extra_obtained_by_scope=obtained_by_scope,
         )
         if not ok_pg:
-            chosen_anchor = str(chosen_st.get("page_or_anchor") or "cover")
+            continue
 
         enc_note = ""
-        if isinstance(nuanced_row, Mapping):
+        if by_nuanced and isinstance(nuanced_row, Mapping):
             enc_note = str(
                 nuanced_row.get("nuanced_note")
                 or nuanced_row.get("reflection_cn")
-                or nuanced_row.get("summary_cn")
-                or nuanced_row.get("summary")
                 or ""
             ).strip()
-        new_text = str(
-            round_event.get("revised_stance_text")
-            or round_event.get("stance_text")
-            or enc_note
-            or f"深入读至 {chosen_anchor} 后修订该维度看法：{str(chosen_st.get('text') or '')[:120]}"
-        ).strip()[:360]
-        if not new_text:
+        supplied = round_event.get("revised_stance_text") or round_event.get("stance_text") or enc_note
+        new_text = supplied.strip()[:360] if isinstance(supplied, str) else ""
+        if not new_text or " ".join(new_text.split()) == " ".join(str(chosen_st["text"]).split()):
             continue
         priv_note = (
             f"细读认识更新（NUANCED_RECOGNITION @ {chosen_anchor}）"
@@ -12202,6 +12203,8 @@ def _maybe_settle_facet_scoped_containment_stance_revision(
         rev_payload: dict[str, Any] = {
             "action": "revise_stance",
             "replaces_stance_id": str(chosen_st["stance_id"]),
+            "expected_version": round_event.get("expected_version", chosen_st["text_version"]),
+            "source_revision": round_event.get("source_revision", chosen_st["source_revision"]),
             "scope_ref": sref,
             "facet": str(chosen_st["facet"]),
             "page_or_anchor": chosen_anchor,

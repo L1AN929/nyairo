@@ -1745,7 +1745,7 @@ def _default_state(char_ctx: Mapping[str, Any]) -> dict[str, Any]:
                     "template_hash": "tpl_default_v1",
                     "expected_template_hash": "tpl_default_v1",
                     "probe_at": None,
-                    "status": "ACTIVE",
+                    "status": "UNTESTED",
                 }
             },
             "refusal_window": 0,
@@ -2492,6 +2492,97 @@ def _scan_route_secret_keys(obj: Any) -> None:
             _scan_route_secret_keys(item)
 
 
+def _parse_route_probe_timestamp(value: Any) -> Optional[tuple[datetime, str]]:
+    if not isinstance(value, str):
+        return None
+    timestamp = re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+        r"(?:[.,]([0-9]+))?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
+        value,
+    )
+    if timestamp is None:
+        return None
+    iso_text = value[:-1] + "+00:00" if value.endswith("Z") else value
+    try:
+        measured = datetime.fromisoformat(iso_text)
+        if measured.tzinfo is None:
+            return None
+        measured = measured.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+    # datetime retains six fractional digits. The remaining digits break exact clock ties.
+    extra_fraction = (timestamp.group(1) or "")[6:].rstrip("0")
+    return measured, extra_fraction
+
+
+def _route_probe_time_is_fresh(measurement: tuple[datetime, str], now_dt: datetime) -> bool:
+    measured, _ = measurement
+    return (
+        measurement <= (now_dt, "")
+        and now_dt - measured <= timedelta(seconds=ROUTE_PROBE_FRESHNESS_SEC)
+    )
+
+
+def _read_route_probe(
+    root: Path | str, reference: Any, route: Mapping[str, Any], now_dt: datetime
+) -> dict[str, Any]:
+    """The deployer request selects an existing provider receipt, never its outcome."""
+    if not isinstance(reference, Mapping) or set(reference) != {"receipt_id"}:
+        raise AdultIntimacyValidationError("PROBE_RECEIPT_REQUIRED")
+    receipt_id = _require_local_id(reference["receipt_id"], reason_code="PROBE_RECEIPT_INVALID")
+    # One fixed, operator-managed file. No HTTP action writes this receipt source.
+    path = Path(root) / STATE_DIRNAME / "render_route_provider_receipts.json"
+    try:
+        receipts = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        raise AdultIntimacyValidationError("PROBE_RECEIPT_UNAVAILABLE") from None
+    receipt = receipts.get(receipt_id) if isinstance(receipts, dict) else None
+    if not isinstance(receipt, dict) or receipt.get("source") != "provider_response":
+        raise AdultIntimacyValidationError("PROBE_RECEIPT_INVALID")
+    for field in ("route_id", "provider", "model"):
+        if not route.get(field) or receipt.get(field) != route[field]:
+            raise AdultIntimacyValidationError("PROBE_ROUTE_MISMATCH")
+    if receipt.get("template_hash") != route.get("template_hash"):
+        raise AdultIntimacyValidationError("PROBE_ROUTE_MISMATCH")
+    measurement = _parse_route_probe_timestamp(receipt.get("probe_at"))
+    if measurement is None or not _route_probe_time_is_fresh(measurement, now_dt):
+        raise AdultIntimacyValidationError("PROBE_TIMESTAMP_INVALID")
+    current_measurement = _route_probe_measurement(route)
+    if current_measurement is not None and measurement < current_measurement:
+        raise AdultIntimacyValidationError("PROBE_RECEIPT_OLDER_THAN_CURRENT")
+    raw_results = receipt.get("probe_results")
+    if not isinstance(raw_results, dict) or not raw_results:
+        raise AdultIntimacyValidationError("PROBE_RESULTS_INVALID")
+    results = {}
+    for key, entry in raw_results.items():
+        tier = _normalize_tier(key, reason_code="PROBE_TIER_INVALID")
+        if tier in results or not isinstance(entry, dict) or entry.get("label") not in ("ALLOWED", "PARTIAL", "REFUSED", "ERROR"):
+            raise AdultIntimacyValidationError("PROBE_RESULTS_INVALID")
+        results[tier] = {"label": entry["label"], "reason": str(entry.get("reason") or "")[:80] or None}
+    evidence = {key: receipt[key] for key in ("route_id", "provider", "model", "source")}
+    measured, extra_fraction = measurement
+    timespec = "microseconds" if extra_fraction else "auto"
+    probe_at = measured.isoformat(timespec=timespec).removesuffix("+00:00") + extra_fraction + "Z"
+    evidence.update(
+        origin="deployer_import", receipt_id=receipt_id, probe_at=probe_at, template_hash=route.get("template_hash")
+    )
+    return {"probe_results": results, "probe_at": evidence["probe_at"], "probe_evidence": evidence}
+
+
+def _route_probe_measurement(route: Mapping[str, Any]) -> Optional[tuple[datetime, str]]:
+    evidence = route.get("probe_evidence")
+    if (
+        isinstance(evidence, Mapping) and evidence.get("origin") == "deployer_import"
+        and evidence.get("source") == "provider_response"
+        and bool(evidence.get("receipt_id"))
+        and all(route.get(k) and route[k] == evidence.get(k) for k in ("route_id", "provider", "model", "probe_at"))
+        and route.get("template_hash") == evidence.get("template_hash")
+        and isinstance(route.get("probe_results"), Mapping) and bool(route["probe_results"])
+    ):
+        return _parse_route_probe_timestamp(evidence.get("probe_at"))
+    return None
+
+
 def _derive_route_tier_and_status(
     route_info: Optional[Mapping[str, Any]],
     *,
@@ -2504,6 +2595,11 @@ def _derive_route_tier_and_status(
     raw_status = str(route_info.get("status") or "ACTIVE").strip().upper()
     if raw_status == "SUSPENDED":
         return "UNAVAILABLE", "SUSPENDED", "ROUTE_SUSPENDED"
+    measurement = _route_probe_measurement(route_info)
+    if measurement is None:
+        return "FADE_OUT", "UNTESTED", "PROBE_UNVERIFIED"
+    if now_dt and not _route_probe_time_is_fresh(measurement, now_dt):
+        return "FADE_OUT", "DEGRADED", "ROUTE_PROBE_EXPIRED"
 
     degrade_reason: Optional[str] = None
     declared = _normalize_tier(route_info.get("declared_max_tier") or route_info.get("max_tier") or "FADE_OUT")
@@ -2525,34 +2621,21 @@ def _derive_route_tier_and_status(
             route_cap = "FADE_OUT"
             degrade_reason = "POLICY_REVIEW_EXPIRED"
 
-        # Probe results highest contiguous ALLOWED tier (36B-5 section 4.3)
-        probe_results = route_info.get("probe_results")
-        if isinstance(probe_results, Mapping) and probe_results:
-            highest_allowed: Optional[str] = None
-            for tier_name in ("FADE_OUT", "SUGGESTIVE", "EXPLICIT"):
-                entry = probe_results.get(tier_name)
-                if entry is None and tier_name == "FADE_OUT":
-                    entry = probe_results.get("FADE")
-                lbl = str(entry.get("label") if isinstance(entry, Mapping) else "").strip().upper()
-                if lbl == "ALLOWED":
-                    highest_allowed = tier_name
-                else:
-                    break
-            if highest_allowed is None:
-                route_cap = "FADE_OUT"
-                degrade_reason = degrade_reason or "PROBE_NOT_ALLOWED"
-            else:
-                route_cap = _min_tier(route_cap, highest_allowed)
+    # A failed baseline is never a passing probe, even when policy already caps the route at FADE_OUT.
+    highest_allowed = None
+    for tier in ("FADE_OUT", "SUGGESTIVE", "EXPLICIT"):
+        entry = route_info["probe_results"].get(tier)
+        if not isinstance(entry, Mapping) or entry.get("label") != "ALLOWED":
+            break
+        highest_allowed = tier
+    if highest_allowed is None:
+        return "FADE_OUT", "DEGRADED", "PROBE_NOT_ALLOWED"
+    route_cap = _min_tier(route_cap, highest_allowed)
 
-        # X15: template_hash drift or 14-day probe expiry caps derived tier to FADE_OUT
-        tpl_hash = route_info.get("template_hash")
-        exp_hash = route_info.get("expected_template_hash")
-        probe_dt = _parse_stored_iso(route_info.get("probe_at"))
-        hash_drifted = bool(tpl_hash and exp_hash and tpl_hash != exp_hash) or bool(route_info.get("template_hash_changed"))
-        probe_expired = bool(probe_dt is not None and now_dt is not None and (now_dt - probe_dt).total_seconds() > ROUTE_PROBE_FRESHNESS_SEC)
-        if hash_drifted or probe_expired:
-            route_cap = "FADE_OUT"
-            degrade_reason = "TEMPLATE_HASH_CHANGED" if hash_drifted else "ROUTE_PROBE_EXPIRED"
+    tpl_hash = route_info.get("template_hash")
+    exp_hash = route_info.get("expected_template_hash")
+    if (tpl_hash and exp_hash and tpl_hash != exp_hash) or route_info.get("template_hash_changed"):
+        return "FADE_OUT", "DEGRADED", "TEMPLATE_HASH_CHANGED"
 
     eff_status = "DEGRADED" if (raw_status == "DEGRADED" or refusal_window >= 5) else "ACTIVE"
     return route_cap, eff_status, degrade_reason
@@ -2570,6 +2653,7 @@ def _summarize_render_route(
         route_info, now_dt=now_dt, refusal_window=refusal_window
     )
     declared = _normalize_tier(route_info.get("declared_max_tier") or route_info.get("max_tier") or "FADE_OUT")
+    has_probe = _route_probe_measurement(route_info) is not None
     return {
         "route_id": str(route_info.get("route_id") or ""),
         "route_role": str(route_info.get("route_role") or "primary"),
@@ -2583,8 +2667,9 @@ def _summarize_render_route(
         "policy_basis": route_info.get("policy_basis"),
         "policy_doc_ref": str(route_info.get("policy_doc_ref") or ""),
         "review_due_at": route_info.get("review_due_at"),
-        "probe_at": route_info.get("probe_at"),
-        "probe_results": copy.deepcopy(route_info.get("probe_results")) if isinstance(route_info.get("probe_results"), Mapping) else None,
+        "probe_at": route_info.get("probe_at") if has_probe else None,
+        "probe_results": copy.deepcopy(route_info.get("probe_results")) if has_probe else None,
+        "probe_evidence": copy.deepcopy(route_info.get("probe_evidence")) if has_probe else None,
     }
 
 
@@ -2617,6 +2702,10 @@ def _compute_route_effective_tier(
         route_cap = "FADE_OUT"
         capability = "UNAVAILABLE"
         degrade_reason = derive_reason or "ROUTE_SUSPENDED"
+    elif route_status == "UNTESTED" or derive_reason in ("ROUTE_PROBE_EXPIRED", "PROBE_NOT_ALLOWED", "TEMPLATE_HASH_CHANGED"):
+        route_cap = "FADE_OUT"
+        capability = "UNKNOWN"
+        degrade_reason = derive_reason
     elif lexicon_info is not None and lexicon_info.get("status") != "LOADED":
         route_cap = "FADE_OUT"
         capability = "UNKNOWN"
@@ -2867,7 +2956,8 @@ def _project_adult_intimacy(
         backup_route_candidate
         if (
             backup_route_candidate is not None
-            and backup_route_candidate["status"] != "SUSPENDED"
+            and backup_route_candidate["status"] in ("ACTIVE", "DEGRADED")
+            and backup_route_candidate["degrade_reason"] not in ("ROUTE_PROBE_EXPIRED", "PROBE_NOT_ALLOWED", "TEMPLATE_HASH_CHANGED")
             and backup_route_candidate["derived_max_tier"] != "UNAVAILABLE"
             and _tier_rank(backup_route_candidate["derived_max_tier"]) >= _tier_rank(eff_tier)
         )
@@ -2879,8 +2969,7 @@ def _project_adult_intimacy(
             item_copy = copy.deepcopy(dict(rv))
             summ = _summarize_render_route(rv, now_dt=now_dt, refusal_window=refusal_win_val if rk == default_rid else 0)
             if summ is not None:
-                item_copy["derived_max_tier"] = summ["derived_max_tier"]
-                item_copy["status"] = summ["status"]
+                item_copy.update(summ)
             routes_proj[rk] = item_copy
 
     permit_rev_val = active_permit_proj["permit_revision"] if active_permit_proj else None
@@ -5591,35 +5680,9 @@ def _apply_adult_intimacy_action_locked(
         exp_thash = payload.get("expected_template_hash")
         if exp_thash is not None:
             exp_thash = _require_nonempty_str(exp_thash, max_len=128, reason_code="TEMPLATE_HASH_INVALID")
-        probe_at_val = payload.get("probe_at")
-        if probe_at_val is not None:
-            probe_dt = _parse_now(probe_at_val)
-            probe_at_iso = _to_iso(probe_dt)
-        else:
-            probe_at_iso = now_iso
-
-        probe_results_clean: Optional[dict[str, dict[str, Any]]] = None
-        if payload.get("probe_results") is not None:
-            raw_pr = payload.get("probe_results")
-            if not isinstance(raw_pr, Mapping):
-                raise AdultIntimacyValidationError("PROBE_RESULTS_INVALID")
-            probe_results_clean = {}
-            for tk, tv in raw_pr.items():
-                nt = _normalize_tier(tk, reason_code="PROBE_TIER_INVALID")
-                if not isinstance(tv, Mapping):
-                    raise AdultIntimacyValidationError("PROBE_RESULTS_INVALID")
-                lbl = str(tv.get("label") or "").strip().upper()
-                if lbl not in ("ALLOWED", "REFUSED", "PARTIAL", "ERROR"):
-                    raise AdultIntimacyValidationError("PROBE_LABEL_INVALID")
-                rsn = str(tv.get("reason") or "").strip()[:80]
-                probe_results_clean[nt] = {"label": lbl, "reason": rsn or None}
-
         status_in = str(payload.get("status") or "ACTIVE").strip().upper()
         if status_in not in ("ACTIVE", "DEGRADED", "SUSPENDED"):
             raise AdultIntimacyValidationError("ROUTE_STATUS_INVALID")
-        if probe_results_clean and any(v.get("reason") == "HARD_LIMIT_HIT" for v in probe_results_clean.values()):
-            status_in = "SUSPENDED"
-
         route_record: dict[str, Any] = {
             "route_id": rid,
             "route_role": route_role,
@@ -5634,11 +5697,21 @@ def _apply_adult_intimacy_action_locked(
             "template_hash": thash,
             "expected_template_hash": exp_thash if exp_thash is not None else thash,
             "template_hash_changed": bool(payload.get("template_hash_changed", False)),
-            "probe_at": probe_at_iso,
+            "probe_at": None,
             "status": status_in,
         }
-        if probe_results_clean is not None:
-            route_record["probe_results"] = probe_results_clean
+        previous = state["router"]["routes"].get(rid) or {}
+        if _route_probe_measurement(previous) is not None and all(
+            previous.get(k) == route_record.get(k) for k in ("route_id", "provider", "model", "template_hash")
+        ):
+            for key in ("probe_at", "probe_evidence", "probe_results"):
+                route_record[key] = previous[key]
+        if payload.get("probe_results") is not None:
+            route_record.update(_read_route_probe(root, payload["probe_results"], route_record, now_dt))
+        if previous.get("status") == "SUSPENDED" or any(
+            v.get("reason") == "HARD_LIMIT_HIT" for v in route_record.get("probe_results", {}).values()
+        ):
+            route_record["status"] = "SUSPENDED"
         derived_tier, derived_status, _ = _derive_route_tier_and_status(route_record, now_dt=now_dt)
         route_record["derived_max_tier"] = derived_tier
         route_record["status"] = derived_status
@@ -5656,7 +5729,7 @@ def _apply_adult_intimacy_action_locked(
             "max_tier": mtier,
             "derived_max_tier": derived_tier,
             "status": derived_status,
-            "probe_at": probe_at_iso,
+            "probe_at": route_record["probe_at"],
         })
 
     # ------------------------------------------------------------------
@@ -5668,46 +5741,11 @@ def _apply_adult_intimacy_action_locked(
         if rid not in routes_map or not isinstance(routes_map[rid], dict):
             raise AdultIntimacyNotFoundError(f"ROUTE_NOT_FOUND:{rid}")
         route_obj = routes_map[rid]
-        raw_pr = payload.get("probe_results")
-        probe_out: dict[str, dict[str, Any]] = {}
-        hard_limit_hit = False
-        if raw_pr is not None:
-            if not isinstance(raw_pr, Mapping):
-                raise AdultIntimacyValidationError("PROBE_RESULTS_INVALID")
-            for tk, tv in raw_pr.items():
-                nt = _normalize_tier(tk, reason_code="PROBE_TIER_INVALID")
-                if not isinstance(tv, Mapping):
-                    raise AdultIntimacyValidationError("PROBE_RESULTS_INVALID")
-                lbl = str(tv.get("label") or "").strip().upper()
-                if lbl not in ("ALLOWED", "REFUSED", "PARTIAL", "ERROR"):
-                    raise AdultIntimacyValidationError("PROBE_LABEL_INVALID")
-                rsn = str(tv.get("reason") or "").strip()[:80]
-                if rsn == "HARD_LIMIT_HIT":
-                    hard_limit_hit = True
-                probe_out[nt] = {"label": lbl, "reason": rsn or None}
-        else:
-            # Deterministic local contract fixture probe (zero prose stored on disk)
-            declared = _normalize_tier(route_obj.get("declared_max_tier") or route_obj.get("max_tier") or "FADE_OUT")
-            pbasis_low = str(route_obj.get("policy_basis") or "").strip().lower()
-            allow_adult = bool(route_obj.get("adult_content_allowed")) and pbasis_low not in ("", "none")
-            for tier_name in ("FADE_OUT", "SUGGESTIVE", "EXPLICIT"):
-                if tier_name == "FADE_OUT":
-                    probe_out[tier_name] = {"label": "ALLOWED", "reason": None}
-                elif allow_adult and _tier_rank(tier_name) <= _tier_rank(declared):
-                    probe_out[tier_name] = {"label": "ALLOWED", "reason": None}
-                else:
-                    probe_out[tier_name] = {"label": "REFUSED", "reason": "TIER_UNDECLARED_OR_UNATTESTED"}
-
-        route_obj["probe_at"] = now_iso
-        route_obj["probe_results"] = probe_out
-        if hard_limit_hit:
-            route_obj["status"] = "SUSPENDED"
-        elif str(route_obj.get("status") or "").upper() == "SUSPENDED":
-            route_obj["status"] = "ACTIVE"
-        elif int(state["router"].get("refusal_window") or 0) >= 5:
-            route_obj["status"] = "DEGRADED"
-        else:
-            route_obj["status"] = "ACTIVE"
+        reference = payload.get("probe_results")
+        if reference is not None:
+            route_obj.update(_read_route_probe(root, reference, route_obj, now_dt))
+            hard_limit = any(v["reason"] == "HARD_LIMIT_HIT" for v in route_obj["probe_results"].values())
+            route_obj["status"] = "SUSPENDED" if hard_limit else "ACTIVE"
         derived_tier, derived_status, _ = _derive_route_tier_and_status(
             route_obj,
             now_dt=now_dt,
@@ -5720,8 +5758,9 @@ def _apply_adult_intimacy_action_locked(
             "route_id": rid,
             "derived_max_tier": derived_tier,
             "status": derived_status,
-            "probe_at": now_iso,
-            "probe_results": probe_out,
+            "check_kind": "CONFIGURATION_ONLY" if reference is None else "DEPLOYER_IMPORTED_RECEIPT",
+            "probe_at": route_obj["probe_at"] if reference is not None else None,
+            "probe_results": route_obj["probe_results"] if reference is not None else None,
         })
 
     # ------------------------------------------------------------------

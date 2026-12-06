@@ -118,32 +118,32 @@ const STAGE_WORLD_PRESETS = {
   nagiura: {
     label: '凪浦 · 海滨小镇',
     title: '街区与房间 · 凪浦',
-    dark: 'assets/screenshots/desktop-world-dark.webp?v=20261205-v101-2',
-    light: 'assets/screenshots/desktop-world-light.webp?v=20261205-v101-2',
+    dark: 'assets/screenshots/desktop-world-dark.webp?v=20261206-v102-1',
+    light: 'assets/screenshots/desktop-world-light.webp?v=20261206-v102-1',
     alt: 'nyairo 桌面端：凪浦海滨小镇街区总图',
     desc: '默认临海小镇「凪浦」含 17 处海湾与坡道地点，支持免选风貌一键生成全随机专属世界、按 4 种地形种子生成或用离线编辑器自由布置。'
   },
   onsawa: {
     label: '汤川 · 山间温泉',
     title: '街区与房间 · 汤川',
-    dark: 'assets/screenshots/desktop-world-onsawa-dark.webp?v=20261205-v101-2',
-    light: 'assets/screenshots/desktop-world-onsawa-light.webp?v=20261205-v101-2',
+    dark: 'assets/screenshots/desktop-world-onsawa-dark.webp?v=20261206-v102-1',
+    light: 'assets/screenshots/desktop-world-onsawa-light.webp?v=20261206-v102-1',
     alt: 'nyairo 桌面端：汤川山间温泉小镇街区总图与翠泽汤屋详情',
     desc: '山间温泉小镇「汤川」含 15 处山坡地点与露天翠泽汤屋，出门沿登山道步行真实耗时，桌面端可随时热切换体验不同地貌。'
   },
   inobe: {
     label: '穗村 · 田园乡野',
     title: '街区与房间 · 穗村',
-    dark: 'assets/screenshots/desktop-world-inobe-dark.webp?v=20261205-v101-2',
-    light: 'assets/screenshots/desktop-world-inobe-light.webp?v=20261205-v101-2',
+    dark: 'assets/screenshots/desktop-world-inobe-dark.webp?v=20261206-v102-1',
+    light: 'assets/screenshots/desktop-world-inobe-light.webp?v=20261206-v102-1',
     alt: 'nyairo 桌面端：穗村田园乡野小镇街区总图与水车公园路线',
     desc: '田园农庄村落「穗村」含 14 处水渠、农田与水车公园节点，每段田埂步程均按路网距离真实计时。'
   },
   wakaba: {
     label: '栞泽 · 日常街区',
     title: '街区与房间 · 栞泽',
-    dark: 'assets/screenshots/desktop-world-wakaba-dark.webp?v=20261205-v101-2',
-    light: 'assets/screenshots/desktop-world-wakaba-light.webp?v=20261205-v101-2',
+    dark: 'assets/screenshots/desktop-world-wakaba-dark.webp?v=20261206-v102-1',
+    light: 'assets/screenshots/desktop-world-wakaba-light.webp?v=20261206-v102-1',
     alt: 'nyairo 桌面端：栞泽日常街区总图与栞泽书店陈设',
     desc: '日常居住街区「栞泽」含 16 处近郊商店街、向阳咖啡店与栞泽书店，桌面端支持一键切换或导入编辑器按心意改建。'
   }
@@ -153,16 +153,16 @@ const STAGE_SCENES_META = [
   {
     title: '实机演示',
     kind: 'video',
-    dark: 'assets/screenshots/desktop-demo-dark.mp4?v=20261205-v101-2',
-    light: 'assets/screenshots/desktop-demo-light.mp4?v=20261205-v101-2',
-    stillDark: 'assets/screenshots/desktop-overview-dark.webp?v=20261205-v101-2',
-    stillLight: 'assets/screenshots/desktop-overview-light.webp?v=20261205-v101-2'
+    dark: 'assets/screenshots/desktop-demo-dark.mp4?v=20261206-v102-1',
+    light: 'assets/screenshots/desktop-demo-light.mp4?v=20261206-v102-1',
+    stillDark: 'assets/screenshots/desktop-overview-dark.webp?v=20261206-v102-1',
+    stillLight: 'assets/screenshots/desktop-overview-light.webp?v=20261206-v102-1'
   },
-  { title: '状态总览', dark: 'assets/screenshots/desktop-overview-dark.webp?v=20261205-v101-2', light: 'assets/screenshots/desktop-overview-light.webp?v=20261205-v101-2' },
-  { title: '街区与房间', dark: 'assets/screenshots/desktop-world-dark.webp?v=20261205-v101-2', light: 'assets/screenshots/desktop-world-light.webp?v=20261205-v101-2' },
-  { title: '流式交谈', dark: 'assets/screenshots/desktop-talk-dark.webp?v=20261205-v101-2', light: 'assets/screenshots/desktop-talk-light.webp?v=20261205-v101-2' },
-  { title: '文稿与共读', dark: 'assets/screenshots/desktop-notes-dark.webp?v=20261205-v101-2', light: 'assets/screenshots/desktop-notes-light.webp?v=20261205-v101-2' },
-  { title: '地图编辑', dark: 'assets/screenshots/desktop-editor-dark.webp?v=20261205-v101-2', light: 'assets/screenshots/desktop-editor-light.webp?v=20261205-v101-2' }
+  { title: '状态总览', dark: 'assets/screenshots/desktop-overview-dark.webp?v=20261206-v102-1', light: 'assets/screenshots/desktop-overview-light.webp?v=20261206-v102-1' },
+  { title: '街区与房间', dark: 'assets/screenshots/desktop-world-dark.webp?v=20261206-v102-1', light: 'assets/screenshots/desktop-world-light.webp?v=20261206-v102-1' },
+  { title: '流式交谈', dark: 'assets/screenshots/desktop-talk-dark.webp?v=20261206-v102-1', light: 'assets/screenshots/desktop-talk-light.webp?v=20261206-v102-1' },
+  { title: '文稿与共读', dark: 'assets/screenshots/desktop-notes-dark.webp?v=20261206-v102-1', light: 'assets/screenshots/desktop-notes-light.webp?v=20261206-v102-1' },
+  { title: '地图编辑', dark: 'assets/screenshots/desktop-editor-dark.webp?v=20261206-v102-1', light: 'assets/screenshots/desktop-editor-light.webp?v=20261206-v102-1' }
 ];
 
 const layoutSyncFns = [];
@@ -2604,7 +2604,7 @@ function ensureDocsLoaded() {
   }
   if (docsLoadPromise) return docsLoadPromise;
   const appScript = document.querySelector('script[data-docs-src]');
-  const src = (appScript && appScript.getAttribute('data-docs-src')) || 'docs-data.js?v=20261205-v101-2';
+  const src = (appScript && appScript.getAttribute('data-docs-src')) || 'docs-data.js?v=20261206-v102-1';
   docsLoadPromise = new Promise(resolve => {
     const s = document.createElement('script');
     s.src = src;
@@ -3520,16 +3520,16 @@ function initCommandPalette() {
     {
       group: '快捷操作',
       icon: 'download',
-      title: '下载 Windows 桌面客户端 (v1.0.1 · 6.3 MB)',
-      summary: '直接获取 nyairo-1.0.1-setup.exe 安装包（免管理员权限）',
+      title: '下载 Windows 桌面客户端 (v1.0.2 · 6.3 MB)',
+      summary: '直接获取 nyairo-1.0.2-setup.exe 安装包（免管理员权限）',
       detail: '双击即可完成的原生 Windows 图形桌面端，内置首次引导、SmartScreen 放行说明，以及与本机 AI 伙伴的日常聊天与出行面板。',
-      metaPills: ['v1.0.1', '约 6.3 MB', '免管理员权限', 'Windows 10 / 11'],
+      metaPills: ['v1.0.2', '约 6.3 MB', '免管理员权限', 'Windows 10 / 11'],
       ctaLabel: '立即下载安装包 →',
       badge: '下载',
       run: () => {
         const a = document.createElement('a');
-        a.href = 'downloads/nyairo-1.0.1-setup.exe';
-        a.download = 'nyairo-1.0.1-setup.exe';
+        a.href = 'downloads/nyairo-1.0.2-setup.exe';
+        a.download = 'nyairo-1.0.2-setup.exe';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -3635,11 +3635,11 @@ function initCommandPalette() {
       group: '常用文档',
       icon: 'section',
       docKey: 'changelog',
-      title: 'v1.0.1 版本动态与更新说明',
+      title: 'v1.0.2 版本动态与更新说明',
       summary: '查看 24 小时自主起居、五幕愿望主线、荒地演化与 50k 预算前检说明',
       ctaLabel: '跳至更新说明 →',
       badge: 'NEW',
-      href: '#changelog-v1-0-1'
+      href: '#changelog-v1-0-2'
     },
     {
       group: '常用文档',
@@ -4510,7 +4510,7 @@ function initWeeklyReleaseCountdown() {
   const progLabel = document.getElementById('rcb-progress-label');
   if (!pill && !bar) return;
 
-  let latestVersion = (bar && bar.getAttribute('data-latest-version')) || '1.0.1';
+  let latestVersion = (bar && bar.getAttribute('data-latest-version')) || '1.0.2';
   let releasedDate = (bar && bar.getAttribute('data-released-date')) || '2026-12-06';
 
   const pad2 = n => String(n).padStart(2, '0');
@@ -4518,7 +4518,7 @@ function initWeeklyReleaseCountdown() {
 
   function render() {
     const s = computeWeeklyReleaseState(Date.now(), releasedDate);
-    const verTag = `v${String(latestVersion || '1.0.1').replace(/^v+/i, '')}`;
+    const verTag = `v${String(latestVersion || '1.0.2').replace(/^v+/i, '')}`;
     const hh = pad2(s.hours);
     const mm = pad2(s.mins);
     const ss = pad2(s.secs);

@@ -33,8 +33,10 @@ if str(_LIFE_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_LIFE_SCRIPTS))
 
 try:
+    from components.life.scripts import phone_reading as _reading
     from components.life.scripts import v09_daily_living_routine as _routine
 except ImportError:  # pragma: no cover - flat script import fallback
+    import phone_reading as _reading
     import v09_daily_living_routine as _routine  # type: ignore[no-redef]
 
 
@@ -94,6 +96,16 @@ def _error_response(
     }
 
 
+def _project_daily_living_view(day_root: Path | str, actor_side: str, now_iso: Optional[str]) -> dict[str, Any]:
+    data = _routine.read_daily_living_projection(day_root, now_iso=now_iso)
+    booklet = _reading.read_visible_pages_anti_spoiler_zero_write(day_root, viewer_side=actor_side)
+    if booklet.get("available"):
+        data["desk_booklet_progress"] = {
+            key: booklet[key] for key in ("title", "ta_current_page", "partner_current_page", "total_pages")
+        }
+    return data
+
+
 def read_v09_daily_living_view(
     day_root: Path | str,
     *,
@@ -104,7 +116,7 @@ def read_v09_daily_living_view(
 
     actor_side = "subject" if bool(has_subject_capability) else "partner"
     try:
-        data = _routine.read_daily_living_projection(day_root, now_iso=now_iso)
+        data = _project_daily_living_view(day_root, actor_side, now_iso)
     except _routine.DailyLivingError as exc:
         return _error_response(exc.status_code, exc.reason_code, exc.detail, view=actor_side)
     except Exception as exc:  # pragma: no cover - defensive read guard
@@ -175,7 +187,7 @@ def mutate_v09_daily_living_view(
         )
 
     try:
-        fresh_data = _routine.read_daily_living_projection(day_root, now_iso=now_iso)
+        fresh_data = _project_daily_living_view(day_root, side, now_iso)
     except Exception:  # pragma: no cover - projection best effort after write
         fresh_data = {}
 
