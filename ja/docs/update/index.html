@@ -34,7 +34,7 @@
       "description": "アップデートではプログラム本体ディレクトリのみを置き換え、会話履歴やキャラクター設定には一切触れません。万一新バージョンが合わない場合でも、1行のコマンドで直前のバージョンへ戻せます。",
       "url": "https://nyairo.com/ja/docs/update/",
       "inLanguage": "ja",
-      "dateModified": "2026-12-05",
+      "dateModified": "2026-12-06",
       "isPartOf": {
         "@type": "WebSite",
         "name": "nyairo",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../../style.css?v=20261205-v101-2">
+  <link rel="stylesheet" href="../../../style.css?v=20261206-v102-1">
   <link rel="icon" href="../../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../../assets/favicon-16.png">
@@ -120,7 +120,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v1.0.1</span>
+            <span class="brand-tag font-mono">v1.0.2</span>
           </span>
         </a>
 
@@ -483,7 +483,7 @@
 
         <article class="markdown-body">
           <p>既定の candidate チャンネルには公開候補版と安定版が含まれます。安定版のみを選ぶ場合は <code>nyairo update --channel stable</code> を実行してください。</p>
-          <p>Windows デスクトップ v0.9.0 から更新する場合は、既存の個人データを引き継ぐために<a href="https://github.com/L1AN929/nyairo/blob/v1.0.1/UPDATE.md">WSL バックエンドの移行手順</a>を参照してください。</p>
+          <p>Windows デスクトップ v0.9.0 から更新する場合は、既存の個人データを引き継ぐために<a href="https://github.com/L1AN929/nyairo/blob/v1.0.2/UPDATE.md">WSL バックエンドの移行手順</a>を参照してください。</p>
 <h2 id="update-section-0">アップデート前の確認とバックアップ</h2>
 <p>nyairo はプログラム本体を <code>~/.local/share/nyairo</code> に配置し、個人データ（<code>SOUL.md</code>、モデルキー、チャットデータベースおよび記憶）を別の <code>~/.nyairo</code> に分けて保存します。通常のアップデートで個人データが書き換えられることはありませんが、アップデートではプログラムファイルを置き換えるため、<strong>アップデート前に実行中のチャットおよびゲートウェイのプロセスを終了し、念のためバックアップアーカイブを作成してください</strong>：</p>
 <div class="code-block">
@@ -498,10 +498,10 @@
 <div class="code-block">
 <div class="code-header"><span>bash</span><button class="copy-btn" type="button">コピー</button></div>
 <pre><code>nyairo update --check</code></pre></div>
-<p>アップデートを実行する際は（<code>v1.0.1</code> を明示して更新する場合）、次のコマンドを実行します：</p>
+<p>アップデートを実行する際は（<code>v1.0.2</code> を明示して更新する場合）、次のコマンドを実行します：</p>
 <div class="code-block">
 <div class="code-header"><span>bash</span><button class="copy-btn" type="button">コピー</button></div>
-<pre><code>nyairo update --version v1.0.1</code></pre></div>
+<pre><code>nyairo update --version v1.0.2</code></pre></div>
 <p>公式アーカイブのダウンロード、SHA256 とファイルマニフェストの照合、新バージョンの環境構築およびエントリポイントの切り替えまで自動的に行われます。</p>
 
 <h2 id="update-section-2">ロールバックと中断からの復旧</h2>

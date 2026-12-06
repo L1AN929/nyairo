@@ -1,21 +1,21 @@
 {
-  "version": "1.0.1",
-  "tag": "v1.0.1",
+  "version": "1.0.2",
+  "tag": "v1.0.2",
   "channel": "stable",
-  "updated_at": "2026-12-05T05:00:00Z",
+  "updated_at": "2026-12-06T03:00:00Z",
   "windows": {
-    "filename": "nyairo-1.0.1-setup.exe",
-    "url": "https://nyairo.com/downloads/nyairo-1.0.1-setup.exe",
-    "size_bytes": 6610185,
-    "sha256": "345fc4f95936de18ca1de8eb542d782b4f1bb24a47f0bfd4929f56fc914274c7",
-    "sha256_url": "https://nyairo.com/downloads/nyairo-1.0.1-setup.exe.sha256",
-    "version": "1.0.1"
+    "filename": "nyairo-1.0.2-setup.exe",
+    "url": "https://nyairo.com/downloads/nyairo-1.0.2-setup.exe",
+    "size_bytes": 6615555,
+    "sha256": "53b63e302687bd32bf3d4d833212f44c199734524648391e77e4a41e335731a6",
+    "sha256_url": "https://nyairo.com/downloads/nyairo-1.0.2-setup.exe.sha256",
+    "version": "1.0.2"
   },
   "linux_wsl": {
     "install_script_url": "https://nyairo.com/install.sh",
-    "release_zip_url": "https://github.com/L1AN929/nyairo/releases/download/v1.0.1/nyairo-v1.0.1.zip",
-    "release_sha256_url": "https://github.com/L1AN929/nyairo/releases/download/v1.0.1/nyairo-v1.0.1.zip.sha256",
-    "release_sha256_sig_url": "https://github.com/L1AN929/nyairo/releases/download/v1.0.1/nyairo-v1.0.1.zip.sha256.sig"
+    "release_zip_url": "https://github.com/L1AN929/nyairo/releases/download/v1.0.2/nyairo-v1.0.2.zip",
+    "release_sha256_url": "https://github.com/L1AN929/nyairo/releases/download/v1.0.2/nyairo-v1.0.2.zip.sha256",
+    "release_sha256_sig_url": "https://github.com/L1AN929/nyairo/releases/download/v1.0.2/nyairo-v1.0.2.zip.sha256.sig"
   },
-  "notes_url": "https://nyairo.com/docs/changelog/#changelog-v1-0-1"
+  "notes_url": "https://nyairo.com/docs/changelog/#changelog-v1-0-2"
 }
