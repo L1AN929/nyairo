@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../../style.css?v=20261206-v102-1">
+  <link rel="stylesheet" href="../../../style.css?v=20261206-v102-2">
   <link rel="icon" href="../../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../../assets/favicon-16.png">
@@ -488,7 +488,7 @@
 <h2 id="testing-section-1">現在カバーされている自動テストと実機確認</h2>
 <ul>
 <li><strong>中核メカニズムとコンポーネントテスト</strong>：記憶の読み書きと訂正境界、複数区間の道路網経路探索、一時停止・再開時にやり直さない歩行制御、1日あたりのリクエスト予算上限、ワールドの朝夕変化と身体リズム、スーツケース事前チェックとソースコード匿名化といった中核モジュールについて、それぞれ対応するオフライン自動テストを実施しています（例：<code>v0.4</code> ワールドスイート 263 項目、<code>v0.5.1</code>〜<code>v1.0.2</code> の生活リズム・クォータ収束・安全匿名化テストがいずれも合格）。</li>
-<li><strong>配布パッケージの整合性検証</strong>：公開される GitHub Release ZIP には毎回 <code>MANIFEST.json</code> マニフェストと <code>.sha256</code> ハッシュチェックサムを同梱し、展開されるすべてのスクリプトとコンポーネントがパッケージ作成時と1バイト単位で完全一致することを保証しています。</li>
+<li><strong>配布パッケージの整合性検証</strong>：公開される GitHub Release ZIP には毎回 <code>MANIFEST.json</code> マニフェスト、<code>.sha256</code> チェックサムおよび Ed25519 <code>.sha256.sig</code> 署名（Windows アップデーターは <code>latest.json.sig</code> を検証）を同梱し、展開されるすべてのスクリプトとコンポーネントがパッケージ作成時と1バイト単位で完全一致することを保証しています。</li>
 <li><strong>Windows デスクトップ版および公式サイトの実機確認</strong>：<code>nyairo-1.0.2-setup.exe</code> インストーラー、デスクトップ版の各機能ビュー（概要・ストリーミング対話・マップ・原稿バージョン差分比較）、および公式サイトのデスクトップ／モバイル表示の動作をローカル実機環境で確認済みです。</li>
 </ul>
 

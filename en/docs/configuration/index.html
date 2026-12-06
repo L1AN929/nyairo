@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../../style.css?v=20261206-v102-1">
+  <link rel="stylesheet" href="../../../style.css?v=20261206-v102-2">
   <link rel="icon" href="../../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../../assets/favicon-16.png">
@@ -530,7 +530,7 @@
 <li>Open <strong>Settings → Model</strong> in the nyairo desktop client (or run <code>nyairo setup model</code> in the terminal):
   <ul>
     <li>Select <strong>Ollama / Local OpenAI-Compatible Endpoint</strong> and enter <code>http://127.0.0.1:11434/v1</code> as the endpoint URL (Ollama's native service address is <code>http://127.0.0.1:11434</code>);</li>
-    <li>Enter <code>qwen2.5:7b</code> as the model name, and put any placeholder like <code>ollama</code> in the API Key field;</li>
+    <li>Enter <code>qwen2.5:7b</code> as the model name, and leave the API Key field blank (switching to a local loopback endpoint with a blank key automatically clears any old cloud key);</li>
     <li>Click Save and Test Connection. From then on, all chat inference, long-term memory, and daily rhythms run 100% locally on your own computer—zero cloud traffic and zero API bills.</li>
   </ul>
 </li>
@@ -539,7 +539,7 @@
 <h2 id="configuration-section-2">Switching Models or Updating Your API Key</h2>
 <p>Whenever you want to switch to another model (such as moving between DeepSeek, Claude, OpenAI, Qwen, or local Ollama) or replace an expired API Key:</p>
 <ul>
-<li><strong>Desktop Client users</strong>: Update the model provider, model name, and API Key directly in the left-side "Settings → Model" panel, then save and test the connection (keys are written only to a local config file with <code>0600</code> permissions, and the UI never echoes old keys in plaintext).</li>
+<li><strong>Desktop Client users</strong>: Update the model provider, model name, and API Key directly in the left-side "Settings → Model" panel, then save and test the connection (keys are written only to a local config file with <code>0600</code> permissions, and the UI never echoes old keys in plaintext; <strong>when changing to a new remote Base URL, you must enter the new provider's API Key</strong>—leaving it blank is rejected so an old key is never sent to a different provider, while keeping the same endpoint with a blank key preserves the existing key).</li>
 <li><strong>Terminal users</strong>: Run the following in your command line:</li>
 </ul>
 <div class="code-block">
