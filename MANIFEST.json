@@ -13990,7 +13990,7 @@
     "website/docs/windows/index.html": "5a4dec2bc9fac26481d68edfefcc1b805c2d853075ae3436bbf6575d2dd82fee",
     "website/docs/world-editor/index.html": "8d827c6f93c6e3ca3cf4224437457b3193530f74a63339590d6c53a25ed5250c",
     "website/downloads/latest.json": "5b4231935fd376410a21fe5c224c81ed54280f691c4fb01fe68e2c1e84795b3b",
-    "website/downloads/latest.json.sig": "813aa26a77e132e1ffaa8ee1d8cbac42d158b36f4a50294db23dcf7fcdac1c03",
+    "website/downloads/latest.json.sig": "0e5632d2d6a0fa77b12e7945c3ed179890f068173b1e08d6e9180078ed9a97fa",
     "website/downloads/nyairo-0.5.1-setup.exe.sha256": "fa00cac158fb61b6e077a8dc67b73bf6a729881778ed70162316a9ef698e14ed",
     "website/downloads/nyairo-0.6.0-setup.exe.sha256": "9279887dd390ab859d406459c06258010be7183a298cbebc27855b38fe426109",
     "website/downloads/nyairo-0.7.0-setup.exe.sha256": "f880fb9cd0f0e32a7b7059e7160865a8a9cda3f21d5b08893cd1305306413aeb",
@@ -14084,6 +14084,6 @@
   "schema": "chiyo/source-release@1",
   "status": "SOURCE_REVIEWED_TARGETED_TESTS_PASSED",
   "tree_recipe": "SHA256(sorted UTF-8 lines: sha256 + two spaces + POSIX relative path + LF); MANIFEST.json excluded",
-  "tree_sha256": "2d2047e057ad0530381e6e587e4797776e60f3d2fb38772b6a86e0aa42c7120e",
+  "tree_sha256": "4f735f76d229dd80d84a4db8819f37515c5ab6ecc1b6d3eb6fea5ddb83d08266",
   "version": "1.1.0"
 }
