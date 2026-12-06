@@ -4511,7 +4511,7 @@ function initWeeklyReleaseCountdown() {
   if (!pill && !bar) return;
 
   let latestVersion = (bar && bar.getAttribute('data-latest-version')) || '1.0.1';
-  let releasedDate = (bar && bar.getAttribute('data-released-date')) || '2026-12-05';
+  let releasedDate = (bar && bar.getAttribute('data-released-date')) || '2026-12-06';
 
   const pad2 = n => String(n).padStart(2, '0');
   let timerId = null;
