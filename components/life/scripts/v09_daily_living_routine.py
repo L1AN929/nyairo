@@ -12383,6 +12383,7 @@ def tick_daily_living_routine(
     now_iso: Optional[str],
     *,
     release_autonomy: bool = True,
+    host_gap_detected: bool = False,
 ) -> Optional[dict[str, Any]]:
     """Advance the heartbeat only when the day/slot changed; ``None`` means 0 writes, ``llm_calls == 0``."""
 
@@ -12416,7 +12417,9 @@ def tick_daily_living_routine(
         local_date = projection["local_date"]
         active = projection["current_activity"]
 
-        interrupted = _interrupted_slot(prev_marker, now_dt)
+        interrupted = bool(host_gap_detected) or _interrupted_slot(prev_marker, now_dt)
+        if prev_marker is not None and interrupted:
+            prev_marker["interrupted"] = True
         if prev_marker is not None and _same_observed_slot(prev_marker, projection):
             # A mid-slot resume can refresh attendance, but cannot complete the lost interval.
             prev_marker["ticked_at"] = now_dt.replace(microsecond=0).isoformat()

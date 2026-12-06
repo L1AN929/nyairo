@@ -1195,12 +1195,196 @@ def _usage_to_mapping(usage) -> Optional[dict]:
     out: dict = {}
     for key in (
         "prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens",
-        "input_tokens", "output_tokens", "cache_read_input_tokens", "cost", "rmb",
+        "input_tokens", "output_tokens", "cache_read_input_tokens",
+        "cache_read_tokens", "cache_creation_tokens",
+        "prompt_cache_hit_tokens", "prompt_cache_miss_tokens",
+        "cost", "rmb", "cost_rmb", "cost_usd", "reported_cost_rmb", "reported_cost_usd",
     ):
         val = getattr(usage, key, None)
         if isinstance(val, (int, float)) and not isinstance(val, bool):
             out[key] = val
+    details = getattr(usage, "prompt_tokens_details", None)
+    if isinstance(details, dict):
+        out["prompt_tokens_details"] = dict(details)
     return out or None
+
+
+_API_HOOK_RECORDED_TURNS: list[str] = []
+_API_HOOK_RECORDED_SET: set[str] = set()
+_API_HOOK_LOCK = threading.Lock()
+
+
+def _mark_api_hook_turn(turn_id: str) -> None:
+    tid = str(turn_id or "").strip()
+    if not tid:
+        return
+    with _API_HOOK_LOCK:
+        if tid in _API_HOOK_RECORDED_SET:
+            return
+        _API_HOOK_RECORDED_TURNS.append(tid)
+        _API_HOOK_RECORDED_SET.add(tid)
+        while len(_API_HOOK_RECORDED_TURNS) > 256:
+            old = _API_HOOK_RECORDED_TURNS.pop(0)
+            _API_HOOK_RECORDED_SET.discard(old)
+
+
+def _consume_api_hook_turn(turn_id: str) -> bool:
+    tid = str(turn_id or "").strip()
+    if not tid:
+        return False
+    with _API_HOOK_LOCK:
+        if tid in _API_HOOK_RECORDED_SET:
+            _API_HOOK_RECORDED_SET.discard(tid)
+            try:
+                _API_HOOK_RECORDED_TURNS.remove(tid)
+            except ValueError:
+                pass
+            return True
+    return False
+
+
+def record_api_request_usage_hook(**kwargs) -> None:
+    """F07: record every LLM API response inside multi-step tool loops via post_api_request."""
+    try:
+        sid = str(kwargs.get("session_id") or "").strip()
+        if sid and is_session_delegated(sid):
+            return
+        day_root = _post_render_day_root_safe()
+        if day_root is None:
+            return
+        usage = kwargs.get("usage")
+        model_id = str(kwargs.get("response_model") or kwargs.get("model") or "").strip()
+        if model_id == "unconfigured":
+            model_id = ""
+        res = _record_turn_usage_telemetry_safe(day_root, usage, model_id)
+        if res is not None:
+            _mark_api_hook_turn(str(kwargs.get("turn_id") or ""))
+    except Exception:
+        LOG.warning("chiyo.api_request.cost_telemetry.unavailable")
+
+
+def _assemble_recalled_and_corrections(recalled, corrections, max_chars: int = NATIVE_RECALL_MAX_CHARS):
+    """F17 + Batch 3: prioritize active user corrections before optional recalled text
+    using atomic per-snippet allocation so corrections are never dropped or cut mid-sentence.
+    Returns (assembled_text, injected_memories_snapshot).
+    """
+    budget = max(0, int(max_chars))
+    lines: list[str] = []
+    injected: list[dict] = []
+    used = 0
+
+    def _try_add(line: str, meta: dict) -> bool:
+        nonlocal used
+        clean = str(line or "").strip()
+        if not clean:
+            return False
+        extra = len(clean) + (1 if lines else 0)
+        if used + extra > budget:
+            if not lines and budget > 0 and meta.get("kind") == "correction":
+                lines.append(clean[:budget])
+                used = len(lines[0])
+                injected.append(meta)
+                return True
+            return False
+        lines.append(clean)
+        used += extra
+        injected.append(meta)
+        return True
+
+    for idx, corr in enumerate(corrections or ()):
+        if isinstance(corr, dict):
+            ctext = str(corr.get("text") or corr.get("replacement") or "").strip()
+            mid = str(corr.get("memory_id") or corr.get("id") or corr.get("target_id") or "").strip()
+            src_ev = str(corr.get("source_event_id") or "").strip()
+        else:
+            ctext = str(corr or "").strip()
+            mid = ""
+            src_ev = ""
+        if not ctext:
+            continue
+        _try_add(
+            "【用户纠正】" + ctext,
+            {
+                "memory_id": mid,
+                "source_event_id": src_ev,
+                "kind": "correction",
+                "preview": ctext[:180],
+                "corrected": True,
+                "index": idx,
+            },
+        )
+
+    for idx, obj in enumerate(recalled or ()):
+        if hasattr(obj, "text"):
+            rtext = str(getattr(obj, "text", "") or "").strip()
+            mid = str(getattr(obj, "memory_id", "") or getattr(obj, "id", "") or "").strip()
+            src_ev = str(getattr(obj, "source_event_id", "") or getattr(obj, "event_id", "") or "").strip()
+        elif isinstance(obj, dict):
+            rtext = str(obj.get("text") or "").strip()
+            mid = str(obj.get("memory_id") or obj.get("id") or "").strip()
+            src_ev = str(obj.get("source_event_id") or obj.get("event_id") or "").strip()
+        else:
+            rtext = str(obj or "").strip()
+            mid = ""
+            src_ev = ""
+        if not rtext:
+            continue
+        _try_add(
+            rtext,
+            {
+                "memory_id": mid,
+                "source_event_id": src_ev,
+                "kind": "memory",
+                "preview": rtext[:180],
+                "corrected": False,
+                "index": idx,
+            },
+        )
+
+    return "\n".join(lines), injected
+
+
+def _record_turn_injected_memories_safe(
+    day_root: Optional[Path],
+    *,
+    turn_id: str,
+    session_id: str,
+    assistant_preview: str,
+    injected_memories: list,
+    now_iso: Optional[str] = None,
+) -> None:
+    """Persist exact post-filter, post-truncation injected memory refs per turn (ring of 50)."""
+    if day_root is None:
+        return
+    try:
+        initialized = (
+            _has_initialized_workspace_zero_write(day_root)
+            or _safe_regular_file(day_root / "state" / "turn_injected_memories.json")
+            or _safe_regular_file(day_root / "state" / "v09_cost_honesty_ledger.json")
+        )
+    except Exception:
+        initialized = False
+    if not initialized:
+        return
+    try:
+        from datetime import datetime, timezone
+        from .receipts import write_json
+        path = day_root / "state" / "turn_injected_memories.json"
+        existing = _read_json_mapping_zero_write(path) or {}
+        turns = existing.get("turns") if isinstance(existing.get("turns"), list) else []
+        rec = {
+            "turn_id": str(turn_id or "").strip()[:96],
+            "session_id": str(session_id or "").strip()[:96],
+            "assistant_preview": str(assistant_preview or "").strip()[:160],
+            "recorded_at": (now_iso.strip() if isinstance(now_iso, str) and now_iso.strip() else datetime.now(timezone.utc).isoformat()),
+            "injected_memories": [dict(x) for x in (injected_memories or []) if isinstance(x, dict)][:24],
+        }
+        turns = [t for t in turns if isinstance(t, dict) and (not rec["turn_id"] or t.get("turn_id") != rec["turn_id"])]
+        turns.append(rec)
+        turns = turns[-50:]
+        write_json(path, {"schema": 1, "turns": turns})
+    except Exception:
+        LOG.warning("chiyo.turn.injected_memories.unavailable")
 
 
 def _record_turn_usage_telemetry_safe(
@@ -1882,6 +2066,7 @@ class ChiyoContextEngine(ContextCompressor):
         self._conversation_key=None
         self._last_visible_scene_tools=()
         self._last_post_render_verdict=None
+        self._turn_injected_memories=[]
         self._last_validated_turn=None
         with _lock:
             _ACTIVE_ENGINES.add(self)
@@ -2167,11 +2352,8 @@ class ChiyoContextEngine(ContextCompressor):
                 )
                 from app.m3 import classify_intent
                 if classify_intent(clean_user_text)[0] in ('P1','P2'):corrections=list(dict.fromkeys(corrections+projection.active_corrections()))
-                recalled_texts=[
-                    obj.text if hasattr(obj,'text') else str(obj.get('text') or '')
-                    for obj in recalled
-                ]
-                text='\n'.join([t for t in recalled_texts if t]+['【用户纠正】'+t for t in corrections])[:NATIVE_RECALL_MAX_CHARS]
+                text, injected_snapshot = _assemble_recalled_and_corrections(recalled, corrections, NATIVE_RECALL_MAX_CHARS)
+                self._turn_injected_memories = injected_snapshot
                 if phrase_ctx:
                     text=(phrase_ctx+'\n'+text) if text else phrase_ctx
                 from .presence import presence_context
@@ -2282,6 +2464,7 @@ class ChiyoContextEngine(ContextCompressor):
             self._settle_runtime_model_swap(kwargs)
         self._pending=None;self._turn_hint_raw=None;self._turn_hint_text=None;self._turn_consulted_archive=False
         self._turn_archive_consult=_empty_archive_consult_state()
+        self._turn_injected_memories=[]
         self._last_validated_turn=None
         _clear_session_consulted_archive(getattr(self,'_session_id',None))
         try:write_status_evidence()
@@ -2307,9 +2490,18 @@ class ChiyoContextEngine(ContextCompressor):
         if model_id=='unconfigured':
             model_id=''
         eff_now=kwargs.get('now_iso') if kwargs.get('now_iso') is not None else kwargs.get('now')
-        _record_turn_usage_telemetry_safe(day_root,usage,model_id,now_iso=eff_now if isinstance(eff_now,str) else None)
-        op_key=''
         turn_id=str((pending or {}).get('turn') or kwargs.get('turn_id') or '').strip()
+        if not _consume_api_hook_turn(turn_id):
+            _record_turn_usage_telemetry_safe(day_root,usage,model_id,now_iso=eff_now if isinstance(eff_now,str) else None)
+        _record_turn_injected_memories_safe(
+            day_root,
+            turn_id=turn_id,
+            session_id=str(getattr(self,'_session_id','') or ''),
+            assistant_preview=assistant_text or '',
+            injected_memories=list(getattr(self,'_turn_injected_memories',[]) or []),
+            now_iso=eff_now if isinstance(eff_now,str) else None,
+        )
+        op_key=''
         if turn_id:
             op_key='w57-vrt-'+hashlib.sha256(turn_id.encode('utf-8')).hexdigest()[:20]
         raw_hash=hashlib.sha256((assistant_text or '').encode('utf-8','replace')).hexdigest()

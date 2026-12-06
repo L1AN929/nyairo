@@ -1079,20 +1079,49 @@ class WeixinAdapter(BasePlatformAdapter):
         deliveries = [(p, v, "media") for p, v in self.filter_media_delivery_paths(media_files)]
         deliveries += [(p, False, "local file") for p in self.filter_local_delivery_paths(local_files)]
         try:
+            sent_media: list[str] = []
+            failed_media: list[dict[str, Any]] = []
             for path, is_voice, label in deliveries:
                 ext = Path(path).suffix.lower()
                 sender, key = next(((m, k) for exts, m, k in _OUTBOUND_BY_EXT if is_voice or ext in exts), ("send_document", "file_path"))
                 try:
-                    await getattr(self, sender)(chat_id=chat_id, metadata=metadata, **{key: path})
+                    media_res = await getattr(self, sender)(chat_id=chat_id, metadata=metadata, **{key: path})
+                    if isinstance(media_res, SendResult):
+                        if media_res.success:
+                            sent_media.append(path)
+                            if media_res.message_id:
+                                last_message_id = media_res.message_id
+                        else:
+                            err_msg = str(media_res.error or f"{label} send returned success=False")
+                            logger.warning("[%s] %s delivery rejected for %s: %s", self.name, label, path, err_msg)
+                            failed_media.append({"path": path, "label": label, "error": err_msg})
+                    else:
+                        sent_media.append(path)
                 except Exception as exc:
                     logger.warning("[%s] %s delivery failed for %s: %s", self.name, label, path, exc)
+                    failed_media.append({"path": path, "label": label, "error": str(exc)})
             chunks = [c for c in self._split_text(self.format_message(final_content)) if c and c.strip()]
+            text_delivered = False
             for idx, chunk in enumerate(chunks):
                 client_id = f"hermes-weixin-{uuid.uuid4().hex}"
                 await self._send_text_chunk(chat_id=chat_id, chunk=chunk, context_token=context_token, client_id=client_id)
                 last_message_id = client_id
+                text_delivered = True
                 if idx < len(chunks) - 1 and self._send_chunk_delay_seconds > 0:
                     await asyncio.sleep(self._send_chunk_delay_seconds)
+            if failed_media:
+                first_err = failed_media[0]["error"]
+                return SendResult(
+                    success=False,
+                    message_id=last_message_id,
+                    error=f"media delivery failed ({len(failed_media)}/{len(deliveries)}): {first_err}",
+                    raw_response={
+                        "partial_success": bool(text_delivered or sent_media),
+                        "text_delivered": text_delivered,
+                        "sent_media": sent_media,
+                        "failed_media": failed_media,
+                    },
+                )
             return SendResult(success=True, message_id=last_message_id)
         except Exception as exc:
             logger.error("[%s] send failed to=%s: %s", self.name, _safe_id(chat_id), exc)

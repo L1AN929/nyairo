@@ -671,30 +671,38 @@ def _extract_token_and_rmb_telemetry(
     comp_tok = _nonneg_int_or_zero(
         u.get("completion_tokens") if u.get("completion_tokens") is not None else u.get("output_tokens")
     )
-    raw_cached = u.get("cached_tokens")
+    raw_cached = u.get("cache_read_tokens")
+    if raw_cached is None:
+        raw_cached = u.get("cached_tokens")
     if raw_cached is None:
         raw_cached = u.get("cache_read_input_tokens")
+    if raw_cached is None:
+        raw_cached = u.get("prompt_cache_hit_tokens")
     if raw_cached is None and isinstance(u.get("prompt_tokens_details"), Mapping):
         raw_cached = u["prompt_tokens_details"].get("cached_tokens")
     cached_tok = min(prompt_tok, _nonneg_int_or_zero(raw_cached))
 
     norm_model = str(model_id or "").strip().lower()
     norm_source = str(source or "chat").strip().lower() or "chat"
+    explicit_usage_unknown = bool(u.get("usage_known") is False)
     is_local_zero = bool(
-        u.get("local_zero_cost") is True
-        or norm_source in ("local", "deterministic", "offline", "local_zero_cost")
-        or (
-            usage is None
-            and norm_model in ("", "local", "offline", "deterministic")
-        )
-        or (
-            prompt_tok == 0
-            and comp_tok == 0
-            and u.get("cost_rmb") is None
-            and u.get("reported_cost_rmb") is None
-            and u.get("cost_usd") is None
-            and u.get("reported_cost_usd") is None
-            and (usage is None or norm_model.startswith(("local", "ollama", "offline")))
+        (not explicit_usage_unknown)
+        and (
+            u.get("local_zero_cost") is True
+            or norm_source in ("local", "deterministic", "offline", "local_zero_cost")
+            or (
+                usage is None
+                and norm_model in ("", "local", "offline", "deterministic")
+            )
+            or (
+                prompt_tok == 0
+                and comp_tok == 0
+                and u.get("cost_rmb") is None
+                and u.get("reported_cost_rmb") is None
+                and u.get("cost_usd") is None
+                and u.get("reported_cost_usd") is None
+                and (usage is None or norm_model.startswith(("local", "ollama", "offline")))
+            )
         )
     )
 
@@ -706,6 +714,9 @@ def _extract_token_and_rmb_telemetry(
         if isinstance(fx_raw, (int, float)) and not isinstance(fx_raw, bool) and float(fx_raw) > 0
         else DEFAULT_USD_TO_RMB_RATE
     )
+
+    usage_known = (not explicit_usage_unknown) and (is_local_zero or prompt_tok > 0 or comp_tok > 0)
+    cost_known = True
 
     if is_local_zero:
         rmb_delta = 0.0
@@ -729,7 +740,9 @@ def _extract_token_and_rmb_telemetry(
         basis = "token_rate_estimate"
     else:
         rmb_delta = 0.0
-        basis = "zero_local"
+        usage_known = False
+        cost_known = False
+        basis = "unknown_usage"
 
     return {
         "prompt_tokens": prompt_tok,
@@ -739,6 +752,8 @@ def _extract_token_and_rmb_telemetry(
         "is_local_zero_cost": is_local_zero,
         "is_autonomous_bg": (not is_local_zero) and (norm_source in _AUTONOMOUS_BG_SOURCES),
         "cost_basis": basis,
+        "usage_known": usage_known,
+        "cost_known": cost_known,
         "source": norm_source[:48],
         "model_id": str(model_id or "").strip()[:120],
     }

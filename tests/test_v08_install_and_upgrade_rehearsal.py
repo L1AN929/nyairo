@@ -116,19 +116,19 @@ class TestV08InstallAndUpgradeRehearsal(unittest.TestCase):
     def test_01_v080_release_metadata_and_bootstrap_parity(self) -> None:
         release = json.loads((REPO_ROOT / "scripts" / "release.json").read_text(encoding="utf-8"))
         manifest = json.loads((REPO_ROOT / "MANIFEST.json").read_text(encoding="utf-8"))
-        self.assertEqual(release["version"], "v1.0.2")
-        self.assertEqual(manifest["version"], "1.0.2")
+        self.assertEqual(release["version"], "v1.1.0")
+        self.assertEqual(manifest["version"], "1.1.0")
 
         boot_bytes = (REPO_ROOT / "scripts" / "bootstrap.sh").read_bytes()
         web_bytes = (REPO_ROOT / "website" / "install.sh").read_bytes()
         self.assertEqual(boot_bytes, web_bytes, "scripts/bootstrap.sh and website/install.sh must stay byte-identical")
-        self.assertIn(b"local version=v1.0.2", boot_bytes)
+        self.assertIn(b"local version=v1.1.0", boot_bytes)
 
         latest = json.loads((REPO_ROOT / "website" / "downloads" / "latest.json").read_text(encoding="utf-8"))
-        self.assertEqual(latest["version"], "1.0.2")
-        self.assertEqual(latest["tag"], "v1.0.2")
+        self.assertEqual(latest["version"], "1.1.0")
+        self.assertEqual(latest["tag"], "v1.1.0")
         self.assertEqual(latest["channel"], "stable")
-        self.assertEqual(latest["windows"]["filename"], "nyairo-1.0.2-setup.exe")
+        self.assertEqual(latest["windows"]["filename"], "nyairo-1.1.0-setup.exe")
 
     @unittest.skipUnless(os.name == "posix", "nyairo_day.py live runtime runs on POSIX/WSL")
     def test_02_clean_v080_install_and_zero_write_first_sweep(self) -> None:

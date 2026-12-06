@@ -62,7 +62,7 @@ def _world_move_guidance(session_info=None):
 
 def register(ctx):
     import sys
-    from chiyo_bundle.hermes_plugin import ChiyoContextEngine,memory_command,status_command,consider_command,note_command,close_services,configure_host_llm,memory_tool_gate,write_status_evidence
+    from chiyo_bundle.hermes_plugin import ChiyoContextEngine,memory_command,status_command,consider_command,note_command,close_services,configure_host_llm,memory_tool_gate,write_status_evidence,record_api_request_usage_hook
     phrase_command = getattr(sys.modules.get('chiyo_bundle.hermes_plugin'), 'phrase_command', None)
     configure_host_llm(ctx.llm)
     ctx.register_context_engine(ChiyoContextEngine())
@@ -79,6 +79,7 @@ def register(ctx):
     for command in ('chiyo_memory','chiyo-memory'):
         ctx.register_command(command,memory_command,description='List, correct or logically forget personal memories',args_hint='list | delete ID | correct ID TEXT')
     ctx.register_hook("pre_tool_call",memory_tool_gate)
+    ctx.register_hook("post_api_request",record_api_request_usage_hook)
     try:
         from chiyo_bundle.world_move_tool import MOVE_TOOL_SCHEMA, move_handler
         ctx.register_tool(name='world_move', toolset='chiyo_world',

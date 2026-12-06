@@ -3104,21 +3104,20 @@ def _invoke_with_budget(
         }
 
     budget = _adapter.open_content_request_budget(budget_root, env=env)
-    try:
-        reservation = budget.reserve("content", est_tokens=int(est_tokens), now=now_dt)
-    except Exception as exc:
-        reason = getattr(exc, "reason_code", "BUDGET_EXCEEDED") or "BUDGET_EXCEEDED"
-        return {
-            "ok": False,
-            "used_llm": False,
-            "llm_calls": 0,
-            "reason_code": str(reason),
-            "detail_cn": "今日大模型请求额度已用完，继续按本地自然作息生活",
-        }
-
     usage: dict[str, Any] = {}
     extracted_chalk_tags: list[str] = []
     if llm_proposal_fn is not None:
+        try:
+            reservation = budget.reserve("content", est_tokens=int(est_tokens), now=now_dt)
+        except Exception as exc:
+            reason = getattr(exc, "reason_code", "BUDGET_EXCEEDED") or "BUDGET_EXCEEDED"
+            return {
+                "ok": False,
+                "used_llm": False,
+                "llm_calls": 0,
+                "reason_code": str(reason),
+                "detail_cn": "今日大模型请求额度已用完，继续按本地自然作息生活",
+            }
         try:
             payload = dict(clean_ctx)
             payload["director_mode"] = kind_label
@@ -3150,7 +3149,7 @@ def _invoke_with_budget(
             )
         _maybe_record_planner_cost_telemetry(
             day_root,
-            usage=usage or {"prompt_tokens": int(est_tokens), "completion_tokens": 0},
+            usage=usage or {"prompt_tokens": 0, "completion_tokens": 0, "usage_known": False},
             model_id=eff_model,
             kind_label=kind_label,
             now_dt=now_dt,
@@ -3187,7 +3186,17 @@ def _invoke_with_budget(
     _max_retries = getattr(transport, "_max_transient_retries", 1)
     _transient_used = 0
     _last_exc: Optional[Exception] = None
+    attempt_calls = 0
+    reservation = None
+    budget_exc: Optional[Exception] = None
+    t_res = None
     while True:
+        try:
+            reservation = budget.reserve("content", est_tokens=int(est_tokens), now=now_dt)
+        except Exception as exc:
+            budget_exc = exc
+            break
+        attempt_calls += 1
         try:
             t_res = transport.complete(
                 system_prompt=system_prompt,
@@ -3220,25 +3229,34 @@ def _invoke_with_budget(
                 break
             _transient_used += 1
             _sleep_fn(1.0)
-    if _last_exc is not None:
+    if budget_exc is not None:
+        reason = getattr(budget_exc, "reason_code", "BUDGET_EXCEEDED") or "BUDGET_EXCEEDED"
+        return {
+            "ok": False,
+            "used_llm": False,
+            "llm_calls": attempt_calls,
+            "reason_code": str(reason),
+            "detail_cn": "今日大模型请求额度已用完，继续按本地自然作息生活",
+        }
+    if _last_exc is not None or t_res is None:
         safe = _adapter.redact_secrets(str(_last_exc), [api_key])
         return {
             "ok": False,
             "used_llm": False,
-            "llm_calls": 1,
+            "llm_calls": attempt_calls,
             "reason_code": "LLM_GENERATION_FAILED",
             "detail_cn": f"外接模型调用失败：{safe}"[:120],
         }
 
     eff_model = str(getattr(t_res, "model", "") or model_name)
     usage = dict(getattr(t_res, "usage", None) or {})
-    if usage:
+    if usage and reservation is not None:
         _adapter.record_actual_usage_in_request_budget(
             budget, reservation, usage, model_name=eff_model, provider=provider
         )
     _maybe_record_planner_cost_telemetry(
         day_root,
-        usage=usage or {"prompt_tokens": int(est_tokens), "completion_tokens": 0},
+        usage=usage or {"prompt_tokens": 0, "completion_tokens": 0, "usage_known": False},
         model_id=eff_model,
         kind_label=kind_label,
         now_dt=now_dt,
@@ -3255,7 +3273,7 @@ def _invoke_with_budget(
         return {
             "ok": False,
             "used_llm": False,
-            "llm_calls": 1,
+            "llm_calls": attempt_calls,
             "reason_code": "LLM_INVALID_JSON",
             "detail_cn": f"外接模型未返回合法 JSON：{safe}"[:120],
         }
@@ -3263,7 +3281,7 @@ def _invoke_with_budget(
     return {
         "ok": True,
         "used_llm": True,
-        "llm_calls": 1,
+        "llm_calls": attempt_calls,
         "raw": raw_obj,
         "raw_chalk_tags": extracted_chalk_tags,
         "model": eff_model,

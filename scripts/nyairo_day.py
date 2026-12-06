@@ -3482,6 +3482,7 @@ def _maybe_tick_v09_daily_living(
     *,
     weather_changed: bool = False,
     new_weather: str = "",
+    host_gap_report: Optional[Mapping[str, Any]] = None,
 ) -> Optional[dict[str, Any]]:
     """O(1) zero-write 60s heartbeat hook for the v0.9 visible daily living routine.
 
@@ -3501,10 +3502,23 @@ def _maybe_tick_v09_daily_living(
             return None
 
     effective_iso = now_iso or _now_iso()
+    host_gap_detected = bool(
+        isinstance(host_gap_report, Mapping)
+        and (
+            host_gap_report.get("gap_detected")
+            or host_gap_report.get("honest_blank")
+            or str(host_gap_report.get("outcome") or "").upper() in ("HOST_GAP", "HONEST_BLANK")
+        )
+    )
     try:
         tick_res: Optional[dict[str, Any]] = None
         if _routine.check_daily_living_tick_needed_zero_write(root_path, effective_iso):
-            tick_res = _routine.tick_daily_living_routine(root_path, effective_iso, release_autonomy=False)
+            tick_res = _routine.tick_daily_living_routine(
+                root_path,
+                effective_iso,
+                release_autonomy=False,
+                host_gap_detected=host_gap_detected,
+            )
         auto_plan = None
         maybe_auto = getattr(_routine, "maybe_auto_plan_today_with_llm", None)
         if callable(maybe_auto):
@@ -4616,6 +4630,7 @@ def run_v03_background_clock_tick(
             now_iso,
             weather_changed=nb_weather_changed,
             new_weather=nb_new_weather,
+            host_gap_report=host_gap_report,
         )
         # Beat 3 -- Autonomy Readiness & Outreach
         rhythm_report = _maybe_tick_autonomy_rhythm(root_path, now_iso)
@@ -4983,6 +4998,7 @@ def run_v03_background_clock_tick(
         committed_at,
         weather_changed=nb_weather_changed,
         new_weather=nb_new_weather,
+        host_gap_report=host_gap_report if "host_gap_report" in locals() else None,
     )
     if daily_living_report is not None:
         slices_ticked.append("v09_daily_living")
