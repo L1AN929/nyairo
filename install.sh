@@ -3,7 +3,7 @@
 set -euo pipefail
 
 main() {
-  local version=v1.0.2
+  local version=v1.1.0
   local expected_sha="${NYAIRO_EXPECTED_SHA256:-}"
   local uv_version="${NYAIRO_UV_VERSION:-0.11.6}"
   local uv_expected_sha="${NYAIRO_UV_SHA256:-}"
@@ -20,7 +20,7 @@ main() {
       --no-launch) launch=0; shift;;
       -h|--help)
         printf '%s\n' 'nyairo 一条命令引导安装（Linux / Windows WSL）' \
-          '默认：下载固定 v1.0.2 正式稳定版→ 准备 uv / Python → 安装依赖 → 创建个人配置 → 模型设置 → 聊天。' \
+          '默认：下载固定 v1.1.0 正式稳定版→ 准备 uv / Python → 安装依赖 → 创建个人配置 → 模型设置 → 聊天。' \
           '--prefix DIR    程序目录，默认 ~/.local/share/nyairo' \
           '--profile DIR   个人数据目录，默认 ~/.nyairo' \
           '--owner ID      本地身份标识，默认 local-owner' \

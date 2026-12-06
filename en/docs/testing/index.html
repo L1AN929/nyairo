@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../../style.css?v=20261206-v102-2">
+  <link rel="stylesheet" href="../../../style.css?v=20261206-v110-1">
   <link rel="icon" href="../../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../../assets/favicon-16.png">
@@ -120,7 +120,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v1.0.2</span>
+            <span class="brand-tag font-mono">v1.1.0</span>
           </span>
         </a>
 
@@ -483,18 +483,18 @@
 
         <article class="markdown-body">
           <h2 id="testing-section-0">Why This Page Exists</h2>
-<p>Many open-source projects put a glossy passing-tests badge on their homepage, leading readers to assume every OS and edge case is battle-tested. Even as nyairo enters the <code>v1.0.2</code> stable release, we prefer to lay out plainly what has been verified and what has not so you can decide how to use it.</p>
+<p>Many open-source projects put a glossy passing-tests badge on their homepage, leading readers to assume every OS and edge case is battle-tested. Even as nyairo enters the <code>v1.1.0</code> stable release, we prefer to lay out plainly what has been verified and what has not so you can decide how to use it.</p>
 
 <h2 id="testing-section-1">Automated &amp; Real-Machine Checks Covered Today</h2>
 <ul>
-<li><strong>Core mechanics &amp; component suites</strong>: Offline automated tests cover memory read/write and correction boundaries, multi-hop road-graph pathfinding, pause/resume without re-walking, daily API request caps, diurnal world changes and bodily rhythms, suitcase preflight checks, and source redaction (including 263 checks in the <code>v0.4</code> world suite and passing rhythm, quota-convergence, and redaction suites across <code>v0.5.1</code> to <code>v1.0.2</code>).</li>
+<li><strong>Core mechanics &amp; component suites</strong>: Offline automated tests cover memory read/write and correction boundaries, multi-hop road-graph pathfinding, pause/resume without re-walking, daily API request caps, diurnal world changes and bodily rhythms, suitcase preflight checks, and source redaction (including 263 checks in the <code>v0.4</code> world suite and passing rhythm, quota-convergence, and redaction suites across <code>v0.5.1</code> to <code>v1.1.0</code>).</li>
 <li><strong>Release package integrity verification</strong>: Every GitHub Release ZIP ships with a <code>MANIFEST.json</code> inventory, <code>.sha256</code> checksum, and Ed25519 <code>.sha256.sig</code> signature (while the Windows updater verifies <code>latest.json.sig</code>) ensuring every script and component written to disk matches the release build byte for byte.</li>
-<li><strong>Windows desktop &amp; website real-machine checks</strong>: The <code>nyairo-1.0.2-setup.exe</code> installer, desktop views (Overview, streaming chat, map, draft version diff), and desktop/mobile website interactions have been verified directly on real machines.</li>
+<li><strong>Windows desktop &amp; website real-machine checks</strong>: The <code>nyairo-1.1.0-setup.exe</code> installer, desktop views (Overview, streaming chat, map, draft version diff), and desktop/mobile website interactions have been verified directly on real machines.</li>
 </ul>
 
 <h2 id="testing-section-2">What Is Explicitly Not Covered Yet</h2>
 <ul>
-<li><strong>No 24+ hour continuous live-LLM soak test on <code>v1.0.2</code></strong>: Automated suites rely primarily on deterministic stubs and controlled clocks to verify logic correctness, which is not a substitute for multi-day live runs against real commercial LLMs.</li>
+<li><strong>No 24+ hour continuous live-LLM soak test on <code>v1.1.0</code></strong>: Automated suites rely primarily on deterministic stubs and controlled clocks to verify logic correctness, which is not a substitute for multi-day live runs against real commercial LLMs.</li>
 <li><strong>No cloud GitHub Actions CI gate enabled yet</strong>: Workflows under <code>ci/templates/</code> in the repository are reference templates; full-suite automated CI is not yet triggered on every GitHub commit, so we intentionally do not display a synthetic CI Passing badge.</li>
 <li><strong>Limited cross-platform coverage</strong>: Verification has focused on Ubuntu / Debian Linux and Windows 10/11 (WSL 2 Ubuntu). macOS, less common Linux distributions, Docker containerized deployments, and long-lived real-account connections on QQ or Feishu have not completed full acceptance testing.</li>
 </ul>

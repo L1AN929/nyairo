@@ -1,5 +1,5 @@
 /**
- * nyairo Official Website Controller (v1.0.2 — Editorial Motion Edition)
+ * nyairo Official Website Controller (v1.1.0 — Editorial Motion Edition)
  * - Circular clip-path View Transition theme switcher (Dark <-> Light) + meta theme-color sync
  * - Dual-layer Header Nav physics (hover magnetic pill + scrollspy spring lamp + scroll progress)
  * - Smooth container height morphing & directional slide transitions
@@ -118,32 +118,32 @@ const STAGE_WORLD_PRESETS = {
   nagiura: {
     label: '凪浦 · 海滨小镇',
     title: '街区与房间 · 凪浦',
-    dark: 'assets/screenshots/desktop-world-dark.webp?v=20261206-v102-2',
-    light: 'assets/screenshots/desktop-world-light.webp?v=20261206-v102-2',
+    dark: 'assets/screenshots/desktop-world-dark.webp?v=20261206-v110-1',
+    light: 'assets/screenshots/desktop-world-light.webp?v=20261206-v110-1',
     alt: 'nyairo 桌面端：凪浦海滨小镇街区总图',
     desc: '默认临海小镇「凪浦」含 17 处海湾与坡道地点，支持免选风貌一键生成全随机专属世界、按 4 种地形种子生成或用离线编辑器自由布置。'
   },
   onsawa: {
     label: '汤川 · 山间温泉',
     title: '街区与房间 · 汤川',
-    dark: 'assets/screenshots/desktop-world-onsawa-dark.webp?v=20261206-v102-2',
-    light: 'assets/screenshots/desktop-world-onsawa-light.webp?v=20261206-v102-2',
+    dark: 'assets/screenshots/desktop-world-onsawa-dark.webp?v=20261206-v110-1',
+    light: 'assets/screenshots/desktop-world-onsawa-light.webp?v=20261206-v110-1',
     alt: 'nyairo 桌面端：汤川山间温泉小镇街区总图与翠泽汤屋详情',
     desc: '山间温泉小镇「汤川」含 15 处山坡地点与露天翠泽汤屋，出门沿登山道步行真实耗时，桌面端可随时热切换体验不同地貌。'
   },
   inobe: {
     label: '穗村 · 田园乡野',
     title: '街区与房间 · 穗村',
-    dark: 'assets/screenshots/desktop-world-inobe-dark.webp?v=20261206-v102-2',
-    light: 'assets/screenshots/desktop-world-inobe-light.webp?v=20261206-v102-2',
+    dark: 'assets/screenshots/desktop-world-inobe-dark.webp?v=20261206-v110-1',
+    light: 'assets/screenshots/desktop-world-inobe-light.webp?v=20261206-v110-1',
     alt: 'nyairo 桌面端：穗村田园乡野小镇街区总图与水车公园路线',
     desc: '田园农庄村落「穗村」含 14 处水渠、农田与水车公园节点，每段田埂步程均按路网距离真实计时。'
   },
   wakaba: {
     label: '栞泽 · 日常街区',
     title: '街区与房间 · 栞泽',
-    dark: 'assets/screenshots/desktop-world-wakaba-dark.webp?v=20261206-v102-2',
-    light: 'assets/screenshots/desktop-world-wakaba-light.webp?v=20261206-v102-2',
+    dark: 'assets/screenshots/desktop-world-wakaba-dark.webp?v=20261206-v110-1',
+    light: 'assets/screenshots/desktop-world-wakaba-light.webp?v=20261206-v110-1',
     alt: 'nyairo 桌面端：栞泽日常街区总图与栞泽书店陈设',
     desc: '日常居住街区「栞泽」含 16 处近郊商店街、向阳咖啡店与栞泽书店，桌面端支持一键切换或导入编辑器按心意改建。'
   }
@@ -153,16 +153,16 @@ const STAGE_SCENES_META = [
   {
     title: '实机演示',
     kind: 'video',
-    dark: 'assets/screenshots/desktop-demo-dark.mp4?v=20261206-v102-2',
-    light: 'assets/screenshots/desktop-demo-light.mp4?v=20261206-v102-2',
-    stillDark: 'assets/screenshots/desktop-overview-dark.webp?v=20261206-v102-2',
-    stillLight: 'assets/screenshots/desktop-overview-light.webp?v=20261206-v102-2'
+    dark: 'assets/screenshots/desktop-demo-dark.mp4?v=20261206-v110-1',
+    light: 'assets/screenshots/desktop-demo-light.mp4?v=20261206-v110-1',
+    stillDark: 'assets/screenshots/desktop-overview-dark.webp?v=20261206-v110-1',
+    stillLight: 'assets/screenshots/desktop-overview-light.webp?v=20261206-v110-1'
   },
-  { title: '状态总览', dark: 'assets/screenshots/desktop-overview-dark.webp?v=20261206-v102-2', light: 'assets/screenshots/desktop-overview-light.webp?v=20261206-v102-2' },
-  { title: '街区与房间', dark: 'assets/screenshots/desktop-world-dark.webp?v=20261206-v102-2', light: 'assets/screenshots/desktop-world-light.webp?v=20261206-v102-2' },
-  { title: '流式交谈', dark: 'assets/screenshots/desktop-talk-dark.webp?v=20261206-v102-2', light: 'assets/screenshots/desktop-talk-light.webp?v=20261206-v102-2' },
-  { title: '文稿与共读', dark: 'assets/screenshots/desktop-notes-dark.webp?v=20261206-v102-2', light: 'assets/screenshots/desktop-notes-light.webp?v=20261206-v102-2' },
-  { title: '地图编辑', dark: 'assets/screenshots/desktop-editor-dark.webp?v=20261206-v102-2', light: 'assets/screenshots/desktop-editor-light.webp?v=20261206-v102-2' }
+  { title: '状态总览', dark: 'assets/screenshots/desktop-overview-dark.webp?v=20261206-v110-1', light: 'assets/screenshots/desktop-overview-light.webp?v=20261206-v110-1' },
+  { title: '街区与房间', dark: 'assets/screenshots/desktop-world-dark.webp?v=20261206-v110-1', light: 'assets/screenshots/desktop-world-light.webp?v=20261206-v110-1' },
+  { title: '流式交谈', dark: 'assets/screenshots/desktop-talk-dark.webp?v=20261206-v110-1', light: 'assets/screenshots/desktop-talk-light.webp?v=20261206-v110-1' },
+  { title: '文稿与共读', dark: 'assets/screenshots/desktop-notes-dark.webp?v=20261206-v110-1', light: 'assets/screenshots/desktop-notes-light.webp?v=20261206-v110-1' },
+  { title: '地图编辑', dark: 'assets/screenshots/desktop-editor-dark.webp?v=20261206-v110-1', light: 'assets/screenshots/desktop-editor-light.webp?v=20261206-v110-1' }
 ];
 
 const layoutSyncFns = [];
@@ -2262,9 +2262,22 @@ function initTryoutSandbox() {
     const held = state.deferredQueue.splice(0);
     syncView();
     if (held.length > 0) {
+      const lastHeld = held[held.length - 1];
+      let heldReply = `一会儿拎回书房咱们接着聊这件事。`;
+      if (/窗|风|雨|漏风|淋/.test(lastHeld)) {
+        heldReply = state.windowOpen
+          ? '刚才出门前北窗还留着条缝，一会儿拎着关东煮回屋我就顺手把窗合严。'
+          : '北窗出门前已经关严了，外头风虽大屋里应该没漏风，回去再帮你确认一眼。';
+      } else if (/书|书签|第几页|看到哪/.test(lastHeld)) {
+        heldReply = '书签夹在第三章靠窗夜灯那页，一会儿拎回书房咱们接着看。';
+      } else if (/茶|喝|水|麦茶/.test(lastHeld)) {
+        heldReply = state.teaTemp === null
+          ? '桌上还没泡茶呢，回去我顺手给你冲一杯热的。'
+          : (state.teaTemp <= 28 ? '之前那杯麦茶这会儿肯定凉透了，回去重新泡杯热的。' : `桌边那杯麦茶大概还有 ${state.teaTemp}°C 左右，回去正好喝。`);
+      }
       appendAiMsg(
-        '青叶便利店柜台 · 待回匣一并回复',
-        `走到青叶便利店买好热萝卜和竹轮关东煮（¥150）收进帆布包了。刚才路上收进待回匣的「${held[held.length - 1]}」现在腾出手回你：书签夹在第三章靠窗夜灯那页，一会儿拎回书房咱们接着聊。`
+        '青叶便利店柜台 · 待回匣按原话回复（本地规则演示）',
+        `走到青叶便利店买好热萝卜和竹轮关东煮（¥150）收进帆布包了。刚才路上收进待回匣的「${lastHeld}」现在腾出手回你：${heldReply}`
       );
     } else {
       appendAiMsg(
@@ -2415,10 +2428,17 @@ function initTryoutSandbox() {
       return;
     }
 
-    const explicitChore = /代写|帮我?写|替我?写|给我?写|(?:帮|替|代|给)我?(?:赶|编|做|弄|写).*?(?:周报|报告|作业|日报|总结|稿)|(?:周报|报告|作业|日报|总结).*?(?:帮我?|替我?|代我?|你来?写|归你)|写一份(?:五千字|周报|报告|作业|总结)|帮我干活/.test(text);
+    const explicitChore = /五千字|(?:代|帮|替|给)我?(?:赶|编|写|做|弄).*?(?:周报|报告|作业|日报|总结|长稿|论文)|(?:周报|报告|作业|日报|总结).*?(?:帮我?|替我?|代我?|你来?写|归你)|替我干活|帮我干活/.test(text);
     const followUpPlead = state.refuseCount > 0 && /再求|求你|最后催|写一次|帮到底|通融|帮帮忙/.test(text);
     if (explicitChore || followUpPlead) {
       triggerRefusal();
+      return;
+    }
+    if (/祝福|生日|夸夸|问候|贺卡/.test(text)) {
+      appendAiMsg(
+        '本地规则演示 · 轻巧小事',
+        '像生日祝福这种顺手小事当然不会把你当成来派五千字周报的——这页只是网页端离线规则演示（未连大模型），装好客户端后我会按你设定的口吻认真帮你润色。现在可以试试「推开北窗」「泡热麦茶」「去买关东煮」或点左侧「替我写五千字周报」体验拒绝边界。'
+      );
       return;
     }
 
@@ -2467,8 +2487,8 @@ function initTryoutSandbox() {
     const odenInfo = state.hasOden ? '，包里还揣着热乎的萝卜关东煮' : '';
     const bookHint = /书|干嘛|忙什么|昨晚/.test(text) ? '正对照着昨晚夹好书签的那几行做笔记；' : '';
     appendAiMsg(
-      `现场状态响应 · ${state.rh}% RH`,
-      `嗯，我这会儿${place}（${formatTime(state.minutes)}），${bookHint}${state.windowOpen ? '北窗正微微开着听外头小雨' : '窗扇合得严严实实'}，${teaInfo}${odenInfo}。想试哪块生活机制直接点左边按钮或继续聊都行。`
+      `本地规则演示（非大模型） · ${state.rh}% RH`,
+      `嗯，我这会儿${place}（${formatTime(state.minutes)}），${bookHint}${state.windowOpen ? '北窗正微微开着听外头小雨' : '窗扇合得严严实实'}，${teaInfo}${odenInfo}。这里是免联网的网页规则演示，可试「推开北窗」「泡热麦茶」「时间 +30 分钟」「去买关东煮」或左侧的拒绝边界示例。`
     );
   }
 
@@ -2604,7 +2624,7 @@ function ensureDocsLoaded() {
   }
   if (docsLoadPromise) return docsLoadPromise;
   const appScript = document.querySelector('script[data-docs-src]');
-  const src = (appScript && appScript.getAttribute('data-docs-src')) || 'docs-data.js?v=20261206-v102-2';
+  const src = (appScript && appScript.getAttribute('data-docs-src')) || 'docs-data.js?v=20261206-v110-1';
   docsLoadPromise = new Promise(resolve => {
     const s = document.createElement('script');
     s.src = src;
@@ -3520,16 +3540,16 @@ function initCommandPalette() {
     {
       group: '快捷操作',
       icon: 'download',
-      title: '下载 Windows 桌面客户端 (v1.0.2 · 6.3 MB)',
-      summary: '直接获取 nyairo-1.0.2-setup.exe 安装包（免管理员权限）',
+      title: '下载 Windows 桌面客户端 (v1.1.0 · 6.3 MB)',
+      summary: '直接获取 nyairo-1.1.0-setup.exe 安装包（免管理员权限）',
       detail: '双击即可完成的原生 Windows 图形桌面端，内置首次引导、SmartScreen 放行说明，以及与本机 AI 伙伴的日常聊天与出行面板。',
-      metaPills: ['v1.0.2', '约 6.3 MB', '免管理员权限', 'Windows 10 / 11'],
+      metaPills: ['v1.1.0', '约 6.3 MB', '免管理员权限', 'Windows 10 / 11'],
       ctaLabel: '立即下载安装包 →',
       badge: '下载',
       run: () => {
         const a = document.createElement('a');
-        a.href = 'downloads/nyairo-1.0.2-setup.exe';
-        a.download = 'nyairo-1.0.2-setup.exe';
+        a.href = 'downloads/nyairo-1.1.0-setup.exe';
+        a.download = 'nyairo-1.1.0-setup.exe';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -3635,11 +3655,11 @@ function initCommandPalette() {
       group: '常用文档',
       icon: 'section',
       docKey: 'changelog',
-      title: 'v1.0.2 版本动态与更新说明',
-      summary: '查看 v1.0.2 稳定性审计修复、免打扰时段、模型密钥边界保护与历史版本记录',
+      title: 'v1.1.0 版本动态与更新说明',
+      summary: '查看 v1.1.0 可信度全项修补、日常体验打磨、共享表情/指图提问/注入记忆查看与历史版本记录',
       ctaLabel: '跳至更新说明 →',
       badge: 'NEW',
-      href: '#changelog-v1-0-2'
+      href: '#changelog-v1-1-0'
     },
     {
       group: '常用文档',
@@ -4510,7 +4530,7 @@ function initWeeklyReleaseCountdown() {
   const progLabel = document.getElementById('rcb-progress-label');
   if (!pill && !bar) return;
 
-  let latestVersion = (bar && bar.getAttribute('data-latest-version')) || '1.0.2';
+  let latestVersion = (bar && bar.getAttribute('data-latest-version')) || '1.1.0';
   let releasedDate = (bar && bar.getAttribute('data-released-date')) || '2026-12-06';
 
   const pad2 = n => String(n).padStart(2, '0');
@@ -4518,7 +4538,7 @@ function initWeeklyReleaseCountdown() {
 
   function render() {
     const s = computeWeeklyReleaseState(Date.now(), releasedDate);
-    const verTag = `v${String(latestVersion || '1.0.2').replace(/^v+/i, '')}`;
+    const verTag = `v${String(latestVersion || '1.1.0').replace(/^v+/i, '')}`;
     const hh = pad2(s.hours);
     const mm = pad2(s.mins);
     const ss = pad2(s.secs);

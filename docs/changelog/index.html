@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>版本动态与更新说明 · nyairo 文档</title>
-  <meta name="description" content="如实记录每一版的改动、修补与当前还没做完的边界。当前最新稳定版为 v1.0.2，旧版标签与安装包均保留在 GitHub Releases。">
+  <meta name="description" content="如实记录每一版的改动、修补与当前还没做完的边界。当前最新稳定版为 v1.1.0，旧版标签与安装包均保留在 GitHub Releases。">
   <meta name="author" content="nyairo contributors">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
   <link rel="canonical" href="https://nyairo.com/docs/changelog/">
@@ -16,13 +16,13 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="nyairo">
   <meta property="og:title" content="版本动态与更新说明 · nyairo 文档">
-  <meta property="og:description" content="如实记录每一版的改动、修补与当前还没做完的边界。当前最新稳定版为 v1.0.2，旧版标签与安装包均保留在 GitHub Releases。">
+  <meta property="og:description" content="如实记录每一版的改动、修补与当前还没做完的边界。当前最新稳定版为 v1.1.0，旧版标签与安装包均保留在 GitHub Releases。">
   <meta property="og:url" content="https://nyairo.com/docs/changelog/">
   <meta property="og:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <meta property="og:locale" content="zh_CN">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="版本动态与更新说明 · nyairo 文档">
-  <meta name="twitter:description" content="如实记录每一版的改动、修补与当前还没做完的边界。当前最新稳定版为 v1.0.2，旧版标签与安装包均保留在 GitHub Releases。">
+  <meta name="twitter:description" content="如实记录每一版的改动、修补与当前还没做完的边界。当前最新稳定版为 v1.1.0，旧版标签与安装包均保留在 GitHub Releases。">
   <meta name="twitter:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <script type="application/ld+json">
 {
@@ -31,7 +31,7 @@
     {
       "@type": "TechArticle",
       "headline": "版本动态与更新说明",
-      "description": "如实记录每一版的改动、修补与当前还没做完的边界。当前最新稳定版为 v1.0.2，旧版标签与安装包均保留在 GitHub Releases。",
+      "description": "如实记录每一版的改动、修补与当前还没做完的边界。当前最新稳定版为 v1.1.0，旧版标签与安装包均保留在 GitHub Releases。",
       "url": "https://nyairo.com/docs/changelog/",
       "inLanguage": "zh-CN",
       "dateModified": "2026-12-06",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../style.css?v=20261206-v102-2">
+  <link rel="stylesheet" href="../../style.css?v=20261206-v110-1">
   <link rel="icon" href="../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../assets/favicon-16.png">
@@ -120,7 +120,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v1.0.2</span>
+            <span class="brand-tag font-mono">v1.1.0</span>
           </span>
         </a>
 
@@ -468,15 +468,16 @@
               <span>/</span>
               <span class="crumb-cur">版本动态与更新说明</span>
             </div>
-            <span class="doc-meta-pill">约 13 分钟阅读 · 19 节</span>
+            <span class="doc-meta-pill">约 13 分钟阅读 · 20 节</span>
           </div>
           <h1 class="page-title">版本动态与更新说明</h1>
-          <p class="page-summary">如实记录每一版的改动、修补与当前还没做完的边界。当前最新稳定版为 v1.0.2，旧版标签与安装包均保留在 GitHub Releases。</p>
+          <p class="page-summary">如实记录每一版的改动、修补与当前还没做完的边界。当前最新稳定版为 v1.1.0，旧版标签与安装包均保留在 GitHub Releases。</p>
         </header>
 
         <details class="mobile-toc-bar">
-         <summary><span>本页目录（19 节）</span><span>▾</span></summary>
+         <summary><span>本页目录（20 节）</span><span>▾</span></summary>
          <ul class="mobile-toc-list">
+           <li><a href="#changelog-v1-1-0">v1.1.0 · 可信度全项修补、日常体验打磨与轻互动升级</a></li>
            <li><a href="#changelog-v1-0-2">v1.0.2 · 稳定性审计修复、免打扰开关与模型密钥保护</a></li>
             <li><a href="#changelog-v1-0-1">v1.0.1 · 签名全链路核验与安全加固</a></li>
            <li><a href="#changelog-v1-0-0">v1.0.0 · 安全修复与正式版</a></li>
@@ -487,7 +488,11 @@
        </details>
 
         <article class="markdown-body">
-          <div class="callout callout-info"><div class="callout-title">版本说明</div><p>本版发行目标为 <strong>v1.0.2</strong>（正式稳定版），同时提供原生 Windows 桌面安装器（<code>nyairo-1.0.2-setup.exe</code>）。此前发布的 <code>v1.0.1</code>、<code>v1.0.0</code>、<code>v0.9.2</code>、<code>v0.8.0</code>、<code>v0.7.0</code>、<code>v0.6.0</code>、<code>v0.5.1</code>、<code>v0.4.0</code>、<code>v0.3.0</code>、<code>v0.2.0-rc3</code> 等历史标签与压缩包均原样保留。升级前建议先备份自己的 <code>~/.nyairo</code> 目录。</p></div>
+          <div class="callout callout-info"><div class="callout-title">版本说明</div><p>本版发行目标为 <strong>v1.1.0</strong>（正式稳定版），同时提供原生 Windows 桌面安装器（<code>nyairo-1.1.0-setup.exe</code>）。此前发布的 <code>v1.0.2</code>、<code>v1.0.1</code>、<code>v1.0.0</code>、<code>v0.9.2</code>、<code>v0.8.0</code>、<code>v0.7.0</code>、<code>v0.6.0</code>、<code>v0.5.1</code>、<code>v0.4.0</code>、<code>v0.3.0</code>、<code>v0.2.0-rc3</code> 等历史标签与压缩包均原样保留。升级前建议先备份自己的 <code>~/.nyairo</code> 目录。</p></div>
+
+<h2 id="changelog-v1-1-0">v1.1.0 · 可信度全项修补、日常体验打磨与轻互动升级</h2>
+<p>补齐后台生活离机中断标记、多步工具调用与重试预算诚实计数、记忆纠正优先注入不被截断、微信图片/媒体发送失败如实回传、Windows 通知实际送达确认、旅行箱导出/导入诚实范围回执、桌面共读与正式共读合一、同行邀请明确同意后再出发、未发送草稿保护与流式断联显式提示；并新增共享表情条、图片点选「指一下这里」提问、消息旁「这句不对」查看当轮记忆与真实数据目录展示。</p>
+<p><a href="https://github.com/L1AN929/nyairo/releases/tag/v1.1.0">GitHub Release v1.1.0</a> · <a href="https://github.com/L1AN929/nyairo/blob/v1.1.0/UPDATE.md">UPDATE.md</a></p>
 
 <h2 id="changelog-v1-0-2">v1.0.2 · 稳定性审计修复、免打扰开关与模型密钥保护</h2>
 <p>修复钱包账本超 256 条结转、跨天动作识别、作息日程真实性、手机领取与读页进度隔离等核心体验问题；新增主动打招呼暂停与免打扰时段；收紧更换模型接口地址时的密钥边界；桌面端改用安全原子替换并移除启动时误杀共享 WebView2 进程的行为。</p>
@@ -659,7 +664,8 @@
       <div class="aside-title">本页目录</div>
       <ul id="toc-list" class="toc-list"><li class="toc-active-rail" id="toc-active-rail" aria-hidden="true"></li>
         <li class="toc-item">
-      <a href="#changelog-v1-0-2" class="toc-link active" data-anchor="changelog-v1-0-2">v1.0.2 · 稳定性审计修复、免打扰开关与模型密钥保护</a>
+      <a href="#changelog-v1-1-0" class="toc-link active" data-anchor="changelog-v1-1-0">v1.1.0 · 可信度全项修补、日常体验打磨与轻互动升级</a>
+            <a href="#changelog-v1-0-2" class="toc-link" data-anchor="changelog-v1-0-2">v1.0.2 · 稳定性审计修复、免打扰开关与模型密钥保护</a>
             <a href="#changelog-v1-0-1" class="toc-link" data-anchor="changelog-v1-0-1">v1.0.1 · 签名全链路核验与安全加固</a>
             <a href="#changelog-v1-0-0" class="toc-link" data-anchor="changelog-v1-0-0">v1.0.0 · 安全修复与正式版</a>
            <a href="#changelog-v0-9-2" class="toc-link" data-anchor="changelog-v0-9-2">v0.9.2 · Windows 升级与设置保留</a>
