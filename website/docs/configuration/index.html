@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../style.css?v=20261206-v102-1">
+  <link rel="stylesheet" href="../../style.css?v=20261206-v102-2">
   <link rel="icon" href="../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../assets/favicon-16.png">
@@ -530,7 +530,7 @@
 <li>打开 nyairo 桌面客户端「<strong>设置 → 模型</strong>」（或在终端运行 <code>nyairo setup model</code>）：
   <ul>
     <li>选择 <strong>Ollama / 本地兼容接口</strong>，接口地址填 <code>http://127.0.0.1:11434/v1</code>（Ollama 原生服务地址为 <code>http://127.0.0.1:11434</code>）；</li>
-    <li>模型名称填刚才拉取的 <code>qwen2.5:7b</code>，API Key 栏随意填 <code>ollama</code> 占位即可；</li>
+    <li>模型名称填刚才拉取的 <code>qwen2.5:7b</code>，API Key 栏直接留空即可（切回本机回环地址留空会自动清空旧云端密钥，无需占位符）；</li>
     <li>点击保存并测试连通。此后所有对话推理、长期记忆与日常节律 100% 在你自己的电脑闭环运行，零云端流量、零账单开销。</li>
   </ul>
 </li>
@@ -539,7 +539,7 @@
 <h2 id="configuration-section-2">切换模型或更换 API Key</h2>
 <p>以后想换用别的模型（比如在 DeepSeek、Claude、OpenAI、Qwen 或本地 Ollama 之间切换），或者更新过期的 API Key：</p>
 <ul>
-<li><strong>桌面端用户</strong>：直接在左侧「设置 → 模型」面板里修改模型供应商、模型名称与 API Key，点保存并测试连通即可（密钥只写入本机 <code>0600</code> 权限配置，界面不会明文回显旧密钥）。</li>
+<li><strong>桌面端用户</strong>：直接在左侧「设置 → 模型」面板里修改模型供应商、模型名称与 API Key，点保存并测试连通即可（密钥只写入本机 <code>0600</code> 权限配置，界面不会明文回显旧密钥；<strong>更换新的远程接口地址时必须重新填写新服务商的 API Key</strong>，留空会被拦下以防旧密钥误发给新地址；同一地址只换模型名时留空则保留原密钥）。</li>
 <li><strong>终端用户</strong>：在命令行运行：</li>
 </ul>
 <div class="code-block">

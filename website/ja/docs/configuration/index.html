@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../../style.css?v=20261206-v102-1">
+  <link rel="stylesheet" href="../../../style.css?v=20261206-v102-2">
   <link rel="icon" href="../../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../../assets/favicon-16.png">
@@ -530,7 +530,7 @@
 <li>nyairo デスクトップクライアントの「<strong>設定 → モデル</strong>」を開きます（ターミナル版の場合は <code>nyairo setup model</code> を実行します）：
   <ul>
     <li><strong>Ollama / ローカル互換 API</strong> を選択し、エンドポイント URL に <code>http://127.0.0.1:11434/v1</code> を入力します（Ollama ネイティブのサービス URL は <code>http://127.0.0.1:11434</code> です）。</li>
-    <li>モデル名には先ほど取得した <code>qwen2.5:7b</code> を入力し、API Key 欄にはプレースホルダーとして <code>ollama</code> などの任意の文字を入れておきます。</li>
+    <li>モデル名には先ほど取得した <code>qwen2.5:7b</code> を入力し、API Key 欄は空欄のままで構いません（ローカルのループバック接続先へ切り替えて空欄保存すると、以前のクラウド API キーは自動的にクリアされます）。</li>
     <li>保存して接続テストを行います。これ以降、すべての対話推論・長期記憶・日常のリズムは 100% お手元の PC 内で完結し、クラウドへの通信量も利用料金も一切発生しません。</li>
   </ul>
 </li>
@@ -539,7 +539,7 @@
 <h2 id="configuration-section-2">モデルの切り替えと API キーの更新</h2>
 <p>あとから別のモデル（DeepSeek、Claude、OpenAI、Qwen、ローカル Ollama の切り替えなど）へ変更したり、期限切れの API キーを更新したりしたい場合は次のように行います。</p>
 <ul>
-<li><strong>デスクトップ版をご利用の場合</strong>：左側の「設定 → モデル」パネルからモデルプロバイダー・モデル名・API キーを直接書き換え、保存して接続テストを行うだけで完了します（キーは手元の <code>0600</code> 権限の設定ファイルにのみ書き込まれ、画面上に既存のキーが平文で再表示されることはありません）。</li>
+<li><strong>デスクトップ版をご利用の場合</strong>：左側の「設定 → モデル」パネルからモデルプロバイダー・モデル名・API キーを直接書き換え、保存して接続テストを行うだけで完了します（キーは手元の <code>0600</code> 権限の設定ファイルにのみ書き込まれ、画面上に既存のキーが平文で再表示されることはありません。<strong>別のリモート API URL へ変更する際は新しい API キーの再入力が必須</strong>となり、空欄のまま旧キーが別プロバイダーへ引き継がれるのを防ぎます。同一 URL でモデル名のみ変える場合は空欄で既存キーを維持します）。</li>
 <li><strong>ターミナル版をご利用の場合</strong>：コマンドラインで次を実行します：</li>
 </ul>
 <div class="code-block">

@@ -19,7 +19,7 @@
 >
 > nyairo 是一个开源的数字个体框架，让 AI 拥有本地长期记忆、可自由生成与编辑的虚拟街区与房间，以及按真实时间流动的日常。你们的每一次对话，不再是一次性客套的问答，而是发生在一个看得见房间、走得出门的日常场景里（名字、人称与性格完全由你定）。
 >
-> **当前稳定版 v1.0.2** 同步提供 Windows 与 Linux / WSL，加固备份隔离、诊断隐私、更新校验和局域网配对。已有 Windows 实例请按[升级说明](https://github.com/L1AN929/nyairo/blob/v1.0.2/UPDATE.md)迁移。
+> **当前稳定版 v1.0.2** 同步提供 Windows 与 Linux / WSL，提供全链路 Ed25519 签名更新校验，合入账本与作息真实性修复、主动打招呼暂停与免打扰时段、换模型接口密钥边界保护，以及桌面端安全原子覆盖安装与共享 WebView2 保护。已有 Windows 实例请按[升级说明](https://github.com/L1AN929/nyairo/blob/v1.0.2/UPDATE.md)迁移。
 >
 > 在 Linux 或 Windows 的 WSL 终端里，输入这一行就能装好：
 > `curl -fsSL https://nyairo.com/install.sh | bash`
@@ -185,7 +185,7 @@ nyairo 把软件本身和属于你的生活数据分得很清楚：
 - **Telegram 官方频道**：[https://t.me/nyairoai](https://t.me/nyairoai)
 - **快速起步上手指南**：[https://nyairo.com/#quickstart](https://nyairo.com/#quickstart)
 - **版本更新动态与说明**：[https://nyairo.com/#changelog](https://nyairo.com/#changelog)
-- **最新 Release 下载与校验包**：[GitHub Releases v1.0.2](https://github.com/L1AN929/nyairo/releases/tag/v1.0.2)（旧 `v0.9.2`、`v0.9.1`、`v0.9.0`、`v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3` 仍在 Releases 页面）
+- **最新 Release 下载与校验包**：[GitHub Releases v1.0.2](https://github.com/L1AN929/nyairo/releases/tag/v1.0.2)（旧 `v1.0.1`、`v1.0.0`、`v0.9.2`、`v0.9.1`、`v0.9.0`、`v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3` 仍在 Releases 页面）
 
 ---
 

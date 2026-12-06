@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../style.css?v=20261206-v102-1">
+  <link rel="stylesheet" href="../../style.css?v=20261206-v102-2">
   <link rel="icon" href="../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../assets/favicon-16.png">
@@ -488,7 +488,7 @@
 <h2 id="testing-section-1">目前已覆盖的自动化与实机检查</h2>
 <ul>
 <li><strong>核心机制与组件测试</strong>：记忆读写与纠错边界、多段路网寻路、暂停恢复不重走、每日请求预算上限、世界早晚变化与身体节律、旅行箱预检与源码脱敏等核心模块均有对应的离线自动化测试（如 <code>v0.4</code> 世界套件 263 项、<code>v0.5.1</code> 至 <code>v1.0.2</code> 生活节律、配额收敛与安全脱敏测试均通过）。</li>
-<li><strong>发行包完整性校验</strong>：每次发布的 GitHub Release ZIP 均附带 <code>MANIFEST.json</code> 清单与 <code>.sha256</code> 哈希校验，确保安装落盘的每一个脚本与组件字节与打包时完全一致。</li>
+<li><strong>发行包完整性校验</strong>：每次发布的 GitHub Release ZIP 均附带 <code>MANIFEST.json</code> 清单、<code>.sha256</code> 哈希与 Ed25519 <code>.sha256.sig</code> 签名校验（Windows 更新器同步校验 <code>latest.json.sig</code>），确保安装落盘的每一个脚本与组件字节与打包时完全一致。</li>
 <li><strong>Windows 桌面端与官网实机核验</strong>：<code>nyairo-1.0.2-setup.exe</code> 安装包、桌面端各功能视图（总览、流式对话、地图、文稿版本对比）及官网桌面/移动端交互均在本机环境实测核对通过。</li>
 </ul>
 

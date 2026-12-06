@@ -1,5 +1,5 @@
 /**
- * nyairo Official Website Controller (v0.9.2 — Editorial Motion Edition)
+ * nyairo Official Website Controller (v1.0.2 — Editorial Motion Edition)
  * - Circular clip-path View Transition theme switcher (Dark <-> Light) + meta theme-color sync
  * - Dual-layer Header Nav physics (hover magnetic pill + scrollspy spring lamp + scroll progress)
  * - Smooth container height morphing & directional slide transitions
@@ -118,32 +118,32 @@ const STAGE_WORLD_PRESETS = {
   nagiura: {
     label: '凪浦 · 海滨小镇',
     title: '街区与房间 · 凪浦',
-    dark: 'assets/screenshots/desktop-world-dark.webp?v=20261206-v102-1',
-    light: 'assets/screenshots/desktop-world-light.webp?v=20261206-v102-1',
+    dark: 'assets/screenshots/desktop-world-dark.webp?v=20261206-v102-2',
+    light: 'assets/screenshots/desktop-world-light.webp?v=20261206-v102-2',
     alt: 'nyairo 桌面端：凪浦海滨小镇街区总图',
     desc: '默认临海小镇「凪浦」含 17 处海湾与坡道地点，支持免选风貌一键生成全随机专属世界、按 4 种地形种子生成或用离线编辑器自由布置。'
   },
   onsawa: {
     label: '汤川 · 山间温泉',
     title: '街区与房间 · 汤川',
-    dark: 'assets/screenshots/desktop-world-onsawa-dark.webp?v=20261206-v102-1',
-    light: 'assets/screenshots/desktop-world-onsawa-light.webp?v=20261206-v102-1',
+    dark: 'assets/screenshots/desktop-world-onsawa-dark.webp?v=20261206-v102-2',
+    light: 'assets/screenshots/desktop-world-onsawa-light.webp?v=20261206-v102-2',
     alt: 'nyairo 桌面端：汤川山间温泉小镇街区总图与翠泽汤屋详情',
     desc: '山间温泉小镇「汤川」含 15 处山坡地点与露天翠泽汤屋，出门沿登山道步行真实耗时，桌面端可随时热切换体验不同地貌。'
   },
   inobe: {
     label: '穗村 · 田园乡野',
     title: '街区与房间 · 穗村',
-    dark: 'assets/screenshots/desktop-world-inobe-dark.webp?v=20261206-v102-1',
-    light: 'assets/screenshots/desktop-world-inobe-light.webp?v=20261206-v102-1',
+    dark: 'assets/screenshots/desktop-world-inobe-dark.webp?v=20261206-v102-2',
+    light: 'assets/screenshots/desktop-world-inobe-light.webp?v=20261206-v102-2',
     alt: 'nyairo 桌面端：穗村田园乡野小镇街区总图与水车公园路线',
     desc: '田园农庄村落「穗村」含 14 处水渠、农田与水车公园节点，每段田埂步程均按路网距离真实计时。'
   },
   wakaba: {
     label: '栞泽 · 日常街区',
     title: '街区与房间 · 栞泽',
-    dark: 'assets/screenshots/desktop-world-wakaba-dark.webp?v=20261206-v102-1',
-    light: 'assets/screenshots/desktop-world-wakaba-light.webp?v=20261206-v102-1',
+    dark: 'assets/screenshots/desktop-world-wakaba-dark.webp?v=20261206-v102-2',
+    light: 'assets/screenshots/desktop-world-wakaba-light.webp?v=20261206-v102-2',
     alt: 'nyairo 桌面端：栞泽日常街区总图与栞泽书店陈设',
     desc: '日常居住街区「栞泽」含 16 处近郊商店街、向阳咖啡店与栞泽书店，桌面端支持一键切换或导入编辑器按心意改建。'
   }
@@ -153,16 +153,16 @@ const STAGE_SCENES_META = [
   {
     title: '实机演示',
     kind: 'video',
-    dark: 'assets/screenshots/desktop-demo-dark.mp4?v=20261206-v102-1',
-    light: 'assets/screenshots/desktop-demo-light.mp4?v=20261206-v102-1',
-    stillDark: 'assets/screenshots/desktop-overview-dark.webp?v=20261206-v102-1',
-    stillLight: 'assets/screenshots/desktop-overview-light.webp?v=20261206-v102-1'
+    dark: 'assets/screenshots/desktop-demo-dark.mp4?v=20261206-v102-2',
+    light: 'assets/screenshots/desktop-demo-light.mp4?v=20261206-v102-2',
+    stillDark: 'assets/screenshots/desktop-overview-dark.webp?v=20261206-v102-2',
+    stillLight: 'assets/screenshots/desktop-overview-light.webp?v=20261206-v102-2'
   },
-  { title: '状态总览', dark: 'assets/screenshots/desktop-overview-dark.webp?v=20261206-v102-1', light: 'assets/screenshots/desktop-overview-light.webp?v=20261206-v102-1' },
-  { title: '街区与房间', dark: 'assets/screenshots/desktop-world-dark.webp?v=20261206-v102-1', light: 'assets/screenshots/desktop-world-light.webp?v=20261206-v102-1' },
-  { title: '流式交谈', dark: 'assets/screenshots/desktop-talk-dark.webp?v=20261206-v102-1', light: 'assets/screenshots/desktop-talk-light.webp?v=20261206-v102-1' },
-  { title: '文稿与共读', dark: 'assets/screenshots/desktop-notes-dark.webp?v=20261206-v102-1', light: 'assets/screenshots/desktop-notes-light.webp?v=20261206-v102-1' },
-  { title: '地图编辑', dark: 'assets/screenshots/desktop-editor-dark.webp?v=20261206-v102-1', light: 'assets/screenshots/desktop-editor-light.webp?v=20261206-v102-1' }
+  { title: '状态总览', dark: 'assets/screenshots/desktop-overview-dark.webp?v=20261206-v102-2', light: 'assets/screenshots/desktop-overview-light.webp?v=20261206-v102-2' },
+  { title: '街区与房间', dark: 'assets/screenshots/desktop-world-dark.webp?v=20261206-v102-2', light: 'assets/screenshots/desktop-world-light.webp?v=20261206-v102-2' },
+  { title: '流式交谈', dark: 'assets/screenshots/desktop-talk-dark.webp?v=20261206-v102-2', light: 'assets/screenshots/desktop-talk-light.webp?v=20261206-v102-2' },
+  { title: '文稿与共读', dark: 'assets/screenshots/desktop-notes-dark.webp?v=20261206-v102-2', light: 'assets/screenshots/desktop-notes-light.webp?v=20261206-v102-2' },
+  { title: '地图编辑', dark: 'assets/screenshots/desktop-editor-dark.webp?v=20261206-v102-2', light: 'assets/screenshots/desktop-editor-light.webp?v=20261206-v102-2' }
 ];
 
 const layoutSyncFns = [];
@@ -2604,7 +2604,7 @@ function ensureDocsLoaded() {
   }
   if (docsLoadPromise) return docsLoadPromise;
   const appScript = document.querySelector('script[data-docs-src]');
-  const src = (appScript && appScript.getAttribute('data-docs-src')) || 'docs-data.js?v=20261206-v102-1';
+  const src = (appScript && appScript.getAttribute('data-docs-src')) || 'docs-data.js?v=20261206-v102-2';
   docsLoadPromise = new Promise(resolve => {
     const s = document.createElement('script');
     s.src = src;
@@ -3636,7 +3636,7 @@ function initCommandPalette() {
       icon: 'section',
       docKey: 'changelog',
       title: 'v1.0.2 版本动态与更新说明',
-      summary: '查看 24 小时自主起居、五幕愿望主线、荒地演化与 50k 预算前检说明',
+      summary: '查看 v1.0.2 稳定性审计修复、免打扰时段、模型密钥边界保护与历史版本记录',
       ctaLabel: '跳至更新说明 →',
       badge: 'NEW',
       href: '#changelog-v1-0-2'
