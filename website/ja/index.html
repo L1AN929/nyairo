@@ -130,7 +130,7 @@
             "name": "会話内容や SOUL.md、長期記憶が外部サーバーへ送信されることはありますか？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "nyairo 運営側のクラウドサーバーは存在しません。SOUL.md の人物設定、会話履歴、二層メモリーランタン、共読しおりはすべて手元の PC 内の ~/.nyairo にのみ保存されます。ローカル Ollama を使えば通信を 100% オフラインに保つことも可能です。"
+              "text": "nyairo 運営側のクラウドサーバーは存在しません。SOUL.md の人物設定、会話履歴、二層メモリーランタン、共読しおりはすべて手元の PC のローカルデータ領域（CLI は ~/.nyairo、デスクトップ版は ~/.nyairo-rc1 / ~/.nyairo-day）にのみ保存されます。ローカル Ollama を使えば通信を 100% オフラインに保つことも可能です。"
             }
           },
           {
@@ -154,7 +154,7 @@
             "name": "アプリを更新・アンインストールすると、これまでの記憶は消えてしまいますか？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "消えません。読み取り専用のアプリ本体と個人の記憶データ（~/.nyairo）は厳格に分離されています。Windows クライアントを削除しても WSL 2 側の記憶データベースはそのまま残り、CLI のロールバック更新や API キーを自動除外した .nyairo-suitcase.zip での丸ごと引越しにも対応しています。"
+              "text": "消えません。読み取り専用のアプリ本体と個人の記憶データ（CLI は ~/.nyairo、デスクトップ版は ~/.nyairo-rc1 / ~/.nyairo-day）は厳格に分離されています。Windows クライアントを削除しても WSL 2 側の記憶データベースはそのまま残り、CLI のロールバック更新、API キーを除外したポータブル・スーツケース（.nyairo-suitcase.zip）、およびローカル完全スナップショットに対応しています。"
             }
           }
         ]
@@ -1811,7 +1811,7 @@
       }
     }
   </style>
-  <link rel="stylesheet" href="../collage.css?v=20261206-v110-1">
+  <link rel="stylesheet" href="../collage.css?v=20261212-v110-2">
 </head>
 <body class="ny-clean-home ny-lang-ja">
   <a href="#main-focus" id="skip-to-main" class="skip-link">本文へスキップ</a>
@@ -2058,11 +2058,12 @@
             </svg>
             <span>Windows 版をダウンロード</span>
           </a>
+          <a href="#ja-tryout" class="magpie-btn-ghost hero-tryout-btn">30秒デモを試す</a>
           <a href="#ja-downloads" class="magpie-btn-ghost">その他の導入方法</a>
         </div>
 
         <p class="hero-meta-line">
-          バージョン 1.1.0 · 約 6.3 MB（管理者権限不要） · Apache-2.0 オープンソース · Windows 10/11（WSL 2・初回自動案内） &amp; Linux
+          v1.1.0 · 約 6.3 MB · Apache-2.0 オープンソース · Windows 10/11 (WSL 2) &amp; Linux
         </p>
 
         <div class="hero-spec-rail" aria-label="主な特徴">
@@ -2573,8 +2574,8 @@
               <span class="bento-icon" aria-hidden="true">
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"></rect><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path></svg>
               </span>
-              <h3 class="bento-title">二層メモリーランタン · 丸ごと引越し</h3>
-              <p class="bento-desc">直近の出来事を追う短期文脈と構造化された長期記憶の二層ランタンを搭載。PC を買い替える際は API キーを自動除外した <code>.nyairo-suitcase.zip</code> で丸ごと移行できます。</p>
+              <h3 class="bento-title">二層メモリーランタン · ポータブル・スーツケース</h3>
+              <p class="bento-desc">直近の出来事を追う短期文脈と構造化された長期記憶の二層ランタンを搭載。API キーを除外したポータブル・スーツケース <code>.nyairo-suitcase.zip</code> で脱敏済み世界スライスを持ち運べ、完全復元にはローカル完全スナップショットを利用できます。</p>
             </div>
             <div class="bento-meta">MEMORY LANTERN · SUITCASE ZIP</div>
           </article>
@@ -2586,7 +2587,7 @@
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg>
               </span>
               <h3 class="bento-title">ローカル SQLite 記憶 · 共読しおり</h3>
-              <p class="bento-desc">すべての記憶は手元の <code>~/.nyairo</code> に保存され、いつでも検索・編集・ミュート・取り消しが可能。<code>.txt</code> / <code>.md</code> 書籍の共読しおりや原稿の行単位差分も備えています。</p>
+              <p class="bento-desc">すべての記憶は手元のローカル領域（CLI は <code>~/.nyairo</code>、デスクトップ版は <code>~/.nyairo-rc1</code> / <code>~/.nyairo-day</code>）に保存され、いつでも検索・編集・ミュート・取り消しが可能。<code>.txt</code> / <code>.md</code> 書籍の共読しおりや原稿の行単位差分も備えています。</p>
             </div>
             <div class="bento-meta">REVOCABLE SQLITE · CO-READING</div>
           </article>
@@ -3027,7 +3028,7 @@ WSL のないネイティブ Windows の場合は公式デスクトップ版（h
                 <span class="faq-icon" aria-hidden="true"></span>
               </summary>
               <div class="faq-a">
-                一切ありません。nyairo 運営側の中央サーバーやテレメトリ収集は存在せず、<code>SOUL.md</code>・会話履歴・二層メモリーランタン・共読原稿はすべて手元の PC 内の <code>~/.nyairo</code> にのみ保存されます。通信先はあなたが設定した API エンドポイントまたは連携チャネルだけであり、ローカル Ollama を選べば 100% オフラインで完結します。
+                一切ありません。nyairo 運営側の中央サーバーやテレメトリ収集は存在せず、<code>SOUL.md</code>・会話履歴・二層メモリーランタン・共読原稿はすべて手元の PC のローカル領域（CLI は <code>~/.nyairo</code>、デスクトップ版は <code>~/.nyairo-rc1</code> / <code>~/.nyairo-day</code>）にのみ保存されます。通信先はあなたが設定した API エンドポイントまたは連携チャネルだけであり、ローカル Ollama を選べば 100% オフラインで完結します。
               </div>
             </details>
 
@@ -3069,7 +3070,7 @@ WSL のないネイティブ Windows の場合は公式デスクトップ版（h
                 <span class="faq-icon" aria-hidden="true"></span>
               </summary>
               <div class="faq-a">
-                消えません。読み取り専用の実行プログラムと個人の記憶データ（<code>~/.nyairo</code>）は厳密に分離されています。Windows デスクトップ版をアンインストールしても WSL 2 側の記憶データベースは無傷のまま残り、CLI の <code>nyairo update --rollback</code> や API キーを自動除外した <code>.nyairo-suitcase.zip</code> によるロスレス引越しにも対応しています。
+                消えません。読み取り専用の実行プログラムと個人の記憶データ（CLI は <code>~/.nyairo</code>、デスクトップ版は <code>~/.nyairo-rc1</code> / <code>~/.nyairo-day</code>）は厳密に分離されています。Windows デスクトップ版をアンインストールしても WSL 2 側の記憶データベースは無傷のまま残り、CLI の <code>nyairo update --rollback</code>、ポータブル・スーツケース（<code>.nyairo-suitcase.zip</code>）およびローカル完全スナップショットに対応しています。
               </div>
             </details>
           </div>
@@ -3194,7 +3195,7 @@ WSL のないネイティブ Windows の場合は公式デスクトップ版（h
         [
           { kicker: '01 · Visual Editor 0.4', title: '壁・扉・家具プロパティから商店街まで視覚的に直接配置', desc: 'コードを書かずに部屋の間取り、扉の開閉属性、店内の備品や街の道路ノードをキャンバス上で組み立てられます。' },
           { kicker: '02 · 経路検証と即時公開', title: '歩行経路と入室判定を自動検証し、そのまま世界パックに出力', desc: 'マップ変更後すぐに到達可能性と店舗設定をチェックし、同じデータ契約のままデスクトップ版へ読み込めます。' },
-          { kicker: '03 · 無損失スーツケース互換', title: '作った街やインテリア、手書きメモごと .nyairo-suitcase.zip へ', desc: 'マシン引っ越し時も自作ワールドの断面・記憶帳簿・移転チェックリストをまとめて安全に持ち歩けます。' }
+          { kicker: '03 · ポータブル・スーツケース互換', title: '作った街やインテリア、手書きメモごと .nyairo-suitcase.zip へ', desc: '自作ワールドの脱敏済みスライスと移転チェックリストをまとめて持ち歩けます（完全復元にはローカル完全スナップショットを使用）。' }
         ]
       ];
 

@@ -44,7 +44,7 @@
     })();
   </script>
   <link rel="stylesheet" href="style.css?v=20261206-v110-1">
-  <link rel="stylesheet" href="collage.css?v=20261206-v110-1">
+  <link rel="stylesheet" href="collage.css?v=20261212-v110-2">
   <link rel="icon" href="assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="assets/favicon-16.png">
@@ -398,13 +398,16 @@
                 </svg>
                 <span>下载 Windows 版</span>
               </a>
+              <a href="#home-tryout" class="hero-secondary-btn hero-tryout-btn" data-home-scroll="home-tryout">
+                <span>30 秒免装试玩</span>
+              </a>
               <a href="#home-downloads" class="hero-secondary-btn" data-home-scroll="home-downloads">
                 <span>其他安装方式</span>
               </a>
             </div>
 
             <p class="hero-meta-line">
-              版本 1.1.0 · 桌面安装器约 6.3 MB（免管理员，不含 WSL 运行环境） · <a href="docs/changelog/#changelog-v1-1-0">v1.1.0 更新说明</a> · <a href="https://github.com/L1AN929/nyairo" target="_blank" rel="noopener noreferrer">Apache-2.0 开源</a> · Windows 10/11（需 WSL2，未启用时可能需管理员步骤与重启） &amp; Linux
+              v1.1.0 · 约 6.3 MB · <a href="docs/changelog/#changelog-v1-1-0">更新说明</a> · <a href="https://github.com/L1AN929/nyairo" target="_blank" rel="noopener noreferrer">Apache-2.0 开源</a> · Windows 10/11 (WSL2) &amp; Linux
             </p>
 
             <div class="hero-spec-rail" aria-label="核心日常特征">
@@ -1020,7 +1023,7 @@
               <span class="eco-kicker">自由定制 · 本地优先</span>
               <h3 class="eco-title">名字人称与私人记忆全留在本机</h3>
             </div>
-            <p class="eco-desc">名字、称呼（默认 TA，可自定任意代词）、性格设定与长期记忆全存于本机 <code>~/.nyairo</code>，卸载不删回忆，手机与桌面共享同一状态。</p>
+            <p class="eco-desc">名字、称呼（默认 TA，可自定任意代词）、性格设定与长期记忆全存于本机（命令行默认 <code>~/.nyairo</code>，桌面端默认 <code>~/.nyairo-rc1</code> 与 <code>~/.nyairo-day</code>），卸载不删回忆，手机与桌面共享同一状态。</p>
             <div class="eco-chips" aria-label="支持的交互通道">
               <span class="eco-chip">自定义名字与称呼</span>
               <span class="eco-chip">原生桌面端</span>
@@ -1144,13 +1147,13 @@
             </span>
             <div class="cap-card-body">
               <div class="cap-card-top">
-                <h3>双层回忆灯、共读与无损搬家旅行箱</h3>
+                <h3>双层回忆灯、共读与便携旅行箱</h3>
                 <a href="#data" class="cap-where-link">记忆与文稿 · 旅行箱 →</a>
               </div>
-              <p class="cap-card-desc">双层回忆灯兼顾温润印象与零篡改原稿核查；支持双人共读批注，以及连同专属世界切片与损耗清单一并打包的无损旅行箱。</p>
+              <p class="cap-card-desc">双层回忆灯兼顾温润印象与零篡改原稿核查；支持双人共读批注与便携旅行箱（导出脱敏选择性生活/世界切片及迁移损失清单；完整恢复需用本机完整快照备份）。</p>
               <div class="cap-chips">
                 <span class="cap-chip">双层回忆灯保真核查</span>
-                <span class="cap-chip">无损旅行箱含世界切片</span>
+                <span class="cap-chip">便携旅行箱含脱敏世界切片</span>
                 <span class="cap-chip">导入 txt / md 共读</span>
                 <span class="cap-chip">文稿逐行历史比对</span>
               </div>
@@ -1273,7 +1276,7 @@
                 <span class="gallery-meta font-mono">6 类混搭地貌 · 异构街网</span>
               </div>
               <h4>全随机专属世界（免选风貌）</h4>
-              <p>无需挑预设模板，一键随机混搭河岸、丘陵、港湾等 6 类地貌与环线、分岔等 4 种街道骨架，自动生成带多房间住居与 8 大类商铺的独有小镇，并随旅行箱完整打包带走。</p>
+              <p>无需挑预设模板，一键随机混搭河岸、丘陵、港湾等 6 类地貌与环线、分岔等 4 种街道骨架，自动生成带多房间住居与 8 大类商铺的独有小镇，并随便携旅行箱带走脱敏世界切片（不含完整聊天库与原始 M0 记忆库，完整迁移请使用本机完整快照备份）。</p>
               <div class="gallery-card-foot">
                 <span class="gallery-shop-hint">桌面端「街区 → 全随机生成专属世界」或命令行 <code>/world generate</code></span>
                 <button type="button" class="gallery-jump-btn" data-gallery-scene="5">看地图编辑器 ↑</button>
@@ -1541,7 +1544,7 @@
               </div>
               <h3 class="evo-heading">24 小时自主起居、五幕愿望主线、荒地演化与全随机专属世界</h3>
               <p class="evo-summary">
-                支持 24 小时及跨午夜自主起居节律、开放抽屉三层愿望五幕推进与不重复季节轮回、荒地随天长出集市或阅读亭、50k 预算前检与 37 项手机互动，并延续免选风貌全随机世界与无损旅行箱。
+                支持 24 小时及跨午夜自主起居节律、开放抽屉三层愿望五幕推进与不重复季节轮回、荒地随天长出集市或阅读亭、50k 预算前检与 37 项手机互动，并延续免选风貌全随机世界、便携旅行箱与本机完整快照备份。
               </p>
               <div class="evo-cols">
                 <div class="evo-mini-card">
@@ -1553,12 +1556,12 @@
                   <p>不想帮的杂活干脆拒绝不滑跪；按日程隔几小时异步回信，包袋支持 3 层嵌套与茶凉、雨湿晕字物态。</p>
                 </div>
                 <div class="evo-mini-card">
-                  <h4>双层回忆灯与无损旅行箱</h4>
-                  <p>双层回忆灯保护原稿零篡改；<code>.nyairo-suitcase.zip</code> 连同专属世界切片与迁移损耗清单打包迁居。</p>
+                  <h4>双层回忆灯、便携旅行箱与本机完整快照</h4>
+                  <p>双层回忆灯保护原稿零篡改；<code>.nyairo-suitcase.zip</code> 导出脱敏选择性切片与迁移损失清单，全量备份使用本机完整快照（<code>.tar.gz</code>）。</p>
                 </div>
               </div>
               <div class="evo-honest-bar">
-                <strong>当前边界说明：</strong>v1.1.0 为正式稳定版，全随机专属世界、街区点单、异步回信、无损旅行箱与 Windows 桌面端均已实装跑通；原生 macOS 桌面安装包（<code>.dmg</code>）与跨季节长线街坊演化尚未实现，详见 <a href="docs/changelog/#changelog-v1-1-0">v1.1.0 更新说明</a>。
+                <strong>当前边界说明：</strong>v1.1.0 为正式稳定版，全随机专属世界、街区点单、异步回信、便携旅行箱与 Windows 桌面端均已实装跑通；原生 macOS 桌面安装包（<code>.dmg</code>）与跨季节长线街坊演化尚未实现，详见 <a href="docs/changelog/#changelog-v1-1-0">v1.1.0 更新说明</a>。
               </div>
             </div>
 
@@ -1569,7 +1572,7 @@
                 <span class="font-mono" style="font-size:0.76rem;color:var(--muted);">06 / 06</span>
               </div>
               <h3 class="evo-heading">四季风物演化、原生多桌面平台与长期模型解耦</h3>
-              <p class="evo-summary">在已落地的全随机专属世界与无损旅行箱基础上，后续将继续打磨跨季节的自然风物变迁、更省心的新设备一键还原向导，以及跨底层大模型的长久记忆兼容。</p>
+              <p class="evo-summary">在已落地的全随机专属世界、便携旅行箱与本机完整快照基础上，后续将继续打磨跨季节的自然风物变迁、更省心的新设备一键还原向导，以及跨底层大模型的长久记忆兼容。</p>
               <div class="evo-cols">
                 <div class="evo-mini-card"><h4>四季节气与街坊长线叙事</h4><p>规划中：让街区草木、店铺时令菜单与邻里小事随真实月份自然更替，留下跨季度的共同生活痕迹。</p></div>
                 <div class="evo-mini-card"><h4>原生 macOS 客户端与一键安家</h4><p>规划中：补齐 macOS 原生桌面端安装包，支持在新电脑双击拖入旅行箱即自动恢复专属小镇与全部设置。</p></div>
@@ -1714,7 +1717,7 @@
                 <span class="faq-icon" aria-hidden="true"></span>
               </summary>
               <div class="faq-a">
-                不会。nyairo 官方没有集中式云端后台，你的 <code>SOUL.md</code> 人设、完整会话数据库、长期记忆与文稿全部保存在你本机的 <code>~/.nyairo</code> 目录里。日常联网仅发生在你主动配置的模型 API 接口与微信 / Telegram 消息通道之间，详见 <a href="#privacy">隐私与数据边界</a>。
+                不会。nyairo 官方没有集中式云端后台，你的 <code>SOUL.md</code> 人设、完整会话数据库、长期记忆与文稿全部保存在你本机档案目录里（命令行默认 <code>~/.nyairo</code>，桌面端默认 <code>~/.nyairo-rc1</code> 与 <code>~/.nyairo-day</code>）。日常联网仅发生在你主动配置的模型 API 接口与微信 / Telegram 消息通道之间，详见 <a href="#privacy">隐私与数据边界</a>。
               </div>
             </details>
 
@@ -1724,7 +1727,7 @@
                 <span class="faq-icon" aria-hidden="true"></span>
               </summary>
               <div class="faq-a">
-                随包内置 7 套不同地貌的世界包（如海滨「凪浦」、温泉镇「汤川」、田园「穗村」、生活街区「栞泽」等），同时在桌面端「街区 → 全随机生成专属世界」支持免选模板一键混搭 6 类地貌与 4 种异构街网生成只属于你们的小镇，也可按 4 种风貌加自定义种子生成并热切换。内置单机地图编辑器可随时画墙、开门、摆家具，导出旅行箱时也会把专属世界切片一并打包带走。
+                随包内置 7 套不同地貌的世界包（如海滨「凪浦」、温泉镇「汤川」、田园「穗村」、生活街区「栞泽」等），同时在桌面端「街区 → 全随机生成专属世界」支持免选模板一键混搭 6 类地貌与 4 种异构街网生成只属于你们的小镇，也可按 4 种风貌加自定义种子生成并热切换。内置单机地图编辑器可随时画墙、开门、摆家具，导出便携旅行箱时也会把专属世界切片一并打包带走。
               </div>
             </details>
           </div>
@@ -1756,7 +1759,7 @@
                 <span class="faq-icon" aria-hidden="true"></span>
               </summary>
               <div class="faq-a">
-                不会。nyairo 把只读程序目录与个人数据目录严格分开存放：卸载 Windows 桌面端只会清理界面程序与自启项，WSL 里的 <code>~/.nyairo</code> 记忆库原封不动保留；命令行升级万一遇到问题，也能用 <code>nyairo update --rollback</code> 一键退回上一版且不丢新聊的记录。
+                不会。nyairo 把只读程序目录与个人数据目录严格分开存放：卸载 Windows 桌面端只会清理界面程序与自启项，WSL 里的个人档案与记忆库（默认 <code>~/.nyairo-rc1</code> 与 <code>~/.nyairo-day</code>）原封不动保留；命令行升级万一遇到问题，也能用 <code>nyairo update --rollback</code> 一键退回上一版且不丢新聊的记录。
               </div>
             </details>
           </div>

@@ -486,33 +486,35 @@
 <div class="table-scroll"><table class="doc-table">
 <thead><tr><th scope="col">路径</th><th scope="col">里面存的是什么</th><th scope="col">备份建议</th></tr></thead>
 <tbody>
-<tr><td><code>~/.nyairo</code></td><td>人设 <code>SOUL.md</code>、模型与平台配置、聊天会话、长期记忆 SQLite 库、生活状态与回执</td><td><strong>核心个人数据，必须整目录备份</strong></td></tr>
-<tr><td><code>~/.local/share/nyairo</code></td><td>各版本只读程序源码、配套 Hermes 与 Python 虚拟环境</td><td>无需备份，重装或升级可随时重建</td></tr>
+<tr><td><code>~/.nyairo</code>（Linux/CLI）<br><code>~/.nyairo-rc1</code> + <code>~/.nyairo-day</code>（桌面端默认）</td><td>人设 <code>SOUL.md</code>、模型与平台配置、聊天会话、Native M0 记忆 SQLite 库、日常与小镇世界状态</td><td><strong>核心个人数据，必须完整备份（桌面端使用「本地完整快照备份」）</strong></td></tr>
+<tr><td><code>~/.local/share/nyairo</code>（桌面端默认 <code>~/nyairo-v051</code>）</td><td>各版本只读程序源码、配套 Hermes 与 Python 虚拟环境</td><td>无需备份，重装或升级可随时重建</td></tr>
 <tr><td><code>~/.local/state/nyairo</code></td><td>当前激活版本号与安装状态记录（<code>install.json</code>）</td><td>重装时自动生成，可选备份</td></tr>
 <tr><td><code>%LOCALAPPDATA%\Programs\nyairo</code></td><td>Windows 原生桌面客户端界面程序（仅 Windows）</td><td>无需备份，重装安装包即可</td></tr>
 <tr><td><code>%LOCALAPPDATA%\nyairo</code></td><td>Windows 桌面端本地指向配置（<code>config.json</code>）与界面运行日志（<code>desktop.log</code>）</td><td>重装时保留可自动认回原实例</td></tr>
 </tbody>
 </table></div>
-<p>注意：<code>~/.nyairo</code> 里包含你的 API Key、平台绑定凭证与全部私人对话，打出来的备份压缩包请妥善保存在你自己的私人硬盘里，不要上传到公开网盘或代码仓库。</p>
+<p>注意：个人数据目录里包含你的 API Key、平台绑定凭证与全部私人对话，打出来的备份压缩包请妥善保存在你自己的私人硬盘里，不要上传到公开网盘或代码仓库。</p>
 
 <h2 id="data-section-1">正确的停机备份方法</h2>
-<p>因为底层使用的是 SQLite 数据库，<strong>备份前请先关掉正在运行的聊天窗口、桌面端后台网关或 systemd 服务</strong>。如果在程序还在持续往数据库写东西的时候直接单拷一个 <code>.db</code> 文件，很容易漏掉还没合并进主库的临时日志（WAL），导致恢复出来缺数据甚至损坏。</p>
-<p>确认没有后台进程在跑之后，执行整目录打包并锁紧文件权限：</p>
-<div class="code-block"><div class="code-header"><span>bash</span><button class="copy-btn" type="button">复制</button></div><pre><code>mkdir -p "$HOME/nyairo-backups"
-chmod 700 "$HOME/nyairo-backups"
-bkp="$HOME/nyairo-backups/nyairo-data-$(date +%Y%m%d-%H%M%S).tar.gz"
+<p>因为底层使用的是 SQLite 数据库，<strong>备份前请先关掉正在运行的聊天窗口、桌面端后台网关或 systemd 服务</strong>（或在桌面端「设置 → 环境与诊断」点击「立即新建备份」，它会在打包前协调暂停托管后台服务并对 SQLite 做一致快照，且不包含 API 密钥）。如果在程序还在持续往数据库写东西的时候直接单拷一个 <code>.db</code> 文件，很容易漏掉还没合并进主库的临时日志（WAL），导致恢复出来缺数据甚至损坏。</p>
+<p>确认没有后台进程在跑之后，按你使用的安装方式执行整目录打包并锁紧文件权限（<strong>若修改过默认位置，请以桌面端「设置 → 环境与诊断」显示的实际 <code>chat_profile</code> 与 <code>day_root</code> 路径为准</strong>；注意桌面端内置「立即新建备份」生成的 <code>.tar.gz</code> 会排除 <code>.env</code> / <code>config.yaml</code> 等凭据，跨机恢复后需重填 API 与通道密钥，而下方手动打包整个目录会包含本机密钥）：</p>
+<div class="code-block"><div class="code-header"><span>bash（Linux / WSL 命令行默认路径）</span><button class="copy-btn" type="button">复制</button></div><pre><code>mkdir -p "$HOME/nyairo-backups" &amp;&amp; chmod 700 "$HOME/nyairo-backups"
+bkp="$HOME/nyairo-backups/nyairo-cli-$(date +%Y%m%d-%H%M%S).tar.gz"
 tar -czf "$bkp" -C "$HOME" .nyairo
-chmod 600 "$bkp"
-tar -tzf "$bkp" &gt;/dev/null &amp;&amp; echo "备份包完整性检查通过：$bkp"</code></pre></div>
+chmod 600 "$bkp" &amp;&amp; tar -tzf "$bkp" &gt;/dev/null &amp;&amp; echo "CLI 备份包完整性检查通过：$bkp"</code></pre></div>
+<div class="code-block"><div class="code-header"><span>bash（Windows 桌面端 WSL 默认双目录）</span><button class="copy-btn" type="button">复制</button></div><pre><code>mkdir -p "$HOME/nyairo-backups" &amp;&amp; chmod 700 "$HOME/nyairo-backups"
+bkp="$HOME/nyairo-backups/nyairo-desktop-$(date +%Y%m%d-%H%M%S).tar.gz"
+tar -czf "$bkp" -C "$HOME" .nyairo-rc1 .nyairo-day
+chmod 600 "$bkp" &amp;&amp; tar -tzf "$bkp" &gt;/dev/null &amp;&amp; echo "桌面端备份包完整性检查通过：$bkp"</code></pre></div>
 
 <h2 id="data-section-2">现阶段换新电脑怎么迁数据</h2>
-<p>当前 <code>v1.1.0</code> 已支持导出自动剥离 API 密钥与本机路径的无损搬家旅行箱（<code>.nyairo-suitcase.zip</code>）：在桌面端打开「<strong>设置 → 环境与诊断</strong>」（或总览页「迁居旅行箱」卡片），点击「<strong>导出便携旅行箱 (.nyairo-suitcase.zip)</strong>」，程序会将双层回忆灯账本、随笔作品、起居进度<strong>连同当前自定义/随机世界切片与一份透明的「迁移损失清单」整套打包带走</strong>；换到新电脑装好后，在同一入口点击「<strong>选择旅行箱文件导入恢复</strong>」（自动执行双步安全预检）并重填模型密钥即可。</p>
+<p>当前 <code>v1.1.0</code> 区分两种迁移/备份入口：<strong>便携旅行箱（<code>.nyairo-suitcase.zip</code>）</strong>在桌面端「<strong>设置 → 环境与诊断</strong>」导出，自动剥离 API 密钥与本机路径，带走 <code>SOUL.md</code> 与选择性生活/世界切片及迁移损失清单，但<strong>不包含</strong>完整聊天数据库与 Native M0 原始记忆库；若需要完整迁移全部聊天记录与原始记忆，请使用桌面端「本地完整快照备份（<code>.tar.gz</code>）」（排除凭据，新机需重填 API Key 与通道配置）或下方手动整目录拷贝。</p>
 <p>如果你想连同本机密钥文件与网关白名单做底层整目录拷贝迁移，也可以按下面四步手动迁过去：</p>
 <ol>
-<li>在<strong>旧电脑</strong>上彻底退出 nyairo 和网关进程，按上面的命令把 <code>~/.nyairo</code> 打包成 <code>.tar.gz</code>；</li>
-<li>在<strong>新电脑</strong>上先装好相同版本（<code>v1.1.0</code>）的 nyairo，先不要启动网关；</li>
-<li>通过 U 盘或局域网把备份包传到新电脑（WSL 环境），解压覆盖到新电脑的 <code>~/.nyairo</code>；</li>
-<li><strong>检查路径差异</strong>：如果新旧电脑的 Linux 用户名不一样（比如旧电脑叫 <code>alice</code>、新电脑叫 <code>bob</code>），打开 <code>~/.nyairo/chiyo/config.json</code> 和 <code>~/.nyairo/config.yaml</code> 看一眼，把里面写死了旧用户名绝对路径（如 <code>/home/alice/...</code>）的地方改成新用户名路径，最后再启动程序（千万不要两台电脑同时挂着同一个 Telegram Token 在线）。</li>
+<li>在<strong>旧电脑</strong>上彻底退出 nyairo 和网关进程，按上面的命令把实际个人目录（CLI 为 <code>~/.nyairo</code>；桌面端默认为 <code>~/.nyairo-rc1</code> 与 <code>~/.nyairo-day</code>，自定义目录请以界面显示为准）打包成 <code>.tar.gz</code>；</li>
+<li>在<strong>新电脑</strong>上先装好相同版本的 nyairo，先不要启动网关；</li>
+<li>通过 U 盘或局域网把备份包传到新电脑（WSL 环境），解压覆盖到新电脑对应的实际目录；</li>
+<li><strong>检查路径差异</strong>：如果新旧电脑的 Linux 用户名不一样（比如旧电脑叫 <code>alice</code>、新电脑叫 <code>bob</code>），打开实际档案目录里的 <code>chiyo/config.json</code> 和 <code>config.yaml</code>（CLI 在 <code>~/.nyairo/</code>，桌面端默认在 <code>~/.nyairo-rc1/</code>）看一眼，把里面写死了旧用户名绝对路径（如 <code>/home/alice/...</code>）的地方改成新用户名路径；若使用桌面端内置 <code>.tar.gz</code> 恢复到新电脑，则需重新填写模型 API Key 与通道配置，最后再启动程序（千万不要两台电脑同时挂着同一个 Telegram Token 在线）。</li>
 </ol>
 
 <h2 id="data-uninstall">如何干净卸载（保留记忆 vs 彻底清除）</h2>

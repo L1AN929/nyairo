@@ -154,7 +154,7 @@
             "name": "Will updating or uninstalling the desktop app erase my companion's memories?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "No. Read-only application binaries and personal ~/.nyairo data are strictly separated. Uninstalling the Windows client leaves your memory database untouched, CLI updates support nyairo update --rollback, and .nyairo-suitcase.zip lets you migrate everything losslessly with API keys stripped."
+              "text": "No. Read-only application binaries and personal data directories (~/.nyairo for CLI or ~/.nyairo-rc1 + ~/.nyairo-day defaults in WSL 2 for Desktop) are strictly separated. Uninstalling the Windows client leaves your memory database untouched, CLI updates support nyairo update --rollback, desktop full-snapshot .tar.gz archives back up full profile and world directories (excluding credentials such as .env/config.yaml), and .nyairo-suitcase.zip exports selective desensitized slices plus SOUL.md and a migration loss manifest."
             }
           }
         ]
@@ -1671,7 +1671,7 @@
       }
     }
   </style>
-  <link rel="stylesheet" href="../collage.css?v=20261206-v110-1">
+  <link rel="stylesheet" href="../collage.css?v=20261212-v110-2">
 </head>
 <body class="ny-clean-home ny-lang-en">
   <a href="#main-focus" id="skip-to-main" class="skip-link">Skip to main content</a>
@@ -1938,12 +1938,15 @@
                 <span>Download for Windows v1.1.0</span>
                 <span class="hero-btn-meta font-mono">6.3 MB</span>
               </a>
+              <a href="#en-tryout" class="hero-secondary-btn hero-tryout-btn">
+                <span>30s Live Tryout</span>
+              </a>
               <a href="#en-downloads" class="hero-secondary-btn">
                 <span>All Install Options</span>
               </a>
             </div>
 
-            <p class="hero-meta-line">Version 1.1.0 · 6.3 MB No-Admin · Apache-2.0 Open Source · Windows 10/11 (WSL2, guided setup) &amp; Linux</p>
+            <p class="hero-meta-line">v1.1.0 · 6.3 MB · Apache-2.0 Open Source · Windows 10/11 (WSL2) &amp; Linux</p>
 
             <div class="hero-spec-rail" aria-label="Core architecture pillars">
               <div class="hero-spec-item">
@@ -2491,11 +2494,11 @@
                 <h3>Procedural Worlds &amp; Portable Suitcase</h3>
                 <a href="docs/?doc=world-editor" class="cap-where-link">Editor Docs →</a>
               </div>
-              <p class="cap-card-desc">Synthesize a one-click template-free procedural exclusive world or sculpt custom rooms offline, and pack memories, world state, and <code>SOUL.md</code> into a key-stripped <code>.nyairo-suitcase.zip</code> archive.</p>
+              <p class="cap-card-desc">Synthesize a one-click template-free procedural exclusive world or sculpt custom rooms offline, and export selective desensitized life/world slices, <code>SOUL.md</code>, and a migration loss manifest into a key-stripped <code>.nyairo-suitcase.zip</code> archive (for full chat DB and raw M0 memory backup, use a local full-snapshot archive).</p>
               <div class="cap-chips">
                 <span class="cap-chip">Template-free procedural world</span>
                 <span class="cap-chip">Offline visual room editor</span>
-                <span class="cap-chip">Lossless .nyairo-suitcase.zip</span>
+                <span class="cap-chip">Selective .nyairo-suitcase.zip</span>
               </div>
             </div>
           </article>
@@ -2952,7 +2955,7 @@ Verify ~/.local/state/nyairo/install.json shows v1.1.0, run scripts/verify_manif
                 <span class="faq-icon" aria-hidden="true"></span>
               </summary>
               <div class="faq-a">
-                No. Read-only application binaries and personal <code>~/.nyairo</code> data are strictly separated. Uninstalling the Windows desktop client never touches your memory database in WSL 2, CLI upgrades support <code>nyairo update --rollback</code>, and <code>.nyairo-suitcase.zip</code> lets you pack and migrate your entire world and memories losslessly with API keys stripped.
+                No. Read-only application binaries and personal data directories (<code>~/.nyairo</code> for CLI, or <code>~/.nyairo-rc1</code> + <code>~/.nyairo-day</code> defaults in WSL 2 for the desktop app) are strictly separated. Uninstalling the Windows desktop client never touches your memory database in WSL 2, CLI upgrades support <code>nyairo update --rollback</code>, desktop full-snapshot <code>.tar.gz</code> archives cover full profile and day state (excluding credentials), and <code>.nyairo-suitcase.zip</code> exports selective desensitized life/world slices plus <code>SOUL.md</code> with a migration loss manifest.
               </div>
             </details>
           </div>
