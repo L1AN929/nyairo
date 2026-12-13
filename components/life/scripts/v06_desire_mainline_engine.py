@@ -1178,7 +1178,7 @@ def select_non_repeating_theme(
     preferred_theme_id: Optional[str] = None,
     seed_hint: str = "",
 ) -> tuple[str, bool]:
-    """Deterministically select a preset theme without repeating prior seasons."""
+    """Deterministically select a preset theme without repeating prior seasons while pool lasts."""
     used_clean = [str(t).strip() for t in used_themes if isinstance(t, str) and str(t).strip()]
     used_set = set(used_clean)
     last_theme = used_clean[-1] if used_clean else None
@@ -1198,7 +1198,8 @@ def select_non_repeating_theme(
         if unused:
             return unused[0], True
         alt = [tid for tid in PRESET_THEME_ORDER if tid != last_theme]
-        return (alt[0] if alt else pref), True
+        selected = alt[0] if alt else pref
+        return selected, (selected != pref)
 
     unused_pool = [tid for tid in PRESET_THEME_ORDER if tid not in used_set]
     if unused_pool:
@@ -1372,6 +1373,8 @@ def _create_season_record(
     monologue_shared: bool,
     carried_echoes: Sequence[Mapping[str, Any]],
     theme_rotated: bool,
+    theme_pool_exhausted: bool = False,
+    theme_reused: bool = False,
     now_str: str,
 ) -> dict[str, Any]:
     act_id = MAINLINE_ACTS[0]
@@ -1434,7 +1437,9 @@ def _create_season_record(
         "theme_id": "custom_seed" if is_custom_seed and theme_id == "custom_seed" else theme_id,
         "preset_base_theme_id": str(preset["theme_id"]),
         "seed_mode": "custom" if is_custom_seed else "preset",
-        "theme_rotated_non_repeating": bool(theme_rotated),
+        "theme_rotated_non_repeating": bool(theme_rotated) and not bool(theme_reused),
+        "theme_pool_exhausted": bool(theme_pool_exhausted),
+        "theme_reused": bool(theme_reused),
         "title_cn": title_cn,
         "shared": bool(shared),
         "status": "active",
@@ -1564,6 +1569,8 @@ def _build_next_season_in_state_locked(
     eff_target = int(prev_ledger.get("target_reserve_jpy", DEFAULT_TARGET_RESERVE_JPY))
 
     next_season_idx = int(state.get("season_index", 0)) + 1
+    used_set_before = set(used_themes)
+    theme_pool_exhausted = all(tid in used_set_before for tid in PRESET_THEME_ORDER)
     if theme_id is not None:
         base_tid, rotated = select_non_repeating_theme(
             used_themes,
@@ -1575,6 +1582,8 @@ def _build_next_season_in_state_locked(
             used_themes,
             seed_hint=f"s{next_season_idx}|{now_str}",
         )
+    theme_reused = base_tid in used_set_before
+    eff_rotated_non_repeating = bool(rotated) and not theme_reused
     preset = PRESET_AMBITION_THEMES[base_tid]
     next_season_rec = _create_season_record(
         croot,
@@ -1594,7 +1603,9 @@ def _build_next_season_in_state_locked(
         private_monologue_cn=private_monologue_cn,
         monologue_shared=bool(monologue_shared),
         carried_echoes=carried_echoes,
-        theme_rotated=rotated,
+        theme_rotated=eff_rotated_non_repeating,
+        theme_pool_exhausted=theme_pool_exhausted,
+        theme_reused=theme_reused,
         now_str=now_str,
     )
     if base_tid not in used_themes:
@@ -1616,7 +1627,9 @@ def _build_next_season_in_state_locked(
         "theme_id": next_season_rec["theme_id"],
         "preset_base_theme_id": base_tid,
         "seed_mode": next_season_rec["seed_mode"],
-        "theme_rotated_non_repeating": rotated,
+        "theme_rotated_non_repeating": eff_rotated_non_repeating,
+        "theme_pool_exhausted": theme_pool_exhausted,
+        "theme_reused": theme_reused,
         "current_act": next_season_rec["current_act"],
         "open_drawer": copy.deepcopy(next_season_rec["open_drawer"]),
         "carried_echoes_count": len(next_season_rec["carried_echoes"]),
@@ -1774,9 +1787,14 @@ def ignite_desire_mainline(
                 used_themes.append(prev_tid)
 
         next_season_idx = int(state.get("season_index", 0)) + 1
+        used_set_before = set(used_themes)
+        theme_pool_exhausted = all(tid in used_set_before for tid in PRESET_THEME_ORDER)
 
         if theme_id == "custom_seed" and has_custom:
-            base_tid, rotated = select_non_repeating_theme(used_themes, seed_hint=f"s{next_season_idx}|{now_str}")
+            base_tid, rotated = select_non_repeating_theme(
+                used_themes,
+                seed_hint=f"s{next_season_idx}|{now_str}",
+            )
             eff_theme_id = "custom_seed"
         elif theme_id is not None:
             base_tid, rotated = select_non_repeating_theme(
@@ -1786,9 +1804,14 @@ def ignite_desire_mainline(
             )
             eff_theme_id = base_tid
         else:
-            base_tid, rotated = select_non_repeating_theme(used_themes, seed_hint=f"s{next_season_idx}|{now_str}")
+            base_tid, rotated = select_non_repeating_theme(
+                used_themes,
+                seed_hint=f"s{next_season_idx}|{now_str}",
+            )
             eff_theme_id = "custom_seed" if has_custom else base_tid
 
+        theme_reused = (not has_custom) and (base_tid in used_set_before)
+        eff_rotated = bool(rotated) and not theme_reused
         preset = PRESET_AMBITION_THEMES[base_tid]
         season_rec = _create_season_record(
             croot,
@@ -1808,7 +1831,9 @@ def ignite_desire_mainline(
             private_monologue_cn=private_monologue_cn,
             monologue_shared=monologue_shared,
             carried_echoes=carried_echoes,
-            theme_rotated=rotated,
+            theme_rotated=eff_rotated,
+            theme_pool_exhausted=theme_pool_exhausted,
+            theme_reused=theme_reused,
             now_str=now_str,
         )
 
@@ -1831,7 +1856,9 @@ def ignite_desire_mainline(
             "theme_id": season_rec["theme_id"],
             "preset_base_theme_id": base_tid,
             "seed_mode": season_rec["seed_mode"],
-            "theme_rotated_non_repeating": rotated,
+            "theme_rotated_non_repeating": eff_rotated,
+            "theme_pool_exhausted": theme_pool_exhausted,
+            "theme_reused": theme_reused,
             "current_act": season_rec["current_act"],
             "open_drawer": copy.deepcopy(season_rec["open_drawer"]),
             "carried_echoes_count": len(season_rec["carried_echoes"]),
@@ -2312,6 +2339,8 @@ def advance_desire_arc_step(
     share_heirloom: Optional[bool] = None,
     start_next_season: bool = False,
     next_theme_id: Optional[str] = None,
+    verified_evidence: Optional[Mapping[str, Any]] = None,
+    verified_event_ref: Optional[str] = None,
     sync_inner_spark: bool = True,
     operation_key: Optional[str] = None,
     now_iso: Optional[str] = None,
@@ -2396,6 +2425,16 @@ def advance_desire_arc_step(
         else None
     )
 
+    if verified_evidence is not None:
+        if not isinstance(verified_evidence, Mapping):
+            raise V06DesireMainlineError(400, "INVALID_FIELDS", "verified_evidence must be a mapping")
+        scan_forbidden_identity_keys(verified_evidence)
+    clean_verified_ref = (
+        sanitize_custom_desire_text(verified_event_ref, field_name="verified_event_ref", max_len=96)
+        if verified_event_ref is not None
+        else None
+    )
+
     _, now_str = _resolve_now_dt(now_iso, strict=True)
     croot, path, unsafe_reason = validate_safe_mainline_path(day_root)
     if unsafe_reason is not None:
@@ -2416,6 +2455,7 @@ def advance_desire_arc_step(
         "heirloom_title_cn": clean_heirloom_title,
         "start_next_season": start_next_season,
         "next_theme_id": next_theme_id,
+        "verified_event_ref": clean_verified_ref,
     }
 
     # Pre-lock zero-write check: idempotent replay FIRST, then existence/culminated/forget-barrier checks
@@ -2532,18 +2572,28 @@ def advance_desire_arc_step(
                 now_str=now_str,
             )
 
+            has_explicit_evidence = bool(
+                clean_verified_ref
+                or (isinstance(verified_evidence, Mapping) and bool(verified_evidence))
+            )
+
             transitioned = False
+            step_grounded = True
+            step_mode = "grounded"
             summary_cn = clean_step_note or ""
 
             if prev_act == "act_1_spark_and_temptation":
-                collision_done = int(ledger.get("temptation_collisions_count", 0)) >= 1
+                collision_history = ledger.get("history")
+                collision_done = (
+                    int(ledger.get("temptation_collisions_count", 0)) >= 1
+                    and isinstance(collision_history, list)
+                    and len(collision_history) >= 1
+                )
                 cur_step = int(season.get("act_step", 1))
                 if collision_done or cur_step >= int(season.get("act_target_steps", 2)):
-                    if not collision_done:
-                        ledger["temptation_collisions_count"] = 1
-                        ledger["restraint_count"] = int(ledger.get("restraint_count", 0)) + 1
-                        ledger["first_collision_outcome"] = "restraint"
-                        ledger["last_outcome"] = "restraint"
+                    if not (collision_done or has_explicit_evidence):
+                        step_grounded = False
+                        step_mode = "story_template"
                     season["acts_completed"] = list(dict.fromkeys([*season.get("acts_completed", []), prev_act]))
                     season["current_act"] = "act_2_keeper_obsession_and_rivalry"
                     season["act_index"] = 2
@@ -2551,31 +2601,53 @@ def advance_desire_arc_step(
                     season["act_step"] = 0
                     season["act_target_steps"] = 2
                     transitioned = True
-                    summary_cn = summary_cn or f"稳住初念与零钱罐分寸，带着构想迈入第二幕：准备去找{keeper_link['keeper_name_cn']}切磋。"
+                    if collision_done or has_explicit_evidence:
+                        summary_cn = summary_cn or f"稳住初念与零钱罐分寸，带着构想迈入第二幕：准备去找{keeper_link['keeper_name_cn']}切磋。"
+                    else:
+                        summary_cn = summary_cn or f"按故事模板推进至第二幕（尚未经历真实诱惑检验），准备去找{keeper_link['keeper_name_cn']}聊聊。"
                 else:
+                    step_grounded = has_explicit_evidence
+                    step_mode = "grounded" if has_explicit_evidence else "story_template"
                     season["act_step"] = cur_step + 1
-                    summary_cn = summary_cn or "理清了第一幕起步工具清单，路过街角橱窗时正碰上第一波香气诱惑。"
+                    summary_cn = summary_cn or "理清了第一幕起步工具清单，正准备迎接街角橱窗前的第一波考验。"
 
             elif prev_act == "act_2_keeper_obsession_and_rivalry":
                 eff_kid = clean_keeper_id if clean_keeper_id is not None else str(keeper_link.get("keeper_id") or "uncle_zhou")
                 kinfo = _read_town_keeper_familiarity_zero_write(croot, eff_kid)
+                prev_unlocked = bool(keeper_link.get("keeper_obsession_unlocked", False))
+                prev_clue = bool(keeper_link.get("keeper_obsession_clue_found", False))
+                prev_favor_cnt = int(keeper_link.get("last_verified_favor_count", 0))
+                cur_favor_cnt = int(kinfo.get("favor_count", 0))
+                town_keeper_evidence = (
+                    (bool(kinfo.get("keeper_obsession_unlocked", False)) and not prev_unlocked)
+                    or (bool(kinfo.get("keeper_obsession_clue_found", False)) and not prev_clue)
+                    or (cur_favor_cnt > prev_favor_cnt)
+                )
                 keeper_link["keeper_id"] = eff_kid
                 keeper_link["keeper_name_cn"] = kinfo["keeper_name_cn"]
                 keeper_link["familiarity_tier"] = kinfo["familiarity_tier"]
+                keeper_link["last_verified_favor_count"] = max(prev_favor_cnt, cur_favor_cnt)
                 keeper_link["keeper_obsession_unlocked"] = bool(
-                    keeper_link.get("keeper_obsession_unlocked", False) or kinfo.get("keeper_obsession_unlocked", False)
+                    prev_unlocked or kinfo.get("keeper_obsession_unlocked", False)
                 )
                 keeper_link["keeper_obsession_clue_found"] = bool(
-                    keeper_link.get("keeper_obsession_clue_found", False) or kinfo.get("keeper_obsession_clue_found", False)
+                    prev_clue or kinfo.get("keeper_obsession_clue_found", False)
                 )
                 if clean_rivalry_stance is not None:
                     keeper_link["rivalry_stance"] = clean_rivalry_stance
 
-                keeper_link["exchange_count"] = int(keeper_link.get("exchange_count", 0)) + 1
+                has_real_exchange = bool(has_explicit_evidence or town_keeper_evidence)
+                if has_real_exchange:
+                    keeper_link["exchange_count"] = int(keeper_link.get("exchange_count", 0)) + 1
+                    note_line = clean_step_note or f"与{keeper_link['keeper_name_cn']}围绕「{keeper_link['obsession_topic_cn'][:24]}」切磋交流（已核实小镇记录）。"
+                    keeper_link["notes"] = (list(keeper_link.get("notes") or []) + [note_line])[-8:]
+                else:
+                    step_grounded = False
+                    step_mode = "story_template"
+                    note_line = clean_step_note or f"按故事模板推进第二幕（暂未核实与{keeper_link['keeper_name_cn']}的真实切磋或小镇委托事件）。"
+
                 keeper_link["progress_steps"] = int(keeper_link.get("progress_steps", 0)) + 1
                 season["act_step"] = keeper_link["progress_steps"]
-                note_line = clean_step_note or f"与{keeper_link['keeper_name_cn']}围绕「{keeper_link['obsession_topic_cn'][:24]}」认真较劲切磋了一回。"
-                keeper_link["notes"] = (list(keeper_link.get("notes") or []) + [note_line])[-8:]
 
                 if keeper_link["progress_steps"] >= int(keeper_link.get("target_steps", 2)):
                     season["acts_completed"] = list(dict.fromkeys([*season.get("acts_completed", []), prev_act]))
@@ -2585,12 +2657,12 @@ def advance_desire_arc_step(
                     season["act_step"] = 0
                     season["act_target_steps"] = 2
                     bottleneck["bottleneck_active"] = True
-                    bottleneck["crumpled_draft_count"] = max(1, int(bottleneck.get("crumpled_draft_count", 0)) + 1)
-                    bottleneck["patience_level"] = 0.48
                     bottleneck["recovery_stage"] = "stuck"
-                    ledger["mood_tension"] = round(min(1.0, float(ledger.get("mood_tension", 0.18)) + 0.12), 4)
                     transitioned = True
-                    summary_cn = clean_step_note or f"从{keeper_link['keeper_name_cn']}那儿学到真章，回到桌前深挖细节时却一头撞上了第三幕瓶颈。"
+                    if has_real_exchange or int(keeper_link.get("exchange_count", 0)) > 0:
+                        summary_cn = clean_step_note or f"从{keeper_link['keeper_name_cn']}那儿学到真章，回到桌前深挖细节时一头撞上了第三幕瓶颈。"
+                    else:
+                        summary_cn = clean_step_note or f"按故事模板进入第三幕瓶颈（第二幕尚未核实与{keeper_link['keeper_name_cn']}的实际切磋）。"
                 else:
                     summary_cn = note_line
 
@@ -2600,26 +2672,40 @@ def advance_desire_arc_step(
                 added_sheets = (
                     int(crumpled_sheets_added)
                     if crumpled_sheets_added is not None
-                    else (2 if cur_step == 1 else 0)
+                    else 0
                 )
-                bottleneck["crumpled_draft_count"] = int(bottleneck.get("crumpled_draft_count", 1)) + added_sheets
-                p_delta = float(patience_delta) if patience_delta is not None else (0.20 if cur_step == 1 else 0.18)
+                bottleneck["crumpled_draft_count"] = int(bottleneck.get("crumpled_draft_count", 0)) + added_sheets
+                p_delta = float(patience_delta) if patience_delta is not None else 0.0
                 bottleneck["patience_level"] = round(
-                    max(0.0, min(1.0, float(bottleneck.get("patience_level", 0.48)) + p_delta)),
+                    max(0.0, min(1.0, float(bottleneck.get("patience_level", 0.65)) + p_delta)),
                     4,
                 )
+                step_grounded = bool(has_explicit_evidence or added_sheets > 0 or patience_delta is not None)
+                step_mode = "grounded" if step_grounded else "story_template"
 
-                force_breakthrough = recovery_action == "breakthrough" and bottleneck["crumpled_draft_count"] >= 1
+                # The chapter counter is not evidence that a problem was solved.
+                # Explicit action inputs retain the existing subject trust boundary.
+                force_breakthrough = recovery_action == "breakthrough" and (
+                    bottleneck["crumpled_draft_count"] >= 1 or has_explicit_evidence
+                )
                 if cur_step >= int(season.get("act_target_steps", 2)) or force_breakthrough:
-                    bottleneck["bottleneck_active"] = False
-                    bottleneck["recovery_stage"] = "breakthrough"
-                    bottleneck["patience_level"] = max(0.78, float(bottleneck["patience_level"]))
-                    bottleneck["breakthrough_note_cn"] = (
-                        clean_step_note
-                        or f"跨过 {bottleneck['crumpled_draft_count']} 张揉皱废稿的铺垫，终于摸清症结豁然开朗。"
-                    )
-                    ledger["grit_level"] = round(min(1.0, float(ledger.get("grit_level", 0.62)) + 0.08), 4)
-                    ledger["mood_tension"] = round(max(0.0, float(ledger.get("mood_tension", 0.30)) - 0.14), 4)
+                    if force_breakthrough:
+                        step_grounded = True
+                        step_mode = "grounded"
+                        bottleneck["bottleneck_active"] = False
+                        bottleneck["recovery_stage"] = "breakthrough"
+                        bottleneck["patience_level"] = max(0.78, float(bottleneck["patience_level"]))
+                        bottleneck["breakthrough_note_cn"] = (
+                            clean_step_note
+                            or f"跨过 {bottleneck['crumpled_draft_count']} 张揉皱废稿的铺垫，终于摸清症结豁然开朗。"
+                        )
+                        ledger["grit_level"] = round(min(1.0, float(ledger.get("grit_level", 0.62)) + 0.08), 4)
+                        ledger["mood_tension"] = round(max(0.0, float(ledger.get("mood_tension", 0.30)) - 0.14), 4)
+                        summary_cn = bottleneck["breakthrough_note_cn"]
+                    else:
+                        step_grounded = False
+                        step_mode = "story_template"
+                        summary_cn = clean_step_note or "按故事模板推进至第四幕（第三幕尚未记录实际突破），保留已有草稿与瓶颈事实。"
                     season["acts_completed"] = list(dict.fromkeys([*season.get("acts_completed", []), prev_act]))
                     season["current_act"] = "act_4_secret_exploration_and_territory"
                     season["act_index"] = 4
@@ -2627,16 +2713,25 @@ def advance_desire_arc_step(
                     season["act_step"] = 0
                     season["act_target_steps"] = 2
                     transitioned = True
-                    summary_cn = bottleneck["breakthrough_note_cn"]
                 else:
                     bottleneck["bottleneck_active"] = True
-                    bottleneck["recovery_stage"] = "breathing_space"
+                    if step_grounded:
+                        bottleneck["recovery_stage"] = "breathing_space"
                     summary_cn = (
                         clean_step_note
-                        or f"桌角已攒了 {bottleneck['crumpled_draft_count']} 团揉皱废稿，先泡杯热茶喘口气慢慢找回耐心。"
+                        or (
+                            f"已记录 {bottleneck['crumpled_draft_count']} 张揉皱废稿，暂未记录突破。"
+                            if step_grounded
+                            else "按故事模板停留第三幕（尚未记录新的草稿或实际突破）。"
+                        )
                     )
 
             elif prev_act == "act_4_secret_exploration_and_territory":
+                step_grounded = bool(has_explicit_evidence or any(value is not None for value in (
+                    territory_mode, clean_secret_spot_id, clean_private_secret,
+                    clean_invited_peek, clean_shared_note, corner_shared,
+                )))
+                step_mode = "grounded" if step_grounded else "story_template"
                 cur_step = int(season.get("act_step", 0)) + 1
                 season["act_step"] = cur_step
                 tmode = str(season["territory"]["territory_mode"])
@@ -2649,32 +2744,53 @@ def advance_desire_arc_step(
                     season["act_target_steps"] = 2
                     twist["triggered"] = True
                     twist["resolved"] = False
+                    twist["grounded"] = False
                     transitioned = True
                     summary_cn = (
                         clean_step_note
-                        or f"安顿好角落领地边界（{tmode}），推进至第五幕收官前夕时忽遇临门小波折。"
+                        or (
+                            f"记录角落领地边界（{tmode}），进入第五幕的临门波折故事环节。"
+                            if step_grounded
+                            else "按故事模板推进至第五幕（第四幕尚未记录实际探索或领地协商）。"
+                        )
                     )
                 else:
                     summary_cn = (
                         clean_step_note
-                        or f"在秘密探索地与屋里角落摸索最自在的分寸（当前模式：{tmode}）。"
+                        or (
+                            f"记录秘密探索地与屋里角落的分寸（当前模式：{tmode}）。"
+                            if step_grounded
+                            else "按故事模板停留第四幕（尚未记录实际探索或领地协商）。"
+                        )
                     )
 
             else:  # act_5_culmination_and_new_season
                 twist["triggered"] = True
-                if not bool(twist.get("resolved", False)):
-                    twist["resolved"] = True
-                    twist["resolution_note_cn"] = (
-                        clean_twist_res
-                        or clean_step_note
-                        or f"沉着化解了临门波折：{twist['description_cn'][:48]}"
-                    )
-                    twist["resolved_at"] = now_str
+                if int(season.get("act_step", 0)) < 1 and not bool(twist.get("resolved", False)):
+                    has_twist_evidence = bool(clean_twist_res or has_explicit_evidence)
                     season["act_step"] = 1
-                    ledger["grit_level"] = round(min(1.0, float(ledger.get("grit_level", 0.70)) + 0.08), 4)
-                    ledger["mood_tension"] = round(max(0.0, float(ledger.get("mood_tension", 0.20)) - 0.10), 4)
-                    summary_cn = twist["resolution_note_cn"]
+                    if has_twist_evidence:
+                        twist["resolved"] = True
+                        twist["grounded"] = True
+                        twist["resolution_note_cn"] = clean_twist_res or str(
+                            (verified_evidence or {}).get("note_cn") or clean_verified_ref or "已核实化解临门波折"
+                        )
+                        twist["resolved_at"] = now_str
+                        ledger["grit_level"] = round(min(1.0, float(ledger.get("grit_level", 0.70)) + 0.08), 4)
+                        ledger["mood_tension"] = round(max(0.0, float(ledger.get("mood_tension", 0.20)) - 0.10), 4)
+                        summary_cn = str(twist["resolution_note_cn"])
+                    else:
+                        step_grounded = False
+                        step_mode = "story_template"
+                        twist["resolved"] = False
+                        twist["grounded"] = False
+                        twist["resolution_mode"] = "story_template_unverified"
+                        summary_cn = clean_step_note or f"按故事模板推进第五幕（临门波折尚未记录实际化解动作）：{twist['description_cn'][:48]}"
                 else:
+                    twist_was_resolved = bool(twist.get("resolved", False))
+                    if not twist_was_resolved:
+                        step_grounded = False
+                        step_mode = "story_template"
                     season["act_step"] = 2
                     season["acts_completed"] = list(dict.fromkeys([*season.get("acts_completed", []), prev_act]))
                     milestone_id = _stable_id("mls", season["season_id"], "act_5_culmination", now_str)
@@ -2687,6 +2803,8 @@ def advance_desire_arc_step(
                         "season_index": season["season_index"],
                         "title_cn": milestone_title,
                         "achieved": True,
+                        "grounded": twist_was_resolved,
+                        "progression_mode": "grounded" if twist_was_resolved else "story_template",
                         "achieved_at": now_str,
                         "source_refs": [season["season_id"], milestone_id],
                     }
@@ -2715,6 +2833,7 @@ def advance_desire_arc_step(
                         "crumpled_draft_count": bottleneck["crumpled_draft_count"],
                         "territory_mode": season["territory"]["territory_mode"],
                         "shared": eff_heirloom_shared,
+                        "grounded": twist_was_resolved,
                         "created_at": now_str,
                         "source_refs": [season["season_id"], heirloom_id],
                     }
@@ -2751,7 +2870,11 @@ def advance_desire_arc_step(
                             "heirloom_id": heirloom_id,
                             "keeper_id": keeper_link["keeper_id"],
                             "shared": bool(season.get("shared", True)),
-                            "echo_cn": f"经历过 {bottleneck['crumpled_draft_count']} 张废稿与{keeper_link['keeper_name_cn']}的切磋余韵",
+                            "echo_cn": (
+                                f"经历过 {bottleneck['crumpled_draft_count']} 张废稿与{keeper_link['keeper_name_cn']}的切磋余韵"
+                                if int(keeper_link.get("exchange_count", 0)) > 0
+                                else f"经历过 {bottleneck['crumpled_draft_count']} 张废稿的第五幕尾声"
+                            ),
                             "created_at": now_str,
                             "source_refs": [season["season_id"], keeper_link["keeper_id"]],
                         },
@@ -2780,7 +2903,10 @@ def advance_desire_arc_step(
 
                     resolve_all_spark = True
                     roll_into_next_after_culmination = bool(start_next_season)
-                    summary_cn = clean_step_note or f"跨越临门波折达成第五幕圆满里程碑，结出留物种子「{eff_heirloom_title}」。"
+                    if twist_was_resolved:
+                        summary_cn = clean_step_note or f"跨越临门波折达成第五幕圆满里程碑，结出留物种子「{eff_heirloom_title}」。"
+                    else:
+                        summary_cn = clean_step_note or f"按故事模板完成第五幕收官（临门波折未记录实证化解），生成留物种子「{eff_heirloom_title}」。"
 
             # Mint per-act stable desire_id & update mid_itch text/anchor on act transitions (when still active)
             if transitioned and not bool(season.get("season_completed", False)):
@@ -2845,6 +2971,8 @@ def advance_desire_arc_step(
                         "prev_act": prev_act,
                         "transitioned": transitioned,
                         "kind": "act_culmination" if resolve_all_spark else ("act_transition" if transitioned else "arc_step"),
+                        "grounded": step_grounded,
+                        "progression_mode": step_mode,
                         "summary_cn": summary_cn,
                         "private_monologue_cn": season["private_inner_monologue_cn"],
                         "monologue_shared": bool(season.get("monologue_shared", False)),
@@ -2879,8 +3007,11 @@ def advance_desire_arc_step(
                 "act_index": season["act_index"],
                 "act_step": season["act_step"],
                 "transitioned": transitioned,
+                "grounded": step_grounded,
+                "progression_mode": step_mode,
                 "season_completed": bool(season.get("season_completed", False)),
                 "keeper_progress_steps": keeper_link["progress_steps"],
+                "keeper_exchange_count": int(keeper_link.get("exchange_count", 0)),
                 "keeper_obsession_unlocked": bool(keeper_link.get("keeper_obsession_unlocked", False)),
                 "crumpled_draft_count": bottleneck["crumpled_draft_count"],
                 "recovery_stage": bottleneck["recovery_stage"],

@@ -61,6 +61,14 @@ MAX_RECIPES = 12
 MAX_RECIPE_TITLE = 40
 MAX_RECIPE_MEMO = 240
 MAX_RECIPE_REFERENCE = 6
+#: One concrete "next time" note she leaves after a real cooking attempt.  It is never
+#: generated for her, never inferred from a similar dish name and never a taste claim.
+MAX_RECIPE_ADJUSTMENT = 160
+MAX_RECIPE_SUGGESTION = 160
+MAX_ADJUSTMENT_HISTORY = 8
+MAX_RECEIPT_INGREDIENTS = 8
+ADJUSTMENT_AUTHOR = "her"
+SUGGESTION_AUTHOR = "partner"
 MAX_PLANS = 6
 MAX_PLAN_TITLE = 60
 MAX_PLAN_WINDOW = 40
@@ -546,6 +554,115 @@ def recipe_id_for(author_side: str, title: str) -> str:
     return stable_id("recipe", author_side, _one_line(title, MAX_RECIPE_TITLE))
 
 
+def _clean_adjustment_text(value: Any) -> Optional[str]:
+    """One concrete next-time adjustment, explicit and bounded; never auto-written."""
+
+    if not isinstance(value, str):
+        return None
+    if any(ch in value for ch in ("\x00", "\r")):
+        return None
+    text = " ".join(value.split())[:MAX_RECIPE_ADJUSTMENT]
+    return text or None
+
+
+def _validate_receipt_ref(raw: Any) -> dict[str, Any]:
+    """A reference to a real, already-cooked dish; it never claims a taste."""
+
+    if not isinstance(raw, Mapping):
+        raise ValueError("invalid cooking receipt")
+    dish_id = _one_line(raw.get("dish_object_id"), 120)
+    if not dish_id:
+        raise ValueError("invalid cooking receipt identity")
+    if str(raw.get("cook_state") or "") != "cooked":
+        raise ValueError("receipt is not cooked")
+    ingredients_raw = raw.get("made_from_object_ids")
+    ingredients: list[str] = []
+    if isinstance(ingredients_raw, list):
+        for entry in ingredients_raw:
+            text = _one_line(entry, 80)
+            if text and text not in ingredients:
+                ingredients.append(text)
+    if not ingredients:
+        raise ValueError("receipt has no real source")
+    return {
+        "dish_object_id": dish_id,
+        "dish_label_cn": _one_line(raw.get("dish_label_cn"), 60) or None,
+        "made_from_object_ids": ingredients[:MAX_RECEIPT_INGREDIENTS],
+        "cook_state": "cooked",
+        "cooked_at": _iso_text(raw.get("cooked_at")),
+        "source": "v08_universal_matter",
+        "consumption_claimed": False,
+        "tasted_claimed": False,
+    }
+
+
+def _validate_adjustment(raw: Any) -> Optional[dict[str, Any]]:
+    """A versioned, receipt-bound adjustment she authored; old versions stay in history."""
+
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("invalid adjustment")
+    text = _clean_adjustment_text(raw.get("text"))
+    recipe_id = _one_line(raw.get("recipe_id"), 80)
+    if text is None or not recipe_id:
+        raise ValueError("invalid adjustment text")
+    if str(raw.get("author_side") or "") != ADJUSTMENT_AUTHOR:
+        raise ValueError("invalid adjustment author")
+    revision = _int_or_none(raw.get("revision"))
+    if revision is None or revision < 1:
+        raise ValueError("invalid adjustment revision")
+    return {
+        "text": text,
+        "author_side": ADJUSTMENT_AUTHOR,
+        "recipe_id": recipe_id,
+        "receipt_ref": _validate_receipt_ref(raw.get("receipt_ref")),
+        "revision": int(revision),
+        "created_at": _iso_text(raw.get("created_at")),
+        "updated_at": _iso_text(raw.get("updated_at")),
+        "auto_generated": False,
+        "consumption_claimed": False,
+        "tasted_claimed": False,
+    }
+
+
+def _validate_adjustment_history(raw: Any) -> list[dict[str, Any]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("invalid adjustment history")
+    rows: list[dict[str, Any]] = []
+    for entry in raw[-MAX_ADJUSTMENT_HISTORY:]:
+        if not isinstance(entry, Mapping):
+            raise ValueError("invalid adjustment history entry")
+        row = _validate_adjustment(entry)
+        if row is None:
+            raise ValueError("invalid adjustment history entry")
+        row["superseded_at"] = _iso_text(entry.get("superseded_at"))
+        rows.append(row)
+    return rows
+
+
+def _validate_suggestion(raw: Any) -> Optional[dict[str, Any]]:
+    """The partner's suggestion is stored next to, never inside, her authored adjustment."""
+
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("invalid suggestion")
+    text = _clean_adjustment_text(raw.get("text"))
+    if text is None or str(raw.get("author_side") or "") != SUGGESTION_AUTHOR:
+        raise ValueError("invalid suggestion")
+    return {
+        "text": text[:MAX_RECIPE_SUGGESTION],
+        "author_side": SUGGESTION_AUTHOR,
+        "created_at": _iso_text(raw.get("created_at")),
+        "updated_at": _iso_text(raw.get("updated_at")),
+        "adopted": False,
+        "auto_applied": False,
+    }
+
+
 def _validate_recipe(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, Mapping):
         raise ValueError("invalid recipe")
@@ -571,6 +688,9 @@ def _validate_recipe(raw: Any) -> dict[str, Any]:
         "revision": int(revision),
         "created_at": _iso_text(raw.get("created_at")),
         "updated_at": _iso_text(raw.get("updated_at")),
+        "adjustment": _validate_adjustment(raw.get("adjustment")),
+        "adjustment_history": _validate_adjustment_history(raw.get("adjustment_history")),
+        "partner_suggestion": _validate_suggestion(raw.get("partner_suggestion")),
     }
 
 
@@ -655,6 +775,128 @@ def upsert_recipe(state: Mapping[str, Any], *, recipe_id: Optional[str], title: 
     return normalized, True, updated, None
 
 
+def _receipt_owner(state: Mapping[str, Any], dish_object_id: str) -> Optional[str]:
+    """Which recipe already claims this real receipt; a receipt is never double-bound."""
+
+    for row in state["recipes"]:
+        candidates = [row.get("adjustment")] + list(row.get("adjustment_history") or [])
+        for entry in candidates:
+            if not isinstance(entry, Mapping):
+                continue
+            receipt = entry.get("receipt_ref")
+            if isinstance(receipt, Mapping) \
+                    and str(receipt.get("dish_object_id") or "") == dish_object_id:
+                return str(row.get("recipe_id") or "")
+    return None
+
+
+def record_recipe_adjustment(state: Mapping[str, Any], *, recipe_id: str, text: Any,
+                             receipt: Mapping[str, Any], now_iso: str
+                             ) -> tuple[dict[str, Any], bool, Optional[dict[str, Any]],
+                                        Optional[str]]:
+    """Attach one explicit next-time adjustment to *her own* card after a real cook.
+
+    The receipt is passed in already verified by the caller (read-only owner fact).  A new
+    text keeps the previous adjustment in history; a replay of the same text/receipt writes
+    nothing.  Nothing here invents a taste, a like or a "better" claim.
+    """
+
+    current = _validate_recipes_state(dict(state))
+    target_id = _one_line(recipe_id, 80)
+    card = next((row for row in current["recipes"] if row["recipe_id"] == target_id), None)
+    if card is None:
+        return current, False, None, "RECIPE_NOT_FOUND"
+    if card["author_side"] != ADJUSTMENT_AUTHOR:
+        # Her editable cards are the ones she authored; the partner's card stays theirs.
+        return current, False, None, "RECIPE_NOT_EDITABLE_BY_HER"
+    clean_text = _clean_adjustment_text(text)
+    if clean_text is None:
+        return current, False, None, "ADJUSTMENT_TEXT_INVALID"
+    try:
+        receipt_ref = _validate_receipt_ref(receipt)
+    except ValueError:
+        return current, False, None, "RECEIPT_INVALID"
+    dish_id = receipt_ref["dish_object_id"]
+    owner = _receipt_owner(current, dish_id)
+    if owner is not None and owner != target_id:
+        return current, False, None, "RECEIPT_BOUND_TO_OTHER_RECIPE"
+
+    existing = card["adjustment"]
+    if isinstance(existing, Mapping) \
+            and existing.get("text") == clean_text \
+            and str((existing.get("receipt_ref") or {}).get("dish_object_id") or "") == dish_id:
+        return current, False, dict(existing), None
+
+    revision = 1
+    created_at = _iso_text(now_iso)
+    history = list(card["adjustment_history"])
+    if isinstance(existing, Mapping):
+        revision = int(existing.get("revision") or 0) + 1
+        created_at = existing.get("created_at") or created_at
+        previous = dict(existing)
+        previous["superseded_at"] = _iso_text(now_iso)
+        history.append(previous)
+        history = history[-MAX_ADJUSTMENT_HISTORY:]
+    card["adjustment"] = {
+        "text": clean_text,
+        "author_side": ADJUSTMENT_AUTHOR,
+        "recipe_id": target_id,
+        "receipt_ref": receipt_ref,
+        "revision": revision,
+        "created_at": created_at,
+        "updated_at": _iso_text(now_iso),
+        "auto_generated": False,
+        "consumption_claimed": False,
+        "tasted_claimed": False,
+    }
+    card["adjustment_history"] = history
+    card["revision"] = int(card["revision"]) + 1
+    card["updated_at"] = _iso_text(now_iso)
+    current["revision"] = int(current["revision"]) + 1
+    current["updated_at"] = _iso_text(now_iso)
+    normalized = _validate_recipes_state(current)
+    updated = next(row for row in normalized["recipes"] if row["recipe_id"] == target_id)
+    return normalized, True, updated["adjustment"], None
+
+
+def suggest_recipe_adjustment(state: Mapping[str, Any], *, recipe_id: str, text: Any,
+                              author_side: str, now_iso: str
+                              ) -> tuple[dict[str, Any], bool, Optional[dict[str, Any]],
+                                         Optional[str]]:
+    """Store the partner's suggestion beside her card; it never edits her adjustment."""
+
+    current = _validate_recipes_state(dict(state))
+    target_id = _one_line(recipe_id, 80)
+    card = next((row for row in current["recipes"] if row["recipe_id"] == target_id), None)
+    if card is None:
+        return current, False, None, "RECIPE_NOT_FOUND"
+    if author_side != SUGGESTION_AUTHOR:
+        return current, False, None, "SUGGESTION_AUTHOR_INVALID"
+    clean_text = _clean_adjustment_text(text)
+    if clean_text is None:
+        return current, False, None, "SUGGESTION_TEXT_INVALID"
+    existing = card.get("partner_suggestion")
+    if isinstance(existing, Mapping) and existing.get("text") == clean_text:
+        return current, False, dict(existing), None
+    created_at = (existing.get("created_at") if isinstance(existing, Mapping) else None) \
+        or _iso_text(now_iso)
+    card["partner_suggestion"] = {
+        "text": clean_text[:MAX_RECIPE_SUGGESTION],
+        "author_side": SUGGESTION_AUTHOR,
+        "created_at": created_at,
+        "updated_at": _iso_text(now_iso),
+        "adopted": False,
+        "auto_applied": False,
+    }
+    card["revision"] = int(card["revision"]) + 1
+    card["updated_at"] = _iso_text(now_iso)
+    current["revision"] = int(current["revision"]) + 1
+    current["updated_at"] = _iso_text(now_iso)
+    normalized = _validate_recipes_state(current)
+    updated = next(row for row in normalized["recipes"] if row["recipe_id"] == target_id)
+    return normalized, True, updated["partner_suggestion"], None
+
+
 def recipes_block(*, state: Mapping[str, Any], state_reason: Optional[str],
                   references: Optional[Mapping[str, Any]]) -> dict[str, Any]:
     normalized = _validate_recipes_state(dict(state))
@@ -690,9 +932,15 @@ def recipes_block(*, state: Mapping[str, Any], state_reason: Optional[str],
         "private_notes_imported": False,
         "no_obligation": True,
         "local_only": True,
+        "adjustments_are_explicit": True,
+        "adjustment_auto_generated": False,
+        "partner_suggestion_auto_applied": False,
+        "cooking_count_is_not_preference": True,
+        "taste_claimed": False,
         "note": "共同菜谱卡是双方显式写下的；作者侧只选择写入口的验证策略，不授予她身份，"
                 "也不能改对方卡。参考区只读 owner 的真实购买/消费回执，购买不等于做过，"
-                "同名不等于吃过。",
+                "同名不等于吃过。菜谱调整只在真实做过一餐后由她本人写下，并绑定那份制作回执；"
+                "旧版本留在历史里，伙伴的建议只是建议，不会自动改她的稿，做菜次数也不等于喜欢。",
     }
 
 
@@ -940,9 +1188,13 @@ __all__ = [
     "CONSUMPTION_CLAIMED",
     "MAX_ANCHOR_ITEMS",
     "MAX_ANCHOR_SHARES",
+    "MAX_ADJUSTMENT_HISTORY",
     "MAX_PLANS",
+    "MAX_RECEIPT_INGREDIENTS",
+    "MAX_RECIPE_ADJUSTMENT",
     "MAX_RECIPE_MEMO",
     "MAX_RECIPE_REFERENCE",
+    "MAX_RECIPE_SUGGESTION",
     "MAX_RECIPE_TITLE",
     "MAX_RECIPES",
     "MAX_PLAN_TITLE",
@@ -982,10 +1234,12 @@ __all__ = [
     "recipe_id_for",
     "recipes_block",
     "recipes_path",
+    "record_recipe_adjustment",
     "reschedule_plan",
     "reunion_block",
     "reunion_path",
     "stable_id",
+    "suggest_recipe_adjustment",
     "upsert_recipe",
     "write_plans_state",
     "write_recipes_state",

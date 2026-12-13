@@ -526,6 +526,7 @@ def _default_state(now_dt: datetime) -> dict[str, Any]:
         "llm_control": copy.deepcopy(_DEFAULT_LLM_CONTROL),
         "llm_day_plan": {},
         "last_tick_marker": None,
+        "pending_memory_events": [],
         "settled_slot_keys": [],
         "settled_traces": [],
         "yesterday_traces": [],
@@ -1162,6 +1163,19 @@ def _normalize_state(doc: Mapping[str, Any], now_dt: datetime) -> dict[str, Any]
         if isinstance(raw_settled_keys, list)
         else []
     )
+    raw_pending_mem = state.get("pending_memory_events")
+    clean_pending_mem: list[dict[str, Any]] = []
+    seen_pending_keys: set[str] = set()
+    if isinstance(raw_pending_mem, list):
+        for item in raw_pending_mem:
+            if not isinstance(item, Mapping):
+                continue
+            ep_key = str(item.get("episode_key") or "").strip()[:160]
+            if not ep_key or ep_key in seen_pending_keys:
+                continue
+            seen_pending_keys.add(ep_key)
+            clean_pending_mem.append(copy.deepcopy(dict(item)))
+    state["pending_memory_events"] = clean_pending_mem
     raw_traces = state.get("settled_traces")
     clean_traces: list[dict[str, Any]] = []
     if isinstance(raw_traces, list):
@@ -2008,6 +2022,99 @@ def _read_recipes_and_dislikes_zero_write(
     return recipes[:12], dislikes[:12]
 
 
+def _recipe_adjustment_projection(raw: Any, *, recipe_id: str) -> Optional[dict[str, Any]]:
+    """The authored next-time note plus its real cooking-receipt provenance (read-only).
+
+    Only a note she wrote after a real cook is surfaced.  It carries the receipt reference
+    (dish object id + the ingredient ids the dish was made from) so the "why" is traceable,
+    and it explicitly does not claim that anything was tasted, debited or auto-applied.
+    """
+
+    if not isinstance(raw, Mapping):
+        return None
+    text = str(raw.get("text") or "").strip()[:180]
+    receipt = raw.get("receipt_ref") if isinstance(raw.get("receipt_ref"), Mapping) else {}
+    dish_id = str(receipt.get("dish_object_id") or "").strip()
+    if not text or not dish_id:
+        return None
+    ingredients = [
+        str(entry).strip()[:80]
+        for entry in (receipt.get("made_from_object_ids") or [])
+        if isinstance(entry, str) and entry.strip()
+    ]
+    if not ingredients:
+        return None
+    return {
+        "text": text,
+        "author_side": "her",
+        "recipe_id": str(raw.get("recipe_id") or recipe_id or ""),
+        "revision": _safe_int(raw.get("revision"), 0) or None,
+        "updated_at": str(raw.get("updated_at") or "")[:40] or None,
+        "receipt_ref": {
+            "dish_object_id": dish_id,
+            "dish_label_cn": str(receipt.get("dish_label_cn") or "")[:60] or None,
+            "made_from_object_ids": ingredients[:8],
+            "cook_state": "cooked",
+            "cooked_at": str(receipt.get("cooked_at") or "")[:40] or None,
+            "source": "v08_universal_matter",
+        },
+        "provenance": "actual_cook_receipt",
+        "auto_generated": False,
+        "ingredients_debited": False,
+        "cooked_claimed": False,
+        "tasted_claimed": False,
+        "cooking_count_is_not_preference": True,
+    }
+
+
+def _read_recipe_cards_zero_write(
+    day_root: Optional[Path],
+    *,
+    veg_default: bool = True,
+) -> list[dict[str, Any]]:
+    """Read the shared recipe cards plus their authored adjustments; never writes.
+
+    The card identity travels with the selection, so a next-time note can only surface for
+    the exact card it was bound to -- two similar dish names are never stitched together.
+    """
+
+    if day_root is None:
+        return []
+    try:
+        from components.phone import home_hearth_view as _hhv_cards
+    except Exception:
+        try:
+            import home_hearth_view as _hhv_cards  # type: ignore[no-redef]
+        except Exception:
+            return []
+    try:
+        rec_state, err = _hhv_cards.read_recipes_state(day_root)
+    except Exception:
+        return []
+    if err is not None or not isinstance(rec_state, Mapping):
+        return []
+    cards: list[dict[str, Any]] = []
+    for row in rec_state.get("recipes") or []:
+        if not isinstance(row, Mapping):
+            continue
+        title = str(row.get("title_cn") or row.get("title") or "").strip()[:MAX_ITEM_CHARS]
+        if not title:
+            continue
+        if veg_default and any(t in title for t in _llm_planner.VEG_FORBIDDEN_MEAT_TERMS):
+            continue
+        recipe_id = str(row.get("recipe_id") or "").strip()
+        if not recipe_id:
+            continue
+        cards.append({
+            "recipe_id": recipe_id,
+            "title": title,
+            "author_side": str(row.get("author_side") or ""),
+            "adjustment": _recipe_adjustment_projection(row.get("adjustment"),
+                                                        recipe_id=recipe_id),
+        })
+    return cards[:12]
+
+
 # ---------------------------------------------------------------------------------------------
 # Circadian Ring Math & Phase Resolution
 # ---------------------------------------------------------------------------------------------
@@ -2290,8 +2397,17 @@ def _today_effective_segments(
     """Collect concrete today [start_min, end_min) segments across custom/override/pack/commitments."""
 
     prev_weekday = ((weekday - 2) % 7) + 1
+    try:
+        prev_local_date = (datetime.strptime(local_date, "%Y-%m-%d").date() - timedelta(days=1)).isoformat()
+    except ValueError:
+        prev_local_date = ""
     overrides = state.get("date_overrides") if isinstance(state.get("date_overrides"), Mapping) else {}
     today_ov = overrides.get(local_date) if isinstance(overrides.get(local_date), Mapping) else None
+    prev_ov = (
+        overrides.get(prev_local_date)
+        if prev_local_date and isinstance(overrides.get(prev_local_date), Mapping)
+        else None
+    )
 
     if today_ov is not None:
         if today_ov.get("mode") == "day_off":
@@ -2302,8 +2418,17 @@ def _today_effective_segments(
         sched = state.get("weekly_schedule") or {}
         today_custom = list(sched.get(str(weekday)) or [])
 
-    sched_map = state.get("weekly_schedule") or {}
-    prev_custom = list(sched_map.get(str(prev_weekday)) or [])
+    if prev_ov is not None:
+        if prev_ov.get("mode") == "day_off":
+            prev_custom: list[dict[str, Any]] = []
+            effective_prev_pack_blocks: list[dict[str, Any]] = []
+        else:
+            prev_custom = list(prev_ov.get("blocks") or [])
+            effective_prev_pack_blocks = list(prev_pack_blocks or [])
+    else:
+        sched_map = state.get("weekly_schedule") or {}
+        prev_custom = list(sched_map.get(str(prev_weekday)) or [])
+        effective_prev_pack_blocks = list(prev_pack_blocks or [])
 
     raw_candidates: list[tuple[int, int, dict[str, Any]]] = []
     # 1. Previous day cross-midnight spillovers (00:00..end_hm)
@@ -2312,7 +2437,7 @@ def _today_effective_segments(
             seg = _block_segments_for_day(blk, is_spillover=True)
             if seg is not None:
                 raw_candidates.append((seg[0], seg[1], dict(seg[2])))
-        for blk in prev_pack_blocks or []:
+        for blk in effective_prev_pack_blocks:
             seg = _block_segments_for_day(blk, is_spillover=True)
             if seg is not None:
                 raw_candidates.append((seg[0], seg[1], dict(seg[2])))
@@ -2732,6 +2857,49 @@ def _pick_dish_for_slot(
     return safe_pool[(index + offset) % len(safe_pool)]
 
 
+def _choose_dish_with_card(
+    slot_key: str,
+    now_dt: datetime,
+    *,
+    llm_meals: Optional[Mapping[str, Any]] = None,
+    recipe_cards: Sequence[Mapping[str, Any]] = (),
+    dislikes: Sequence[str] = (),
+) -> tuple[str, str, Optional[dict[str, Any]], str]:
+    """Pick today's dish *with* the exact card it came from.
+
+    An LLM-proposed dish name is never mapped back to a card by title -- only a selection
+    from the saved cards carries ``recipe_id``.  That keeps a note bound to one card from
+    leaking onto a similarly named dish.
+    """
+
+    def _is_disliked(text: str) -> bool:
+        folded = text.casefold()
+        return any(d.casefold() in folded for d in dislikes if d)
+
+    if isinstance(llm_meals, Mapping) and isinstance(llm_meals.get(slot_key), Mapping):
+        entry = llm_meals[slot_key]
+        dish = str(entry.get("dish_cn") or "").strip()[:MAX_ITEM_CHARS]
+        flavor = str(entry.get("flavor_note_cn") or "顺口家常").strip()[:MAX_NOTE_CHARS]
+        if dish and not _is_disliked(dish):
+            return dish, flavor, None, "llm_plan"
+
+    index = _day_index(now_dt)
+    if recipe_cards and slot_key in ("lunch", "dinner"):
+        safe_cards = [dict(card) for card in recipe_cards
+                      if str(card.get("title") or "").strip()
+                      and not _is_disliked(str(card.get("title") or ""))]
+        if safe_cards:
+            offset = 1 if slot_key == "dinner" else 0
+            card = safe_cards[(index + offset) % len(safe_cards)]
+            return str(card["title"]), "自己常做的家常味", card, "saved_recipe"
+
+    pool = _VEG_BREAKFASTS if slot_key == "breakfast" else (_VEG_LUNCHES if slot_key == "lunch" else _VEG_DINNERS)
+    safe_pool = [(d, f) for d, f in pool if not _is_disliked(d)] or list(pool)
+    offset = 1 if slot_key == "dinner" else 0
+    dish, flavor = safe_pool[(index + offset) % len(safe_pool)]
+    return dish, flavor, None, "built_in_pool"
+
+
 def _slot_of_label(label_cn: str) -> str:
     return _MEAL_LABEL_TO_SLOT.get(" ".join(str(label_cn or "").split()), "")
 
@@ -2755,22 +2923,37 @@ def _active_dish(
     llm_meals: Optional[Mapping[str, Any]],
     recipes_pool: tuple[str, ...],
     dislikes: tuple[str, ...],
-) -> tuple[str, str]:
+    recipe_cards: Sequence[Mapping[str, Any]] = (),
+) -> tuple[str, str, Optional[dict[str, Any]], str]:
     if str(active.get("dish_cn") or "").strip():
-        return str(active["dish_cn"]).strip()[:24], str(active.get("flavor_note_cn") or "顺口暖胃")
+        # An explicit activity names its own dish; it carries no saved-card identity.
+        return (str(active["dish_cn"]).strip()[:24],
+                str(active.get("flavor_note_cn") or "顺口暖胃"), None, "active_override")
     kind = str(active.get("kind") or "")
     prim = str(active.get("primitive") or "")
     if kind == "cooking_prep" or prim == "meal_prep":
-        return _pick_dish_for_slot(
+        if recipe_cards:
+            return _choose_dish_with_card(
+                "dinner", now_dt, llm_meals=llm_meals, recipe_cards=recipe_cards,
+                dislikes=dislikes,
+            )
+        dish, flavor = _pick_dish_for_slot(
             "dinner", now_dt, llm_meals=llm_meals, recipes_pool=recipes_pool, dislikes=dislikes
         )
+        return dish, flavor, None, "built_in_pool"
     if kind != "eating" and prim != "eating":
-        return "", ""
+        return "", "", None, ""
     now_min = now_dt.hour * 60 + now_dt.minute
     slot_key = _slot_of_label(str(active.get("label_cn") or "")) or _slot_by_bio(now_min, bio)
-    return _pick_dish_for_slot(
+    if recipe_cards:
+        return _choose_dish_with_card(
+            slot_key, now_dt, llm_meals=llm_meals, recipe_cards=recipe_cards,
+            dislikes=dislikes,
+        )
+    dish, flavor = _pick_dish_for_slot(
         slot_key, now_dt, llm_meals=llm_meals, recipes_pool=recipes_pool, dislikes=dislikes
     )
+    return dish, flavor, None, "built_in_pool"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -2960,6 +3143,15 @@ def _build_weather_outfit(
         if cleaned and cleaned not in carry and len(carry) < 6:
             carry.append(cleaned)
     out["carry_items_cn"] = carry
+    # 天气只给「宜穿 / 可带」的建议；真正穿了什么、手边有什么由
+    # somatic 外衣 owner 与真实携带凭据各自负责。这里显式标清楚，
+    # 免得下游把天气建议读成已经穿上或已经带上。
+    out["outfit_basis"] = "weather_suggestion"
+    out["carry_items_basis"] = "suggested_carry"
+    out["umbrella_basis"] = "weather_reminder"
+    out["advisory_only"] = True
+    out["wearing_claim"] = False
+    out["carry_claim"] = False
     return out
 
 
@@ -2973,6 +3165,7 @@ def _today_meals(
     llm_meals: Optional[Mapping[str, Any]],
     recipes_pool: tuple[str, ...],
     dislikes: tuple[str, ...],
+    recipe_cards: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     now_min = now_dt.hour * 60 + now_dt.minute
     local_date = now_dt.date().isoformat()
@@ -2982,9 +3175,16 @@ def _today_meals(
 
     meals: list[dict[str, Any]] = []
     for slot_key, label_cn, start, end in bio.get("meal_slots") or ():
-        dish_cn, flavor_cn = _pick_dish_for_slot(
-            slot_key, now_dt, llm_meals=llm_meals, recipes_pool=recipes_pool, dislikes=dislikes
-        )
+        if recipe_cards:
+            dish_cn, flavor_cn, card, recipe_source = _choose_dish_with_card(
+                slot_key, now_dt, llm_meals=llm_meals, recipe_cards=recipe_cards,
+                dislikes=dislikes,
+            )
+        else:
+            dish_cn, flavor_cn = _pick_dish_for_slot(
+                slot_key, now_dt, llm_meals=llm_meals, recipes_pool=recipes_pool, dislikes=dislikes
+            )
+            card, recipe_source = None, "built_in_pool"
         if active_slot == slot_key:
             status = "active"
         elif _in_arc(now_min, start, end):
@@ -2995,6 +3195,7 @@ def _today_meals(
             status = "done" if bio["night_shift_sleep"] and (now_min >= end and now_min < bio["sleep_start"]) else "upcoming"
         else:
             status = "upcoming"
+        adjustment = card.get("adjustment") if isinstance(card, Mapping) else None
         meals.append(
             {
                 "slot": slot_key,
@@ -3003,6 +3204,10 @@ def _today_meals(
                 "flavor_note_cn": flavor_cn,
                 "status": status,
                 "time_hm": _minutes_to_hm(start),
+                "recipe_id": str(card.get("recipe_id")) if isinstance(card, Mapping) else None,
+                "recipe_source": recipe_source,
+                "next_time_adjustment": adjustment,
+                "adjustment_is_guidance": True,
             }
         )
 
@@ -3038,6 +3243,54 @@ def _today_meals(
             }
         )
     return meals
+
+
+def _build_recipe_prep_block(
+    *,
+    active: Mapping[str, Any],
+    dish_cn: str,
+    card: Optional[Mapping[str, Any]],
+    source: str,
+) -> dict[str, Any]:
+    """One read-only surface: what she is preparing now and the note tied to *that* card.
+
+    A note appears only while a real preparation/eating phase selects the exact card it was
+    bound to.  It is guidance: nothing is debited from the pantry, nothing is claimed cooked
+    or tasted, and another card (even a similarly named one) never receives it.
+    """
+
+    primitive = str(active.get("primitive") or "")
+    kind = str(active.get("kind") or "")
+    preparing = primitive in ("meal_prep", "eating") or kind in ("cooking_prep", "eating")
+    adjustment = card.get("adjustment") if isinstance(card, Mapping) else None
+    if not preparing:
+        reason_code = "NOT_PREPARING"
+    elif not isinstance(card, Mapping):
+        reason_code = "NO_BOUND_RECIPE"
+    elif not isinstance(adjustment, Mapping):
+        reason_code = "NO_ADJUSTMENT"
+    else:
+        reason_code = None
+    return {
+        "schema": "life.v09.recipe_prep.v1",
+        "read_only": True,
+        "preparing": bool(preparing),
+        "primitive": primitive or None,
+        "dish_cn": dish_cn or None,
+        "recipe_id": str(card.get("recipe_id")) if isinstance(card, Mapping) else None,
+        "source": source or None,
+        "next_time_adjustment": adjustment if (preparing and isinstance(adjustment, Mapping))
+        else None,
+        "reason_code": reason_code,
+        "applies_only_to_bound_recipe": True,
+        "ingredients_debited": False,
+        "cooked_claimed": False,
+        "tasted_claimed": False,
+        "auto_generated": False,
+        "cooking_count_is_not_preference": True,
+        "note": "只在本人下一次真正准备/做这份被绑定的菜谱时带出本人写下的上次调整；"
+                "调整只是提示，不扣食材、不代替真实下厨、不声称做过或尝过。",
+    }
 
 
 def _build_daily_journal(state: Mapping[str, Any], now_dt: datetime) -> list[dict[str, str]]:
@@ -6518,7 +6771,7 @@ def read_active_prop_affordances_zero_write(
             ep_path = _v04_ep_prop.elastic_play_state_path(resolved_root)
             if _is_regular_file(ep_path):
                 ep_proj = _v04_ep_prop.project_v04_elastic_play(
-                    resolved_root, has_subject_capability=True, now_iso=now_iso_str
+                    resolved_root, has_subject_capability=has_subject_capability, now_iso=now_iso_str
                 )
                 if isinstance(ep_proj, Mapping):
                     dd = ep_proj.get("day_direction") if isinstance(ep_proj.get("day_direction"), Mapping) else {}
@@ -6539,9 +6792,9 @@ def read_active_prop_affordances_zero_write(
                         if not isinstance(pp_item, Mapping):
                             continue
                         pp_st = str(pp_item.get("status") or "active").strip().lower()
-                        if pp_st in ("done", "completed", "archived", "dropped"):
+                        if pp_st != "active" or pp_item.get("reminder_suppressed") is True:
                             continue
-                        pp_title = str(pp_item.get("title") or pp_item.get("title_cn") or pp_item.get("name") or "").strip()[:22]
+                        pp_title = str(pp_item.get("purpose_cn") or pp_item.get("title") or pp_item.get("title_cn") or pp_item.get("name") or "").strip()[:22]
                         if pp_title:
                             _add(
                                 "elastic:personal_project",
@@ -7106,16 +7359,34 @@ def _settle_world_commitment_prop(
                 and str(cm.get("priority") or "").strip().lower() not in ("high", "urgent")
             ):
                 continue
-            _wce.contact_npc_or_venue(
-                resolved_root,
-                venue_id=venue_id,
-                npc_id=npc_id,
-                contact_action=c_action,
-                commitment_id=cid or None,
-                actor_side="subject",
-                operation_key=prop_op_key,
-                now_iso=now_iso,
-            )
+            if c_action == "fulfill_appointment":
+                # A social appointment is only settled after the movement authority
+                # says she is really at the bound venue; choosing the prop at home
+                # must not become a remote hand-shake.  Reservations keep their
+                # existing pickup path (this ticket does not touch shop orders).
+                if not cid:
+                    continue
+                try:
+                    _wce.contact_npc_or_venue_in_person(
+                        resolved_root,
+                        commitment_id=cid,
+                        actor_side="subject",
+                        operation_key=prop_op_key,
+                        now_iso=now_iso,
+                    )
+                except Exception:
+                    continue
+            else:
+                _wce.contact_npc_or_venue(
+                    resolved_root,
+                    venue_id=venue_id,
+                    npc_id=npc_id,
+                    contact_action=c_action,
+                    commitment_id=cid or None,
+                    actor_side="subject",
+                    operation_key=prop_op_key,
+                    now_iso=now_iso,
+                )
             return True
     except Exception:
         return False
@@ -8647,6 +8918,36 @@ def _same_observed_slot(marker: Mapping[str, Any], projection: Mapping[str, Any]
             and marker.get("started_hm") == active["started_hm"])
 
 
+def _is_midnight_continuation_slot(
+    prev_marker: Optional[Mapping[str, Any]],
+    cur: Mapping[str, Any],
+    local_date: str,
+) -> bool:
+    if not isinstance(prev_marker, Mapping) or not isinstance(cur, Mapping):
+        return False
+    p_date = str(prev_marker.get("local_date") or local_date)
+    p_kind = str(prev_marker.get("kind") or "")
+    p_prim = str(prev_marker.get("primitive") or "")
+    cur_started = str(cur.get("started_hm") or "")
+    cur_oid = str(cur.get("obligation_id") or "").strip()
+    p_oid_raw = str(prev_marker.get("obligation_id") or "").strip()
+    p_title_raw = str(prev_marker.get("title_cn") or "").strip()
+    cur_title_raw = str(cur.get("title_cn") or "").strip()
+    return (
+        cur_started == "00:00"
+        and p_date != local_date
+        and str(cur.get("primitive") or "") == p_prim
+        and (
+            (bool(p_oid_raw) and p_oid_raw == cur_oid)
+            or (
+                bool(p_title_raw)
+                and p_title_raw == cur_title_raw
+                and p_kind == str(cur.get("kind") or "")
+            )
+        )
+    )
+
+
 def settle_slot_transition_effects(
     resolved_root: Path,
     state: dict[str, Any],
@@ -8688,24 +8989,7 @@ def settle_slot_transition_effects(
         p_start = str(prev_marker.get("started_hm") or "")
         prev_sig = f"{p_date}:{p_kind}:{p_start}"
         done_key = f"done:{prev_sig}"
-        cur_started = str(cur.get("started_hm") or "")
-        cur_oid = str(cur.get("obligation_id") or "").strip()
-        p_oid_raw = str(prev_marker.get("obligation_id") or "").strip()
-        p_title_raw = str(prev_marker.get("title_cn") or "").strip()
-        cur_title_raw = str(cur.get("title_cn") or "").strip()
-        is_midnight_continuation = (
-            cur_started == "00:00"
-            and p_date != local_date
-            and str(cur.get("primitive") or "") == p_prim
-            and (
-                (p_oid_raw and p_oid_raw == cur_oid)
-                or (
-                    p_title_raw
-                    and p_title_raw == cur_title_raw
-                    and p_kind == str(cur.get("kind") or "")
-                )
-            )
-        )
+        is_midnight_continuation = _is_midnight_continuation_slot(prev_marker, cur, local_date)
         expected_end = _parse_iso_strict(prev_marker.get("ends_at"))
         if (not is_midnight_continuation and prev_sig != cur_sig and p_prim and done_key not in seen_keys
                 and (expected_end is None or now_dt >= expected_end)):
@@ -9950,7 +10234,7 @@ def _prop_to_fallback_template(
         return {
             "primitive": "free_home",
             "title_cn": f"按今日兴致做会儿{e_lbl}"[:28],
-            "detail_cn": f"不赶进度，顺着心意推进一点{e_lbl}",
+            "detail_cn": f"留一点时间想想{e_lbl}；是否动笔由当时决定，写出的版本另行保存",
             "location_cn": "书桌边",
             "room_zone": "desk",
             "away_from_home": False,
@@ -10301,9 +10585,11 @@ def _project(
     sick_leave = _read_sick_leave_zero_write(day_root)
     commitments = _read_world_commitment_blocks_zero_write(day_root, now_dt)
     runtime_blocks = _read_emotional_tension_obligations_zero_write(day_root, now_dt)
+    veg_default = bool(llm_ctl.get("veg_friendly_default", True))
     recipes, dislikes = _read_recipes_and_dislikes_zero_write(
-        day_root, veg_default=bool(llm_ctl.get("veg_friendly_default", True))
+        day_root, veg_default=veg_default
     )
+    recipe_cards = _read_recipe_cards_zero_write(day_root, veg_default=veg_default)
     prop_affordances = read_active_prop_affordances_zero_write(
         day_root,
         now_dt,
@@ -10415,16 +10701,28 @@ def _project(
         active["kind"], now_min, bio["wake"], bio["sleep_start"]
     )
 
-    dish_cn, flavor_note_cn = _active_dish(
+    dish_cn, flavor_note_cn, active_card, active_recipe_source = _active_dish(
         active,
         now_dt,
         bio=bio,
         llm_meals=llm_meals,
         recipes_pool=tuple(recipes),
         dislikes=tuple(dislikes),
+        recipe_cards=recipe_cards,
     )
     active["dish_cn"] = dish_cn
     active["flavor_note_cn"] = flavor_note_cn
+    active_recipe_id = (
+        str(active_card.get("recipe_id")) if isinstance(active_card, Mapping) else None
+    )
+    active["recipe_id"] = active_recipe_id
+    active["recipe_source"] = active_recipe_source
+    recipe_prep = _build_recipe_prep_block(
+        active=active,
+        dish_cn=dish_cn,
+        card=active_card,
+        source=active_recipe_source,
+    )
 
     llm_status_view = _llm_planner.get_llm_config_status_zero_write()
     llm_control_proj = dict(llm_ctl)
@@ -10537,7 +10835,9 @@ def _project(
             llm_meals=llm_meals,
             recipes_pool=tuple(recipes),
             dislikes=tuple(dislikes),
+            recipe_cards=recipe_cards,
         ),
+        "recipe_prep": recipe_prep,
         "weather_outfit": _build_weather_outfit(
             day_root, now_dt, accessories=char_ctx["accessories"], llm_carry_hint=llm_carry_hint
         ),
@@ -12215,6 +12515,8 @@ def check_daily_living_tick_needed_zero_write(
     marker = state.get("last_tick_marker")
     if not isinstance(marker, Mapping):
         return True
+    if state.get("pending_memory_events"):
+        return True
     if not _same_observed_slot(marker, projection):
         return True
     ticked = _parse_iso_strict(marker.get("ticked_at"))
@@ -12378,6 +12680,78 @@ def _settle_sleep_wake_transitions(
                 pass
 
 
+def _merge_pending_memory_events(
+    state: dict[str, Any],
+    new_events: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    queue = list(state.get("pending_memory_events") or [])
+    seen = {
+        str(item.get("episode_key") or "").strip()
+        for item in queue
+        if isinstance(item, Mapping) and str(item.get("episode_key") or "").strip()
+    }
+    for ev in new_events:
+        if not isinstance(ev, Mapping):
+            continue
+        ep_key = str(ev.get("episode_key") or "").strip()[:160]
+        if not ep_key or ep_key in seen:
+            continue
+        seen.add(ep_key)
+        ev_copy = copy.deepcopy(dict(ev))
+        ev_copy["episode_key"] = ep_key
+        queue.append(ev_copy)
+    state["pending_memory_events"] = queue
+    return list(state["pending_memory_events"])
+
+
+def _deliver_pending_memory_events(
+    resolved_root: Path,
+    pending_events: list[dict[str, Any]],
+    *,
+    now_stamp: str,
+    settled_events: list[str],
+) -> tuple[set[str], list[dict[str, str]]]:
+    confirmed_keys: set[str] = set()
+    failures: list[dict[str, str]] = []
+    if not pending_events:
+        return confirmed_keys, failures
+    try:
+        from components.life.scripts import lived_memory_sink as _mem_sink
+    except Exception as exc:
+        for ev in pending_events:
+            ep_key = str(ev.get("episode_key") or "").strip()
+            if ep_key:
+                failures.append({"episode_key": ep_key, "reason": f"IMPORT_ERROR:{type(exc).__name__}"})
+        return confirmed_keys, failures
+
+    for ev in pending_events:
+        ep_key = str(ev.get("episode_key") or "").strip()
+        if not ep_key:
+            continue
+        try:
+            m_res = _mem_sink.record_lived_episode_to_canonical_memory(
+                resolved_root,
+                ev,
+                now_iso=now_stamp,
+            )
+        except Exception as exc:
+            failures.append({"episode_key": ep_key, "reason": f"EXCEPTION:{type(exc).__name__}"})
+            continue
+        if isinstance(m_res, Mapping) and (m_res.get("recorded") or m_res.get("deduped")):
+            mid = str(m_res.get("memory_id") or ep_key)
+            settled_events.append(f"memory:{mid}")
+            confirmed_keys.add(ep_key)
+        elif isinstance(m_res, Mapping) and m_res.get("blocked") and str(m_res.get("reason") or "") == "FORGET_BARRIER_BLOCKED":
+            settled_events.append(f"memory_blocked:{ep_key}")
+            confirmed_keys.add(ep_key)
+        elif isinstance(m_res, Mapping) and str(m_res.get("reason") or "") == "EPISODE_KEY_REQUIRED":
+            confirmed_keys.add(ep_key)
+        else:
+            reason = str(m_res.get("reason") or "MEMORY_WRITE_NOT_RECORDED") if isinstance(m_res, Mapping) else "INVALID_SINK_RESULT"
+            failures.append({"episode_key": ep_key, "reason": reason})
+    return confirmed_keys, failures
+
+
 def tick_daily_living_routine(
     day_root: Path | str,
     now_iso: Optional[str],
@@ -12420,111 +12794,165 @@ def tick_daily_living_routine(
         interrupted = bool(host_gap_detected) or _interrupted_slot(prev_marker, now_dt)
         if prev_marker is not None and interrupted:
             prev_marker["interrupted"] = True
-        if prev_marker is not None and _same_observed_slot(prev_marker, projection):
-            # A mid-slot resume can refresh attendance, but cannot complete the lost interval.
-            prev_marker["ticked_at"] = now_dt.replace(microsecond=0).isoformat()
-            prev_marker["interrupted"] = interrupted
-            state["last_tick_marker"] = prev_marker
-            _tx.atomic_write_json(state_path, state)
-            return None
 
-        settle_res = settle_slot_transition_effects(
+        pending_before = list(state.get("pending_memory_events") or [])
+        same_slot = prev_marker is not None and _same_observed_slot(prev_marker, projection)
+        attendance_written = False
+        slot_transitioned = False
+
+        if same_slot:
+            assert prev_marker is not None
+            ticked_dt = _parse_iso_strict(prev_marker.get("ticked_at"))
+            needs_attendance_refresh = (
+                ticked_dt is None
+                or (now_dt - ticked_dt).total_seconds() >= _dwell.HOST_GAP_MIN_SECONDS // 2
+                or (interrupted and not bool(state.get("last_tick_marker", {}).get("interrupted")))
+            )
+            if not pending_before:
+                # A mid-slot resume can refresh attendance, but cannot complete the lost interval.
+                prev_marker["ticked_at"] = now_dt.replace(microsecond=0).isoformat()
+                prev_marker["interrupted"] = interrupted
+                state["last_tick_marker"] = prev_marker
+                _tx.atomic_write_json(state_path, state)
+                return None
+            if needs_attendance_refresh:
+                prev_marker["ticked_at"] = now_dt.replace(microsecond=0).isoformat()
+                prev_marker["interrupted"] = interrupted
+                state["last_tick_marker"] = prev_marker
+                _tx.atomic_write_json(state_path, state)
+                attendance_written = True
+            settle_res: dict[str, Any] = {
+                "settled_events": [],
+                "should_release_autonomy": False,
+                "memory_events": [],
+            }
+            pending_to_deliver = pending_before
+            rhythm_snapshot = dict(state.get("sleep_rhythm") or DEFAULT_SLEEP_RHYTHM)
+            latest_revision = _safe_int(state.get("revision"), 0)
+        else:
+            slot_transitioned = True
+            settle_res = settle_slot_transition_effects(
+                resolved_root,
+                state,
+                prev_marker,
+                projection,
+                now_dt,
+            )
+
+            projection["daily_journal"] = _build_daily_journal(state, now_dt)
+            _sync_counters_from_projection(state, now_dt, projection)
+            _record_journal_history(state, projection, now_dt)
+
+            override = state.get("active_override")
+            if isinstance(override, Mapping):
+                end_dt = _parse_iso_strict(override.get("ends_at"))
+                if end_dt is None or end_dt <= now_dt:
+                    state["active_override"] = None
+
+            is_midnight_cont = _is_midnight_continuation_slot(prev_marker, active, local_date)
+            marker_doc: dict[str, Any] = {
+                "local_date": local_date,
+                "kind": active["kind"],
+                "primitive": active["primitive"],
+                "started_hm": active["started_hm"],
+                "title_cn": str(active.get("title_cn") or active.get("label_cn") or "")[:36],
+                "away_from_home": bool(active.get("away_from_home")),
+                "quiet_sleep": bool(active.get("quiet_sleep")),
+                "ticked_at": now_dt.replace(microsecond=0).isoformat(),
+                "ends_at": (now_dt + timedelta(minutes=active["remaining_minutes"])).isoformat(timespec="minutes"),
+            }
+            if is_midnight_cont and interrupted:
+                marker_doc["interrupted"] = True
+                if isinstance(prev_marker, Mapping):
+                    origin_hm = str(
+                        prev_marker.get("origin_started_hm") or prev_marker.get("started_hm") or ""
+                    ).strip()[:8]
+                    if origin_hm:
+                        marker_doc["origin_started_hm"] = origin_hm
+                    marker_doc["interrupted_at"] = str(
+                        prev_marker.get("interrupted_at") or now_dt.replace(microsecond=0).isoformat()
+                    )[:40]
+            if active.get("obligation_id"):
+                marker_doc["obligation_id"] = str(active["obligation_id"])[:48]
+            if _safe_int(active.get("pay_cents"), 0) > 0:
+                marker_doc["pay_cents"] = _safe_int(active.get("pay_cents"), 0)
+            if active.get("job_kind"):
+                marker_doc["job_kind"] = str(active["job_kind"])[:48]
+            if isinstance(active.get("effect"), Mapping):
+                marker_doc["effect"] = copy.deepcopy(dict(active["effect"]))
+
+            pending_to_deliver = _merge_pending_memory_events(
+                state,
+                list(settle_res.get("memory_events") or []),
+            )
+            state["last_tick_marker"] = marker_doc
+            state["revision"] = _safe_int(state.get("revision"), 0) + 1
+            state["updated_at"] = now_dt.replace(microsecond=0).isoformat()
+            _tx.atomic_write_json(state_path, state)
+            latest_revision = state["revision"]
+            rhythm_snapshot = dict(state.get("sleep_rhythm") or DEFAULT_SLEEP_RHYTHM)
+
+    if slot_transitioned:
+        # 0-LLM sleep-onset & wake-onset cross-module transitions
+        _settle_sleep_wake_transitions(
             resolved_root,
-            state,
-            prev_marker,
-            projection,
-            now_dt,
+            prev_prim=(str(active.get("primitive") or "") if interrupted
+                       else str((prev_marker or {}).get("primitive") or "")),
+            cur_prim=str(active.get("primitive") or ""),
+            active=active,
+            local_date=local_date,
+            rhythm=rhythm_snapshot,
+            now_dt=now_dt,
+            settled_events=settle_res["settled_events"],
         )
 
-        projection["daily_journal"] = _build_daily_journal(state, now_dt)
-        _sync_counters_from_projection(state, now_dt, projection)
-        _record_journal_history(state, projection, now_dt)
+        # Beat-1/Morning deterministic WorldDirector daily sheet refresh (llm_calls == 0).
+        wd_plan_res = plan_morning_world_director_zero_llm(
+            resolved_root,
+            now_iso=now_dt.replace(microsecond=0).isoformat(),
+        )
+        if isinstance(wd_plan_res, Mapping) and wd_plan_res.get("ok"):
+            settle_res["settled_events"].append("world_director:planned")
 
-        override = state.get("active_override")
-        if isinstance(override, Mapping):
-            end_dt = _parse_iso_strict(override.get("ends_at"))
-            if end_dt is None or end_dt <= now_dt:
-                state["active_override"] = None
+        if release_autonomy and settle_res.get("should_release_autonomy"):
+            try:
+                from components.phone import autonomy_rhythm_view as _aut_view
+                _aut_view.tick_autonomy_rhythm_readiness(
+                    resolved_root,
+                    now_iso=now_dt.replace(microsecond=0).isoformat(),
+                )
+                settle_res["settled_events"].append("autonomy:released")
+            except Exception:
+                pass
 
-        marker_doc: dict[str, Any] = {
-            "local_date": local_date,
-            "kind": active["kind"],
-            "primitive": active["primitive"],
-            "started_hm": active["started_hm"],
-            "title_cn": str(active.get("title_cn") or active.get("label_cn") or "")[:36],
-            "away_from_home": bool(active.get("away_from_home")),
-            "quiet_sleep": bool(active.get("quiet_sleep")),
-            "ticked_at": now_dt.replace(microsecond=0).isoformat(),
-            "ends_at": (now_dt + timedelta(minutes=active["remaining_minutes"])).isoformat(timespec="minutes"),
-        }
-        if active.get("obligation_id"):
-            marker_doc["obligation_id"] = str(active["obligation_id"])[:48]
-        if _safe_int(active.get("pay_cents"), 0) > 0:
-            marker_doc["pay_cents"] = _safe_int(active.get("pay_cents"), 0)
-        if active.get("job_kind"):
-            marker_doc["job_kind"] = str(active["job_kind"])[:48]
-        if isinstance(active.get("effect"), Mapping):
-            marker_doc["effect"] = copy.deepcopy(dict(active["effect"]))
-        state["last_tick_marker"] = marker_doc
-        state["revision"] = _safe_int(state.get("revision"), 0) + 1
-        state["updated_at"] = now_dt.replace(microsecond=0).isoformat()
-        _tx.atomic_write_json(state_path, state)
-        rhythm_snapshot = dict(state.get("sleep_rhythm") or DEFAULT_SLEEP_RHYTHM)
-
-    # 0-LLM sleep-onset & wake-onset cross-module transitions
-    _settle_sleep_wake_transitions(
+    now_stamp = now_dt.replace(microsecond=0).isoformat()
+    confirmed_keys, memory_failures = _deliver_pending_memory_events(
         resolved_root,
-        prev_prim=(str(active.get("primitive") or "") if interrupted
-                   else str((prev_marker or {}).get("primitive") or "")),
-        cur_prim=str(active.get("primitive") or ""),
-        active=active,
-        local_date=local_date,
-        rhythm=rhythm_snapshot,
-        now_dt=now_dt,
+        pending_to_deliver,
+        now_stamp=now_stamp,
         settled_events=settle_res["settled_events"],
     )
+    outbox_updated = False
+    remaining_pending_count = len(pending_to_deliver) - len(confirmed_keys)
+    if confirmed_keys:
+        with _tx.state_file_lock(state_path):
+            latest_doc = _read_json_readonly(state_path)
+            if isinstance(latest_doc, Mapping):
+                latest_state = _normalize_state(latest_doc, now_dt)
+                latest_state["pending_memory_events"] = [
+                    ev
+                    for ev in (latest_state.get("pending_memory_events") or [])
+                    if isinstance(ev, Mapping) and str(ev.get("episode_key") or "").strip() not in confirmed_keys
+                ]
+                latest_state["revision"] = _safe_int(latest_state.get("revision"), 0) + 1
+                latest_state["updated_at"] = now_stamp
+                _tx.atomic_write_json(state_path, latest_state)
+                latest_revision = latest_state["revision"]
+                remaining_pending_count = len(latest_state["pending_memory_events"])
+                outbox_updated = True
 
-    # Beat-1/Morning deterministic WorldDirector daily sheet refresh (llm_calls == 0).
-    wd_plan_res = plan_morning_world_director_zero_llm(
-        resolved_root,
-        now_iso=now_dt.replace(microsecond=0).isoformat(),
-    )
-    if isinstance(wd_plan_res, Mapping) and wd_plan_res.get("ok"):
-        settle_res["settled_events"].append("world_director:planned")
-
-    if release_autonomy and settle_res.get("should_release_autonomy"):
-        try:
-            from components.phone import autonomy_rhythm_view as _aut_view
-            _aut_view.tick_autonomy_rhythm_readiness(
-                resolved_root,
-                now_iso=now_dt.replace(microsecond=0).isoformat(),
-            )
-            settle_res["settled_events"].append("autonomy:released")
-        except Exception:
-            pass
-
-    mem_evs = settle_res.get("memory_events") or []
-    if mem_evs:
-        try:
-            from components.life.scripts import lived_memory_sink as _mem_sink
-        except Exception:
-            _mem_sink = None  # type: ignore[assignment]
-        if _mem_sink is not None:
-            now_stamp = now_dt.replace(microsecond=0).isoformat()
-            for ev in mem_evs:
-                try:
-                    m_res = _mem_sink.record_lived_episode_to_canonical_memory(
-                        resolved_root,
-                        ev,
-                        now_iso=now_stamp,
-                    )
-                    if isinstance(m_res, Mapping) and m_res.get("recorded"):
-                        mid = str(m_res.get("memory_id") or ev.get("episode_key") or "")
-                        settle_res["settled_events"].append(f"memory:{mid}")
-                except Exception:
-                    pass
-
-    return {
+    disk_written = slot_transitioned or attendance_written or outbox_updated
+    out_res: dict[str, Any] = {
         "schema": SCHEMA,
         "local_date": local_date,
         "primitive": active["primitive"],
@@ -12532,11 +12960,16 @@ def tick_daily_living_routine(
         "started_hm": active["started_hm"],
         "label_cn": active["label_cn"],
         "settled_events": list(settle_res.get("settled_events") or []),
-        "updated": True,
-        "disk_written": True,
-        "revision": state["revision"],
+        "pending_memory_count": max(0, int(remaining_pending_count)),
+        "memory_delivery_ok": len(memory_failures) == 0,
+        "updated": slot_transitioned or outbox_updated,
+        "disk_written": disk_written,
+        "revision": latest_revision,
         "llm_calls": 0,
     }
+    if memory_failures:
+        out_res["memory_delivery_failures"] = memory_failures
+    return out_res
 
 
 def maybe_auto_plan_today_with_llm(

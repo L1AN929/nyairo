@@ -40,6 +40,16 @@ def default_affordance_traits(kind,portable=False,capacity=0):
     if type(capacity) is int and capacity>0 and 'container' not in traits: traits.append('container')
     return [t for i,t in enumerate(traits) if t in AFFORDANCE_TRAITS and t not in traits[:i]]
 SUPPORTS_MATTER_PROFILE=True
+SUPPORTS_USE_PROFILE=True
+
+def validate_use_profile(raw):
+    import sys
+    from pathlib import Path
+    repo = str(Path(__file__).resolve().parents[2])
+    if repo not in sys.path: sys.path.insert(0, repo)
+    from components.worldgen.schema import normalize_object_use_profile, WorldPackageError
+    try: return normalize_object_use_profile(raw, '物件')
+    except WorldPackageError as exc: fail(str(exc), 'INVALID_USE_PROFILE')
 MATTER_AMBIENT_ZONES=('room','cold','heating')
 MATTER_ITEM_KINDS=('ingredient','prepared_food','drink','vessel','tool','paper','keepsake','everyday')
 MATTER_ASSEMBLY_ROLES=('none','host_frame','insert_part')
@@ -99,6 +109,7 @@ def projection(p, for_save=False):
         for k in ('asset_id','interaction','initial_status'): del o[k]
         o.pop('affordance_traits',None)
         o.pop('matter_profile',None)
+        o.pop('use_profile',None)
         if o['kind'] in ('dispenser','lamp'): o.update(kind='table',actions=[],behavior={})
         if for_save and o['kind']=='cup': o['servings']=20
     return b
@@ -120,7 +131,8 @@ def validate_package(raw):
         fields(r,['id','name','description','kind','x','y','w','h','hours','visual','space'],'区域');validate_space(r['space'],p['assets'])
     object_fields=['id','name','description','kind','room_id','x','y','actions','portable','capacity','servings','visual','behavior','asset_id','interaction','initial_status']
     for o in p['objects']:
-        fields(o,object_fields+[k for k in ('affordance_traits','matter_profile') if k in o],'物件')
+        fields(o,object_fields+[k for k in ('affordance_traits','matter_profile','use_profile') if k in o],'物件')
+        if 'use_profile' in o: o['use_profile']=validate_use_profile(o['use_profile'])
         if not isinstance(o['kind'],str) or o['kind'] not in KINDS: fail('物件类型不支持。')
         traits=o.get('affordance_traits')
         if traits is None:

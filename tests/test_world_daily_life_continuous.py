@@ -41,8 +41,11 @@ owner 的事实说了算，本文件不替它宣布任何时刻。
 不 sleep 重试、不重新 ``START``、不直写 journey/Activity。
 
 不继承任何既有 TestCase（避免误收旧模块的几十个用例）；夹具以组合方式复用
-``tests/test_life_v1_integration.py``（只读 import，不改它）。所有 home 落在
-``/tmp/nyaw05r.jdK3q/ir1-continuous-*`` 并**保留**。
+``tests/test_life_v1_integration.py``（只读 import，不改它）。每次 episode 在**自己的**
+临时根（``tempfile.mkdtemp`` 创建；调用方可用 ``fixture_parent`` 指定父目录）里运行：
+结束时先停本夹具启动的 World/Supply 子服务，再删除这个根，不碰共享父目录、既有兄弟或
+其他人的实例。需要留证据的调用方可以显式交出保留权（见 ``_close`` 的
+``explicit_retain``），该路径下 root 会按调用方要求保留。
 """
 
 from __future__ import annotations
@@ -50,7 +53,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -80,7 +85,6 @@ from world_body_client import WorldBodyClient  # noqa: E402
 
 WORLD_PACKAGE = ROOT / "examples" / "worlds" / "daily_neighborhood_v1"
 BRIDGE_DIR = ROOT / "components" / "world" / "service" / "bridge"
-FIXTURE_ROOT = Path("/tmp/nyaw05r.jdK3q")
 FOOD = "i-food-riceball-01"
 SUBJECT = "test:i-r1"
 JST = timezone(timedelta(hours=9))
@@ -420,15 +424,31 @@ class EpisodeFixture(unittest.TestCase):
     It carries no test of its own, so a targeted scenario (see
     ``tests/test_world_daily_life_plan_change.py``) can reuse the *same* owner assembly without
     inheriting this module's drill.
+
+    Every fixture-created directory lives under this run's own temporary root (a fresh
+    ``tempfile.mkdtemp``, optionally under the caller's ``fixture_parent``).  Cleanup stops the
+    services this fixture started **before** removing that exact root; the shared temp parent
+    and any sibling (old drill homes, other instances) are never scanned or deleted.
     """
+
+    #: Optional caller-owned parent directory for this run's root (cleanup proof uses it).
+    fixture_parent: Path | None = None
 
     # -- fixture -----------------------------------------------------------------
 
     def setUp(self) -> None:
+        # 本次运行唯一的临时根：base 夹具自己的 ``tempfile.mkdtemp`` 都落在这里，
+        # 因此清理时只需要（也只会）删除这个精确的根。
+        self._fixture_root = self._make_fixture_root()
+        self._previous_tempdir = tempfile.tempdir
+        self._base_ready = False
+        self._closed = False
+        tempfile.tempdir = str(self._fixture_root)
         # 夹具以**组合**方式复用 D 的 owner 装配（只读 import，不继承它的 TestCase）。
         self.base = donor.DScenarioBase("runTest")
-        self.base.setUp()
         self.addCleanup(self._close)
+        self.base.setUp()
+        self._base_ready = True
         # 真实有限街区包，而不是 D 的房间场景：出门要有街、有公园、有会闭店的店。
         self.base.world.package_dir = WORLD_PACKAGE
         self.prepared = self.base.prepare_scenario(keep_fixture_world=True)
@@ -506,12 +526,84 @@ class EpisodeFixture(unittest.TestCase):
             agenda_source=self.runtime.waiting_coordinator,
             governance_probe=lambda: {"healthy": self.memory.ledger.projection().healthy})
 
+    def _make_fixture_root(self) -> Path:
+        """Create this run's own root; never reuse or clean the parent itself.
+
+        Short prefixes matter: AF_UNIX socket paths are bounded (~108 bytes), and the base
+        fixture nests ``w05svc-*/life-supply.sock`` a few levels below this root.
+        """
+
+        parent = getattr(self, "fixture_parent", None)
+        if parent is not None:
+            parent = Path(parent)
+            parent.mkdir(parents=True, exist_ok=True)
+            return Path(tempfile.mkdtemp(prefix="drill-", dir=str(parent)))
+        return Path(tempfile.mkdtemp(prefix="nyairo-world-drill-"))
+
+    def _remove_own_tree(self, path: Path | None) -> None:
+        """Remove exactly ``path``; never follow a symlink and never touch its parent."""
+
+        if path is None:
+            return
+        try:
+            if path.is_symlink():
+                path.unlink()
+            else:
+                shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            pass
+
     def _close(self) -> None:
-        for step in (self.base.tearDown, self.base.doCleanups):
+        """Stop our child services first, then remove only this run's own root.
+
+        ``base._temp_dirs`` is the fixture's own accounting of every directory it made under
+        the root.  A caller that clears that list (the existing retention/debug path) keeps
+        the directories: we treat a ready base with an explicitly emptied list as "retain",
+        and still only ever delete ``_fixture_root`` itself, never a shared parent.
+        """
+
+        if getattr(self, "_closed", False):
+            return
+        self._closed = True
+        base = getattr(self, "base", None)
+        # 1) World service first: its loop still owns sockets under the root.
+        gateway = getattr(base, "_gateway", None) if base is not None else None
+        if gateway is not None:
             try:
-                step()
+                gateway.stop()
             except Exception:
                 pass
+            try:
+                base._gateway = None
+            except Exception:
+                pass
+        # 2) Supply services + environment restore.
+        if base is not None:
+            try:
+                base._teardown()
+            except Exception:
+                pass
+        # 3) The base's own teardown: close runtimes while their state root exists, then
+        #    remove the directories it tracked.  Services were already stopped above.
+        if base is not None:
+            try:
+                base.tearDown()
+            except Exception:
+                pass
+            try:
+                base.doCleanups()
+            except Exception:
+                pass
+        # 4) Remove this run's exact root.  An explicitly emptied ``_temp_dirs`` is the
+        #    existing "retain the evidence" hand-off; honour it and stop here.
+        temp_dirs = getattr(base, "_temp_dirs", None) if base is not None else None
+        explicit_retain = bool(self._base_ready and isinstance(temp_dirs, list)
+                               and not temp_dirs)
+        if not explicit_retain:
+            for path in list(temp_dirs or []):
+                self._remove_own_tree(Path(path))
+            self._remove_own_tree(getattr(self, "_fixture_root", None))
+        tempfile.tempdir = getattr(self, "_previous_tempdir", None)
 
     # -- owner-side fixture writes (initialisation only, never "because of a result") ----
 

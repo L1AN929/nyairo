@@ -224,6 +224,15 @@ REST_MODES = ("rest", "sleep_like")
 RESTING_POSES = ("seated", "lying")
 REST_SLEEP_POSE = "lying"
 
+#: Optional seat binding carried by a POSE/REST proposal that was chosen at a real
+#: seat (``life_body_action_targets`` spells it into the ``bodyact:`` target).  A
+#: generic proposal carries neither key and keeps the old behaviour exactly: the
+#: owner decides legality on its own and never requires a chair.  Only when both
+#: keys are present does this resolver re-check the *currently live* chair/place
+#: before any pose or recovery change.
+SEAT_PARAM_OBJECT = "seat_object_id"
+SEAT_PARAM_PLACE = "seat_place_id"
+
 TERMINAL_SUCCESS = frozenset({"applied", "noop"})
 TERMINAL_FAILURE = frozenset({"rejected", "failed", "disabled"})
 IN_FLIGHT = frozenset({"prepared", "uncertain"})
@@ -1507,7 +1516,10 @@ class WorldResolver:
         if blocked is not None:
             return blocked
 
-        _require_params(normalized["params"], {"pose", "orientation"})
+        _require_params(
+            normalized["params"],
+            {"pose", "orientation", SEAT_PARAM_OBJECT, SEAT_PARAM_PLACE},
+        )
         finished, _frame = self._replay_frame(normalized)
         if finished is not None:
             return finished
@@ -1523,6 +1535,7 @@ class WorldResolver:
                     raise ResolverError(
                         f"orientation must be one of {list(module.ORIENTATIONS)}"
                     )
+            seat_binding = self._seat_binding(normalized["params"])
         except ResolverError as error:
             return _reject(
                 normalized, "rejected", CODE_INVALID_PROPOSAL, reason_code=str(error)
@@ -1534,6 +1547,14 @@ class WorldResolver:
             return _reject(
                 normalized, "rejected", CODE_STALE_STATE, reason_code="stale_dependency",
                 dependencies=live, stale_dependencies=stale,
+            )
+
+        if seat_binding is not None and not self._seat_binding_is_live(*seat_binding):
+            return _reject(
+                normalized, "rejected", CODE_STALE_STATE,
+                reason_code="SEAT_NOT_HERE: %s is not a seat at %s now"
+                % (seat_binding[0], seat_binding[1]),
+                dependencies=live,
             )
 
         before = module.read_model(state)
@@ -1639,6 +1660,102 @@ class WorldResolver:
         surfaces = self._rest_surfaces_here(state, mode="sleep_like")
         return surfaces[0]["surface_id"] if surfaces else None
 
+    def _seat_binding(
+        self, params: Mapping[str, Any]
+    ) -> Optional[tuple[str, str]]:
+        """The seat binding on a proposal, or ``None`` for a generic action.
+
+        Both keys or neither: half a binding is a malformed proposal, never a
+        guess about which chair was meant.
+        """
+
+        raw_object = params.get(SEAT_PARAM_OBJECT)
+        raw_place = params.get(SEAT_PARAM_PLACE)
+        if raw_object is None and raw_place is None:
+            return None
+        if raw_object is None or raw_place is None:
+            raise ResolverError(
+                "a seat binding needs both %s and %s"
+                % (SEAT_PARAM_OBJECT, SEAT_PARAM_PLACE))
+        return (
+            _text(raw_object, SEAT_PARAM_OBJECT, maximum=128),
+            _text(raw_place, SEAT_PARAM_PLACE, maximum=128),
+        )
+
+    def _world_package_dir(self) -> Optional[Path]:
+        """The World package this instance is bound to, or ``None`` (zero-write).
+
+        Same resolution order as the Life seat clue: the instance resolver first,
+        then the instance's own ``instance.json`` and the owner's environment --
+        each accepted only after the package validation.  An unreadable binding is
+        "no package", never a fallback to some other world's furniture.
+        """
+
+        try:
+            import local_surface_observation as surface_observation
+            resolved = surface_observation.package_dir_for_zero_write(self.hermes_home)
+        except Exception:  # noqa: BLE001 - no resolver, no package claim
+            resolved = None
+        if resolved is not None:
+            return resolved
+
+        candidates: list[str] = []
+        try:
+            instance_doc = json.loads(
+                (self.hermes_home / "instance.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            instance_doc = None
+        if isinstance(instance_doc, Mapping):
+            candidates.append(str(instance_doc.get("package_dir") or "").strip())
+        candidates.append(
+            str((self.environment or {}).get("CHIYO_WORLD_PACKAGE") or "").strip())
+        try:
+            import instance_paths
+        except Exception:  # noqa: BLE001 - without the validator, claim nothing
+            return None
+        for raw in candidates:
+            if not raw:
+                continue
+            try:
+                located = instance_paths._locate_world_package_dir(Path(raw))
+            except Exception:  # noqa: BLE001
+                located = None
+            if located is not None:
+                return located
+        return None
+
+    def _seat_binding_is_live(
+        self, seat_object_id: str, seat_place_id: str
+    ) -> bool:
+        """Is *that* seat really at *that* place right now?
+
+        The World's own current location and the package's own furniture map answer;
+        an unreadable world or package answers ``False`` (an unverified seat is not
+        a seat).  This is the same zero-write observation the Life clue used, so the
+        execution side does not invent a second seat truth.
+        """
+
+        world = self._world_state() or {}
+        here = str(((world.get("location") or {}).get("place_id")) or "").strip()
+        if not here or here != seat_place_id:
+            return False
+        package_dir = self._world_package_dir()
+        if package_dir is None:
+            return False
+        try:
+            import local_surface_observation as surface_observation
+            projection = surface_observation.seat_surfaces_for_place(
+                package_dir, here)
+        except Exception:  # noqa: BLE001 - an unreadable package claims no seat
+            return False
+        for row in projection.get("seats") or []:
+            if not isinstance(row, Mapping):
+                continue
+            if str(row.get("object_id") or "").strip() != seat_object_id:
+                continue
+            return bool(str(row.get("sitting_affordance") or "").strip())
+        return False
+
     def _resolve_rest(
         self, normalized: Mapping[str, Any], *, crash_after: Optional[str]
     ) -> dict[str, Any]:
@@ -1656,7 +1773,10 @@ class WorldResolver:
         if blocked is not None:
             return blocked
 
-        _require_params(normalized["params"], {"state", "mode"})
+        _require_params(
+            normalized["params"],
+            {"state", "mode", SEAT_PARAM_OBJECT, SEAT_PARAM_PLACE},
+        )
         finished, _frame = self._replay_frame(normalized)
         if finished is not None:
             return finished
@@ -1676,6 +1796,7 @@ class WorldResolver:
                     raise ResolverError(f"mode must be one of {list(REST_MODES)}")
                 if desired != "start":
                     raise ResolverError("mode is only accepted with state=start")
+            seat_binding = self._seat_binding(normalized["params"])
         except ResolverError as error:
             return _reject(
                 normalized, "rejected", CODE_INVALID_PROPOSAL, reason_code=str(error)
@@ -1688,6 +1809,14 @@ class WorldResolver:
                 normalized, "rejected", CODE_STALE_STATE,
                 reason_code="stale_dependency",
                 dependencies=live, stale_dependencies=stale,
+            )
+
+        if seat_binding is not None and not self._seat_binding_is_live(*seat_binding):
+            return _reject(
+                normalized, "rejected", CODE_STALE_STATE,
+                reason_code="SEAT_NOT_HERE: %s is not a seat at %s now"
+                % (seat_binding[0], seat_binding[1]),
+                dependencies=live,
             )
 
         before = module.read_model(state)

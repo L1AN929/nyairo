@@ -227,27 +227,28 @@ class TestCh46EightFaultScenarios(_V04OwnerBase):
         self.assertEqual(self.state_bytes(), bytes_after_first)
 
     def test_03_same_support_never_overwrites_the_first_occupant(self) -> None:
-        """故障 3：同挂钩“同时占用”。
+        """故障 3：同挂钩“同时占用”由支撑位容量真拒绝。
 
-        真实引擎的 ``CLOTH_SUPPORTS`` **没有容量字段**（``porch_hook`` 不是容量 1 的槽位），
-        所以物理上允许两件各自不同 item_id 的布巾同挂一处，且绝不覆盖先挂者。真正被明确拒绝
-        的第二笔提交，是同一 ``operation_key`` 携带不同意图的重放（``409
-        OPERATION_KEY_CONFLICT``）。这里两路都核对，不伪造引擎没有的容量语义。
+        ``CLOTH_SUPPORTS["porch_hook"]`` 声明 ``capacity=1``。第二件不同 item_id 的布巾
+        同挂时，权威 owner 以 ``409 SUPPORT_AT_CAPACITY`` 拒绝，既不挪动被拒布巾，也不覆盖
+        先挂者；同一已落账命令重放保持幂等；把先挂者挪走会释放槽位。同一 ``operation_key``
+        携带不同意图的重放仍是 ``409 OPERATION_KEY_CONFLICT``。
         """
         self.init_neighborhood()
-        code, first = self.mutate(
-            {
-                "action": "hang_or_collect_cloth",
-                "operation": "hang",
-                "item_id": "wet_cloth_main",
-                "target_support": "porch_hook",
-                "operation_key": "fault_hook_first",
-            },
-            actor_side="subject",
-            now_iso=T0,
-        )
+        first_payload = {
+            "action": "hang_or_collect_cloth",
+            "operation": "hang",
+            "item_id": "wet_cloth_main",
+            "target_support": "porch_hook",
+            "operation_key": "fault_hook_first",
+        }
+        code, first = self.mutate(first_payload, actor_side="subject", now_iso=T0)
         self.assertEqual(code, 200, first)
-        # 第二件布巾进来（独立 operation_key）：引擎照真实语义接住，第一件原样保留。
+        state = self.state()
+        revision_after_first = state["revision"]
+        bytes_after_first = self.state_bytes()
+
+        # 第二件布巾（独立 operation_key）：容量 1 已满，明确 409，第一件原样保留。
         code, second = self.mutate(
             {
                 "action": "hang_or_collect_cloth",
@@ -259,12 +260,67 @@ class TestCh46EightFaultScenarios(_V04OwnerBase):
             actor_side="subject",
             now_iso=T0,
         )
-        self.assertEqual(code, 200, second)
+        self.assertEqual(code, 409, second)
+        self.assertEqual(second["reason_code"], "SUPPORT_AT_CAPACITY")
+        self.assertEqual(second["support_id"], "porch_hook")
+        self.assertEqual(second["capacity"], 1)
+        self.assertEqual(second["occupancy"], 1)
         state = self.state()
         self.assertEqual(state["drying_items"]["wet_cloth_main"]["support_id"], "porch_hook")
         self.assertEqual(state["drying_items"]["wet_cloth_main"]["moisture"], 75.0)
-        self.assertEqual(state["drying_items"]["wet_cloth_guest"]["support_id"], "porch_hook")
-        self.assertEqual(len(state["drying_items"]), 2)
+        self.assertNotIn("wet_cloth_guest", state["drying_items"])
+        self.assertEqual(len(state["drying_items"]), 1)
+        self.assertEqual(state["revision"], revision_after_first)
+
+        # 同一已落账命令重放：幂等，不占第二个槽位，状态字节不变。
+        code, replay = self.mutate(first_payload, actor_side="subject", now_iso=T0)
+        self.assertEqual(code, 200, replay)
+        self.assertEqual(replay["status"], "already_applied")
+        self.assertTrue(replay["already_applied"])
+        self.assertEqual(self.state_bytes(), bytes_after_first)
+
+        # 不带 operation_key 再次把同一件布巾挂回同一挂钩：仍只占 1 个槽位。
+        code, repeated = self.mutate(
+            {
+                "action": "hang_or_collect_cloth",
+                "operation": "hang",
+                "item_id": "wet_cloth_main",
+                "target_support": "porch_hook",
+            },
+            actor_side="subject",
+            now_iso=T0,
+        )
+        self.assertEqual(code, 200, repeated)
+        self.assertEqual(len(self.state()["drying_items"]), 1)
+        self.assertEqual(
+            self.state()["drying_items"]["wet_cloth_main"]["support_id"], "porch_hook"
+        )
+
+        # 读投影如实给出容量与当前占用（主体/伴侣同一份事实）。
+        code, view = read_v04_neighborhood_view(
+            self.root, has_subject_capability=True, now_iso=T0
+        )
+        self.assertEqual(code, 200)
+        cloth_view = view["data"]["drying_items"]["wet_cloth_main"]
+        self.assertEqual(cloth_view["support_capacity"], 1)
+        self.assertEqual(cloth_view["support_occupancy"], 1)
+        self.assertEqual(cloth_view["support_remaining_slots"], 0)
+        self.assertTrue(cloth_view["support_is_full"])
+        supports = {
+            row["support_id"]: row for row in view["data"]["courtyard"]["drying_supports"]
+        }
+        self.assertEqual(supports["porch_hook"]["capacity"], 1)
+        self.assertEqual(supports["porch_hook"]["occupancy"], 1)
+        self.assertIsNone(supports["yard_line"]["capacity"])
+        # 伴侣视角读同一份 owner 事实，容量语义不因视角改变。
+        code, partner_view = read_v04_neighborhood_view(
+            self.root, has_subject_capability=False, now_iso=T0
+        )
+        self.assertEqual(code, 200)
+        partner_cloth = partner_view["data"]["drying_items"]["wet_cloth_main"]
+        self.assertEqual(partner_cloth["support_capacity"], 1)
+        self.assertEqual(partner_cloth["support_occupancy"], 1)
+        self.assertTrue(partner_cloth["support_is_full"])
 
         # 同一 operation_key + 不同意图的重放：409 冲突，先落账那笔不被覆盖。
         code, conflict = self.mutate(
@@ -283,6 +339,34 @@ class TestCh46EightFaultScenarios(_V04OwnerBase):
         state = self.state()
         self.assertEqual(state["drying_items"]["wet_cloth_main"]["support_id"], "porch_hook")
         self.assertEqual(state["drying_items"]["wet_cloth_main"]["moisture"], 75.0)
+
+        # 先挂者挪走即释放槽位，第二件此时才能进门廊。
+        code, moved = self.mutate(
+            {
+                "action": "hang_or_collect_cloth",
+                "operation": "move",
+                "item_id": "wet_cloth_main",
+                "target_support": "yard_line",
+            },
+            actor_side="subject",
+            now_iso=T0,
+        )
+        self.assertEqual(code, 200, moved)
+        code, accepted = self.mutate(
+            {
+                "action": "hang_or_collect_cloth",
+                "operation": "wet",
+                "item_id": "wet_cloth_guest",
+                "name": "客用棉巾",
+                "target_support": "porch_hook",
+            },
+            actor_side="subject",
+            now_iso=T0,
+        )
+        self.assertEqual(code, 200, accepted)
+        state = self.state()
+        self.assertEqual(state["drying_items"]["wet_cloth_main"]["support_id"], "yard_line")
+        self.assertEqual(state["drying_items"]["wet_cloth_guest"]["support_id"], "porch_hook")
 
     def test_04_half_dried_then_rain_is_settled_piecewise(self) -> None:
         """故障 4：晾到一半下雨，按真实天气区间分段结算，绝不整段当晴天。"""
@@ -924,6 +1008,19 @@ class TestCh46SevenDayContinuousLife(_OneDayTestCase):
             self._set_clock("2026-10-20T09:10:00+08:00")
             self._advance(now_iso=self._iso())
             self.assertIn(self._state()["journey"]["state"], ("at_place", "arrived"))
+
+            # 公告钉在公告栏上：先按既有 journey 真的走到街角（近路已知封，走长廊），
+            # 到场之后才轮到她决定读不读这张纸。
+            self._mutate(
+                {"action": "start_journey", "target_place": "street_corner",
+                 "preferred_branch": "eaves_walkway"},
+                actor_side="subject", now_iso=self._iso(),
+            )
+            self._set_clock("2026-10-20T09:20:00+08:00")
+            self._advance(now_iso=self._iso())
+            at_board = self._state()["journey"]
+            self.assertEqual(at_board["state"], "arrived")
+            self.assertEqual(at_board["current_place_id"], "street_corner")
 
             # 真正读一次公共告示。
             record = self._tick(

@@ -93,6 +93,8 @@ WORKER = textwrap.dedent(
     PHASE = __PHASE__
     WORK = __WORK__
     SENTINEL = __SENTINEL__
+    SELECTED_VERSION = __SELECT__
+    OBSERVED_AT = "2026-12-12T09:00:00+08:00"
     REPLY = '{"kind":"append_paragraph","text":"她接着写下新的一段。"}'
 
     env = odl.instance_environment(INSTANCE)
@@ -154,7 +156,21 @@ WORKER = textwrap.dedent(
                               if "CONTINUE" in [str(x) for x in (c.get("legal_decisions") or [])]]
             start_legal = [c for c in about_work
                            if "START" in [str(x) for x in (c.get("legal_decisions") or [])]]
-            chosen = (continue_legal or start_legal or [None])[0]
+            chosen = None
+            if PHASE == "first" and SELECTED_VERSION:
+                # v0.4 everyday work: the controlled selector deliberately picks *this* offer --
+                # the one that names the non-adjacent older version -- from the legal set.  It is a
+                # stand-in for her choosing it, never a claim that a model chose it on its own.
+                offered = [c for c in start_legal
+                           if any(SELECTED_VERSION in str(ref)
+                                  for ref in (c.get("target_refs") or []))]
+                if not offered:
+                    raise AssertionError(
+                        "the non-adjacent older version %r was not on offer: %r"
+                        % (SELECTED_VERSION, inner.seen))
+                chosen = offered[0]
+            if chosen is None:
+                chosen = (continue_legal or start_legal or [None])[0]
             if chosen is None:
                 raise AssertionError(
                     "no legal candidate about the work artifact in this window: %r"
@@ -187,11 +203,19 @@ WORKER = textwrap.dedent(
                 body = {}
             earlier = body.get("earlier_versions") or []
             tail = str(body.get("tail_of_current_text") or "")
+            selected = body.get("selected_version")
             rows.append({
                 "earlier_versions": [{"version_id": e.get("version_id"),
                                       "version_number": e.get("version_number"),
                                       "has_sentinel": SENTINEL in str(e.get("excerpt") or "")}
                                      for e in earlier if isinstance(e, dict)],
+                # v0.4 everyday work: the *chosen* older version, reported exactly as the request
+                # carried it (identity plus whether its bounded excerpt holds the sentinel).
+                "selected_version": ({"artifact_id": selected.get("artifact_id"),
+                                      "version_id": selected.get("version_id"),
+                                      "version_number": selected.get("version_number"),
+                                      "has_sentinel": SENTINEL in str(selected.get("excerpt") or "")}
+                                     if isinstance(selected, dict) else None),
                 "tail_has_sentinel": SENTINEL in tail,
                 "prompt_has_sentinel": SENTINEL in item["user_prompt"],
             })
@@ -230,12 +254,37 @@ WORKER = textwrap.dedent(
             "artifact_id": WORK})["head"]["version_id"]
 
 
+    def version_count():
+        answer = odl.supply_call(supply["supply_socket"], {
+            "op": "list_versions", "subject": data["subject_id"],
+            "artifact_id": WORK, "limit": 50})
+        return int(answer.get("total_versions") or 0)
+
+
     report["assembled_state"] = assembled.get("state")
     cycle = assembled["cycle"]
     report["budget_at_start"] = budget.view()
     report["pause_at_start"] = odl.status(INSTANCE)["pause"]
     report["state_at_start"] = odl.status(INSTANCE)["state"]["state_class"]
     report["head_at_start"] = head()
+
+    # ---- collection only: what does the ordinary candidate read offer, and does it write? ----
+    # The same source the round uses, asked exactly as the round asks it.  Nothing here may create a
+    # version, move the head, or open an Activity: the counts must come back unchanged.
+    collection = {"head_before": head(), "versions_before": version_count()}
+    report["source_wired"] = cycle.artifact_source is not None
+    if cycle.artifact_source is not None:
+        offered, _snap, _meta = cycle.artifact_source.materialize(observed_at=OBSERVED_AT)
+        collection["head_after"] = head()
+        collection["versions_after"] = version_count()
+        collection["candidate_count"] = len(offered)
+        collection["revisit_offered"] = [
+            {key: value for key, value in dict(entry).items()}
+            for entry in (getattr(cycle.artifact_source, "last_revisit_items", {}) or {}).values()]
+        collection["head_version_refs_offered"] = [
+            [str(ref) for ref in (getattr(record, "target_refs", ()) or ())]
+            for record in offered]
+    report["collection"] = collection
 
     if PHASE == "first":
         out = cycle.evaluate_once(trigger_ref="work-revisit:worker1", act=True)
@@ -423,7 +472,8 @@ class WorkRevisitRuntimeTest(unittest.TestCase):
                 .replace("__INSTANCE__", repr(str(self.instance_dir)))
                 .replace("__PHASE__", repr(phase))
                 .replace("__WORK__", repr(self.work_id))
-                .replace("__SENTINEL__", repr(SENTINEL_OLD)))
+                .replace("__SENTINEL__", repr(SENTINEL_OLD))
+                .replace("__SELECT__", repr(self.old_version_id)))
         done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                               timeout=600,
                               env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
@@ -473,11 +523,31 @@ class WorkRevisitRuntimeTest(unittest.TestCase):
 
         head_before = self._head()
         derived_versions_before = self._versions(self.derived_id)
+        versions_before = self._versions(self.work_id)
+        head_before_number = int(self.port.read_version(self.work_id, head_before)["version_number"])
+        old_number = int(self.port.read_version(self.work_id, self.old_version_id)["version_number"])
+        # The chosen version is non-adjacent: it is not the head and not the version behind the head.
+        self.assertLessEqual(old_number, head_before_number - 2)  # noqa: E501
 
         # ---- worker A (PID A): real writing chain, then pause + release -----------------
         first = self._worker("first")
         self.assertNotEqual(first["pid"], os.getpid(), first)
         self.assertEqual(first["assembled_state"], "READY", first)
+
+        # ---- collection offered the non-adjacent version, and wrote nothing ---------------
+        self.assertTrue(first["source_wired"], first)
+        collection = first["collection"]
+        self.assertEqual(collection["versions_before"], versions_before, collection)
+        self.assertEqual(collection["versions_after"], versions_before, collection)
+        self.assertEqual(collection["head_before"], head_before, collection)
+        self.assertEqual(collection["head_after"], head_before, collection)
+        # Exactly one deliberate offer, naming this work and this version -- not a title or a number.
+        self.assertEqual(len(collection["revisit_offered"]), 1, collection)
+        offer = collection["revisit_offered"][0]
+        self.assertEqual(offer["version_id"], self.old_version_id, offer)
+        self.assertEqual(int(offer["version_number"]), old_number, offer)
+        self.assertEqual(int(offer["head_version_number"]), head_before_number, offer)
+
         self.assertEqual(first["round"]["outcome"], "ACTED", first)
         self.assertTrue(first["round"]["owner_receipt"], first)
         self.assertIsNot(first["round"]["owner_version_created"], False, first)
@@ -489,6 +559,16 @@ class WorkRevisitRuntimeTest(unittest.TestCase):
         head_after_first = self._head()
         self.assertNotEqual(head_after_first, head_before, first)
         self.assertEqual(first["head_after_round"], head_after_first, first)
+
+        # The write landed as one CAS append on the head it read: the next version of the same work,
+        # parented by the head -- never a restore, a rewrite or a branch of any older version.
+        written = self.port.read_version(self.work_id, head_after_first)
+        self.assertEqual(int(written["version_number"]), head_before_number + 1, written)
+        self.assertEqual(written["parent_version_id"], head_before, written)
+        self.assertEqual(self._versions(self.work_id), versions_before + 1)
+        self.assertEqual(self.port.read_version(self.work_id, self.old_version_id)["content"], V_OLD)
+        self.assertEqual(
+            self.port.read_version(self.work_id, self.previous_version_id)["content"], V_PREV)
 
         # The real request, assembled by the cycle itself from the owner's previous version.
         self.assertEqual(len(first["requests"]), 1, first["requests"])
@@ -502,6 +582,18 @@ class WorkRevisitRuntimeTest(unittest.TestCase):
         # previous version, not from ``tail_of_current_text``.
         self.assertFalse(request["tail_has_sentinel"], request)
         self.assertTrue(request["prompt_has_sentinel"], request)
+
+        # ... and the version the controlled selector *chose* also reached the same request, with
+        # its own exact identity and its own bounded excerpt -- a second, separate half, not a
+        # substitute for the automatic one above.
+        chosen = request["selected_version"]
+        self.assertIsNotNone(chosen, request)
+        self.assertEqual(str(chosen["artifact_id"]).replace("artifact:", ""),
+                         self.work_id.replace("artifact:", ""), chosen)
+        self.assertEqual(chosen["version_id"], self.old_version_id, chosen)
+        self.assertEqual(int(chosen["version_number"]), old_number, chosen)
+        self.assertTrue(chosen["has_sentinel"], chosen)
+        self.assertNotEqual(chosen["version_id"], earlier["version_id"], request)
 
         calls_after_first = int(first["budget_after_reserve"]["utc_day_calls"])
         self.assertEqual(calls_after_first,

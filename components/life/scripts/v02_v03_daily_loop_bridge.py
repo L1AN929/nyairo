@@ -118,6 +118,7 @@ except ImportError:  # pragma: no cover - flat life/scripts import path
 import v03_economy_illness_bridge as v03_eco_bridge  # noqa: E402
 import v08_open_affordance as v08_open  # noqa: E402
 import v08_universal_matter as v08_matter  # noqa: E402
+import life_freeform_world_intent as v08_freeform  # noqa: E402
 import world_disposal_contract as v03_disposal  # noqa: E402
 
 try:  # Phase B0 shared transaction guard (flat or package import).
@@ -132,10 +133,13 @@ from components.phone import (  # noqa: E402
     emotional_tension_view,
     home_hearth_view,
     long_companionship_view,
+    market_handoff as market_handoff_view,
     outing_places_view,
+    place_booklet_readonly_adapter,
     somatic_comfort_view,
     v03_ecology_view,
     v03_embodied_social_view,
+    walk_observation_view,
     window_keepsake_view,
     workbench_curio_view,
 )
@@ -175,6 +179,7 @@ V04_ACTION_KIND_TO_INTERNAL: dict[str, str] = {
     "CARE_PORCH_PLANT": "water_or_move_plant",
     "ADVANCE_HOME_CRAFT": "craft_paper_or_box",
     "RETURN_NEIGHBORHOOD_LOAN": "shared_shelf_loan",
+    "REQUEST_NEIGHBORHOOD_LOAN_EXTENSION": "shared_shelf_loan",
 }
 V04_ACTION_FAMILIES_SELECTABLE = frozenset({
     "hang_drying_cloth",
@@ -183,6 +188,7 @@ V04_ACTION_FAMILIES_SELECTABLE = frozenset({
     "care_porch_plant",
     "advance_home_craft",
     "return_neighborhood_loan",
+    "request_neighborhood_loan_extension",
     # v0.8 Wave 3: 街道 / 告示 / 小册 / 书店展陈四类真实日常。
     "advance_neighborhood_journey",
     "read_public_notice",
@@ -200,7 +206,7 @@ FROZEN_ANCHOR_SHA256: dict[str, str] = {
     # 2026-11-14 X1 批次重钉：07 章 §四 生产接线（wake 票 est 合计 → reserve(est_tokens=...)
     # + daily_token_budget=50000 生产启用）有意修改装配文件；旧摘要 76b4c7cb…31fa5a。
     "components/life/scripts/autonomous_life_assembly.py": (
-        "f14fe6291e1a604520318ebf69acedb583dfc876bfde42f538d6f91017f37434"
+        "d97c7d0bc6ba34183916d01326a6e1ad8771b264abfe25c8f01ceaaa5d0c7419"
     ),
     "components/life/scripts/life_sharing_service.py": (
         "0becf7df4d9b34881817ff6f1defdcc15929eacbd6183d4c8a38c5a048d46038"
@@ -267,6 +273,13 @@ ACUTE_HUNGER_THRESHOLD: float = 0.70
 ACUTE_THIRST_THRESHOLD: float = 0.70
 ACUTE_WARMTH_CHILL_THRESHOLD: float = 0.35
 ACUTE_WARMTH_OVERHEAT_THRESHOLD: float = 0.75
+#: One ordinary (non-acute) seat/posture clue.  A single stable ``source_ref`` covers
+#: sit -> rest -> stop, because the Body action it names changes the pose/recovery it
+#: was read from: keeping one identity is what lets the receipt verifier still resolve
+#: the clue after the world step ran.
+ORDINARY_SEAT_REST_SOURCE_REF: str = "v03_body_care:seat_rest_here"
+#: The World owner's own seat affordances (copied; the package still owns the data).
+ORDINARY_SEAT_AFFORDANCES: frozenset[str] = frozenset({"SIT", "SIT_AT_CAFE"})
 MAX_ARBITRATED_DESIRE_CANDIDATES: int = 5
 ACUTE_BODY_CARE_FAMILIES: frozenset[str] = frozenset({
     "hang_outerwear",
@@ -303,6 +316,7 @@ V02_DAILY_FAMILY_TO_KIND: dict[str, str] = {
     "advance_workbench_draft": "ADVANCE_WORKBENCH",
     "follow_bookstore_bookmark": "FOLLOW_BOOKSTORE_BOOKMARK",
     "strenuous_outing_walk": "STRENUOUS_OUTING_WALK",
+    "keep_walk_note": "KEEP_WALK_NOTE",
     "observe_plant_journal": "OBSERVE_PLANT_JOURNAL",
     "clarify_common_ground": "CLARIFY_COMMON_GROUND",
     "advance_bounded_inquiry": "ADVANCE_BOUNDED_INQUIRY",
@@ -349,6 +363,43 @@ def _parse_iso(value: Any) -> Optional[datetime]:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=DEFAULT_TZ)
     return dt
+
+
+def _same_trip_booklet_impression(
+    inst_root: Path,
+    place_id: str,
+    started_at: Any,
+    now_iso: Any,
+) -> Optional[str]:
+    """Her own on-site booklet text, but only when *this* trip recorded it.
+
+    The booklet is reused strictly read-only.  An entry from an earlier day (or the
+    previous journey of the same route) is not this trip's observation and must not
+    become a note.  Nothing is generated here: an empty/missing entry returns ``None``.
+    """
+
+    try:
+        entry, _mapped = place_booklet_readonly_adapter.find_booklet_entry(inst_root, place_id)
+    except Exception:  # noqa: BLE001 - an unreadable booklet simply offers nothing
+        return None
+    if not entry:
+        return None
+    impression = str(entry.get("impression") or "").strip()
+    if not impression:
+        return None
+    recorded = _parse_iso(entry.get("recorded_at"))
+    start = _parse_iso(started_at)
+    end = _parse_iso(now_iso)
+    if recorded is None or end is None:
+        return None
+    try:
+        if recorded > end:
+            return None
+        if start is not None and recorded < start:
+            return None
+    except TypeError:  # mixed naive/aware timestamps are not evidence
+        return None
+    return impression
 
 
 def _format_iso(dt: datetime) -> str:
@@ -579,6 +630,7 @@ def has_v02_v03_active_state(day_root: Path | str) -> bool:
         inst_root / "world" / "npc_commitments_state.json",
         inst_root / "life" / "v09_true_stance_state.json",
         inst_root / "world" / "personal_objects_taxonomy.json",
+        v08_matter.state_path(inst_root),
     ):
         if rel_file.is_file() and not rel_file.is_symlink():
             return True
@@ -1536,11 +1588,15 @@ def _microzone_ecology_module() -> Any:
         return None
 
 
-def _read_microzone_view_zero_write(inst_root: Path) -> Optional[Mapping[str, Any]]:
+def _read_microzone_view_zero_write(
+    inst_root: Path, *, now_iso: Optional[str] = None
+) -> Optional[Mapping[str, Any]]:
     """Read the microzone ecology projection once, 100% zero-write.
 
     Prefers the engine's own reader; accepts either the ``include_private`` or the
     ``has_subject_capability`` keyword, and a bare positional call as a last resort.
+    The scan's observation clock is passed so the projection is not silently mixed
+    with the wall clock when the daily loop evaluates a specific ``now_iso``.
     A missing engine (or unreadable state) returns ``None`` -- never a write.
     """
 
@@ -1552,10 +1608,10 @@ def _read_microzone_view_zero_write(inst_root: Path) -> Optional[Mapping[str, An
         return None
     try:
         # The daily loop is the subject's own life, so the subject door is correct.
-        view = reader(inst_root, actor_side="subject")
+        view = reader(inst_root, actor_side="subject", now_iso=now_iso)
     except TypeError:
         try:
-            view = reader(inst_root, include_private=True)
+            view = reader(inst_root, include_private=True, now_iso=now_iso)
         except TypeError:
             try:
                 view = reader(inst_root)
@@ -1844,6 +1900,12 @@ def _v04_make_desc(
     return rec, desc
 
 
+#: 站在柜台时，最多同时给出几条「顺口问一句」的纸卡位置建议（每条绑定自己的建议 ID）。
+MAX_COUNTER_CARD_ASK_CANDIDATES: int = 2
+#: 居民请求在一条日常里最多出现几条候选（多条请求时按 request_id 稳定取前几条）。
+MAX_RESIDENT_REQUEST_CANDIDATES: int = 4
+
+
 def _collect_v04_neighborhood_candidates(
     inst_root: Path,
     now_dt: datetime,
@@ -1865,9 +1927,18 @@ def _collect_v04_neighborhood_candidates(
     weather = _v04_weather(state)
     items_out: list[tuple[CandidateRecord, dict[str, Any]]] = []
 
+    # 家/门廊/院是同一处够得到的范围：挂出、挪动、收回布巾都是亲手动作，
+    # 人不在这一处时既看不到精确湿度，也不出这类候选。复用 v0.4 引擎自己的
+    # 在场判定（与布巾命令、盆栽照料同一份事实），不在这里另造一套位置。
+    try:
+        care_scope = engine.household_care_scope(state)
+    except Exception:  # noqa: BLE001 - an unreadable scope never fabricates a cue
+        care_scope = {}
+    at_home_scope = bool(care_scope.get("reachable"))
+
     # 1-3. 布巾：挂出 / 遇雨抢收 / 干透收回 -----------------------------------------
     drying = state.get("drying_items") if isinstance(state.get("drying_items"), Mapping) else {}
-    for item_id in sorted(drying):
+    for item_id in sorted(drying) if at_home_scope else ():
         item = drying.get(item_id)
         if not isinstance(item, Mapping):
             continue
@@ -1887,29 +1958,37 @@ def _collect_v04_neighborhood_candidates(
         ):
             target = "yard_line" if weather == "clear" else "porch_hook"
             src = f"v04_courtyard_hang:{item_id}"
-            rec = _make_personal_candidate(
-                slug=f"v04_hang_cloth_{_safe_token(item_id)}",
-                target_ref=src,
-                causal_parent_refs=(src,),
-                provenance_refs=("v04_neighborhood:courtyard_hanging", src),
-                availability_basis="COURTYARD_HANG_WET_CLOTH",
-                observed_iso=observed_iso,
-            )
-            items_out.append(_v04_make_desc(
-                rec,
-                clue_domain="v04.neighborhood.courtyard_cloth",
-                action_family="hang_drying_cloth",
-                source_ref=src,
-                title=f"把室内的{label}挂到{'院子晾衣绳' if target == 'yard_line' else '门廊檐下'}晾干",
-                v04_action="hang_or_collect_cloth",
-                v04_payload={"operation": "hang", "item_id": item_id, "target_support": target},
-                v04_action_kind="HANG_DRYING_CLOTH",
-                extra={"target_support": target},
-            ))
+            # A full support is not advertised as available: the same owner
+            # facts that would reject the placement decide the candidate.
+            target_has_room = engine.support_has_room(state, target, item_id=item_id)
+            if target_has_room:
+                rec = _make_personal_candidate(
+                    slug=f"v04_hang_cloth_{_safe_token(item_id)}",
+                    target_ref=src,
+                    causal_parent_refs=(src,),
+                    provenance_refs=("v04_neighborhood:courtyard_hanging", src),
+                    availability_basis="COURTYARD_HANG_WET_CLOTH",
+                    observed_iso=observed_iso,
+                )
+                items_out.append(_v04_make_desc(
+                    rec,
+                    clue_domain="v04.neighborhood.courtyard_cloth",
+                    action_family="hang_drying_cloth",
+                    source_ref=src,
+                    title=f"把室内的{label}挂到{'院子晾衣绳' if target == 'yard_line' else '门廊檐下'}晾干",
+                    v04_action="hang_or_collect_cloth",
+                    v04_payload={"operation": "hang", "item_id": item_id, "target_support": target},
+                    v04_action_kind="HANG_DRYING_CLOTH",
+                    extra={"target_support": target},
+                ))
 
         # 2. 遇雨抢收（保持既有命名 ``v04_courtyard_cloth:<id>``），门廊一步之遥。
         rescue_emitted = False
-        if shelter == "open_air" and weather in V04_RAIN_WEATHER:
+        if (
+            shelter == "open_air"
+            and weather in V04_RAIN_WEATHER
+            and engine.support_has_room(state, "porch_hook", item_id=item_id)
+        ):
             src = f"v04_courtyard_cloth:{item_id}"
             rec = _make_personal_candidate(
                 slug=f"v04_rescue_cloth_{_safe_token(item_id)}",
@@ -1956,13 +2035,24 @@ def _collect_v04_neighborhood_candidates(
             ))
 
     # 4. 廊下/院子盆栽照料 -----------------------------------------------------------
+    # 是否够得到、有没有水，都问 v0.4 引擎自己的既有约定（家/院同处范围 + 声明式供水），
+    # 不在这里另造一套位置或水经济。人在外或路上时，院里的花盆干着也不跳出求救候选；
+    # 回来到够得到的地方，才按可见的蔫/渴给一条可选照料，没水就只是不给候选、允许暂缓。
     plant = state.get("potted_plant") if isinstance(state.get("potted_plant"), Mapping) else {}
     if plant:
-        plant_id = str(plant.get("plant_id") or "porch_fern")
-        place = str(plant.get("place_id") or "porch")
+        plant_id = str(plant.get("plant_id") or "")
+        place = str(plant.get("place_id") or "")
         hydration = float(plant.get("hydration", 70.0))
         plant_stage = str(plant.get("stage") or "").strip().lower()
-        if place == "yard" and weather in ("rain", "drizzle"):
+        water_supply: Mapping[str, Any] = {}
+        try:
+            water_supply = engine.resolve_plant_water_supply(state)
+        except Exception:  # noqa: BLE001 - an unreadable supply never fabricates a cue
+            water_supply = {}
+        place_word = str(engine._place_short_name(place) or "")
+        plant_label = str(plant.get("name") or "")
+        water_source_id = str(water_supply.get("source_id") or "")
+        if at_home_scope and place == "yard" and weather in ("rain", "drizzle"):
             src = f"v04_porch_plant:{plant_id}"
             rec = _make_personal_candidate(
                 slug=f"v04_porch_plant_{_safe_token(plant_id)}",
@@ -1977,13 +2067,17 @@ def _collect_v04_neighborhood_candidates(
                 clue_domain="v04.neighborhood.potted_plant",
                 action_family="care_porch_plant",
                 source_ref=src,
-                title="把露天小院里的盆栽搬回有檐门廊挡雨",
+                title=f"把{place_word}那盆{plant_label}搬回有檐门廊挡雨",
                 v04_action="water_or_move_plant",
                 v04_payload={"operation": "move", "plant_id": plant_id, "target_place": "porch"},
                 v04_action_kind="CARE_PORCH_PLANT",
-                extra={"plant_operation": "move"},
+                extra={"plant_operation": "move", "care_reachable_now": True},
             ))
-        elif plant_stage == "wilting_recoverable" or hydration <= V04_PLANT_THIRSTY_HYDRATION:
+        elif (
+            at_home_scope
+            and bool(water_supply.get("available"))
+            and (plant_stage == "wilting_recoverable" or hydration <= V04_PLANT_THIRSTY_HYDRATION)
+        ):
             src = f"v04_porch_plant:{plant_id}"
             rec = _make_personal_candidate(
                 slug=f"v04_porch_plant_{_safe_token(plant_id)}",
@@ -1999,14 +2093,24 @@ def _collect_v04_neighborhood_candidates(
                 action_family="care_porch_plant",
                 source_ref=src,
                 title=(
-                    "门廊那盆常春藤叶尖发蔫了，可以浇点水让它缓过来"
+                    f"{place_word}那盆{plant_label}叶尖发蔫了，可以浇点水让它缓过来"
                     if plant_stage == "wilting_recoverable"
-                    else "给门廊那盆常春藤浇一点水"
+                    else f"给{place_word}那盆{plant_label}浇一点水"
                 ),
                 v04_action="water_or_move_plant",
-                v04_payload={"operation": "water", "plant_id": plant_id, "water_amount": 45.0},
+                v04_payload={
+                    "operation": "water",
+                    "plant_id": plant_id,
+                    "water_amount": float(getattr(engine, "PLANT_WATER_DEFAULT_AMOUNT", 45.0)),
+                    "water_source_id": water_source_id,
+                },
                 v04_action_kind="CARE_PORCH_PLANT",
-                extra={"plant_operation": "water"},
+                extra={
+                    "plant_operation": "water",
+                    "care_reachable_now": True,
+                    "water_source_id": water_source_id,
+                    "water_supply_kind": str(water_supply.get("supply_kind") or ""),
+                },
             ))
 
     # 5. 书桌纸盒 / 卡片手作（高负荷创作：生病发烧时由 Wave 1 创作门拦下） -------------
@@ -2064,18 +2168,199 @@ def _collect_v04_neighborhood_candidates(
                 creative_intensive=True,
             ))
 
-    # 6. 街角共享架工具归还 / 旧书店借还跑腿 ----------------------------------------
+    # 6. 街角共享架工具借 / 还 / 旧书店借还跑腿 ----------------------------------------
     public = state.get("public_life") if isinstance(state.get("public_life"), Mapping) else {}
     shelf = (
         public.get("shared_shelf", {}).get("items")
         if isinstance(public.get("shared_shelf"), Mapping)
         else {}
     )
+    # Which shared-shelf lender items already have a live home mirror (a real
+    # ``nb_shared_shelf_<item>`` object still out on loan)?  The mirror is the
+    # authority for "this is physically at home now": such a loan is returned
+    # through the matter door (both custody records move together), and the old
+    # v04-only errand candidate is kept only for a legacy loan with no mirror.
+    active_mirror_items: set[str] = set()
+    active_book_mirror_items: set[str] = set()
+    live_mirrors: dict[str, dict[str, Any]] = {}
+    try:
+        _mstate = v08_matter._read_state_zero_write(inst_root)
+        for _oid, _obj in (_mstate.get("matter_objects") or {}).items():
+            if not isinstance(_obj, Mapping) or _obj.get("returned_out") or _obj.get("discarded"):
+                continue
+            _meta = _obj.get("loan_meta")
+            if not isinstance(_meta, Mapping):
+                continue
+            if (
+                str(_meta.get("source_ring") or "") == "shared_shelf"
+                and str(_meta.get("loan_status") or "") == "borrowed"
+            ):
+                active_mirror_items.add(str(_meta.get("neighborhood_item_id") or ""))
+                live_mirrors[str(_oid)] = {
+                    "object_id": str(_oid),
+                    "item_id": str(_meta.get("neighborhood_item_id") or ""),
+                    "label": str(_obj.get("label_cn") or _oid),
+                    "due_at": _meta.get("due_at"),
+                }
+            elif (
+                str(_meta.get("source_ring") or "") == "bookstore"
+                and str(_meta.get("loan_status") or "") == "borrowed"
+            ):
+                active_book_mirror_items.add(str(_meta.get("neighborhood_item_id") or ""))
+    except Exception:  # noqa: BLE001 - a missing mirror read never blocks a candidate
+        active_mirror_items = set()
+        active_book_mirror_items = set()
+        live_mirrors = {}
+
+    # Ch.39 §三 / Ch.42 §三：借、还都是「人走到交接点」才发生的物理动作。先按 journey
+    # 的真实状态判断她在哪儿：在途中（含停在路口）先不另发目的地候选，第 7 节负责把
+    # 这一步走完；人在家就先发既有的 start_journey 出门，到了共享架才发借入。
+    _journey_rec = state.get("journey") if isinstance(state.get("journey"), Mapping) else {}
+    _j_state = str(_journey_rec.get("state") or "").strip().lower()
+    _j_place = str(_journey_rec.get("current_place_id") or "").strip()
+    journey_in_transit = _j_state == "in_transit" or (
+        _j_state == "paused_at_node" and not _j_place
+    )
+    place_now = "" if journey_in_transit else (_j_place or "home")
+    shelf_place_id = "street_corner"
+    # Ch.39 §六 出门准备：借、还都是「人走到交接点」才发生的物理动作。随身容器不再是
+    # 硬编码的一只包，而是从真实 matter 里读出来——她在家、包也在家，出门才顺手带上；
+    # 包不在家（留在别处）就绝不自动去拿。没有包也能出门（空手），借到的东西就用手拿着。
+    matter_objects = (
+        _mstate.get("matter_objects")
+        if isinstance(_mstate.get("matter_objects"), Mapping)
+        else {}
+    )
+    matter_zones = (
+        _mstate.get("zones") if isinstance(_mstate.get("zones"), Mapping) else {}
+    )
+    _matter_journey_doc = v08_matter._read_neighborhood_journey_zero_write(inst_root)
+    home_bag_id = ""
+    carried_bag_id = ""
+    for _cand_oid in sorted(matter_objects):
+        _cand = matter_objects[_cand_oid]
+        if not isinstance(_cand, Mapping):
+            continue
+        if _cand.get("consumed") or _cand.get("discarded") or _cand.get("returned_out"):
+            continue
+        if not v08_matter._object_is_portable_carrier(_cand):
+            continue
+        if not v08_matter._object_is_bag_like_carrier(_cand):
+            continue
+        try:
+            _loc = v08_matter._derive_effective_location_readonly(
+                str(_cand_oid),
+                matter_objects,
+                zones_by_id=matter_zones,
+                perspective="actual",
+                journey_doc=_matter_journey_doc,
+            )
+        except Exception:  # noqa: BLE001 - an unreadable bag just isn't carried
+            continue
+        if _loc.get("carried_on_journey"):
+            if not carried_bag_id:
+                carried_bag_id = str(_cand_oid)
+        elif str(_loc.get("effective_place_id") or "") == "home" and not home_bag_id:
+            home_bag_id = str(_cand_oid)
+    journey_go_places: set[str] = set()
+
+    def _append_journey_go(
+        target_place: str, *, title: str, carry: list[str], basis: str
+    ) -> None:
+        """One real outing through the existing ``start_journey`` product command."""
+
+        if target_place in journey_go_places:
+            return
+        journey_go_places.add(target_place)
+        src = f"v04_journey_go:{target_place}"
+        rec = _make_personal_candidate(
+            slug=f"v04_journey_go_{_safe_token(target_place)}",
+            target_ref=src,
+            causal_parent_refs=(src,),
+            provenance_refs=("v04_neighborhood:journey", src),
+            availability_basis=basis,
+            observed_iso=observed_iso,
+        )
+        payload: dict[str, Any] = {"target_place": target_place}
+        carried = [token for token in carry if token]
+        if carried:
+            payload["carry_item_ids"] = carried
+        items_out.append(_v04_make_desc(
+            rec,
+            clue_domain="v04.neighborhood.journey",
+            action_family="outing",
+            source_ref=src,
+            title=title,
+            v04_action="start_journey",
+            v04_payload=payload,
+            v04_action_kind="START_NEIGHBORHOOD_JOURNEY",
+            requires_outing=True,
+            extra={"journey_target_place": target_place},
+        ))
+    # 6a'. 借来的东西已经在手上：还没到期就先带着它走回家（家里的桌台够得着才谈
+    #      得上用），到期了就带上它走回共享架交还。两步都走既有的 start_journey，
+    #      途中不交接、不提前放回架上。先占住目的地，免得下面"去借另一件"的出门
+    #      候选把身上的借物漏掉。
+    if not journey_in_transit and live_mirrors:
+        _first_mirror = live_mirrors[sorted(live_mirrors)[0]]
+        _due_dt = _parse_iso(_first_mirror.get("due_at"))
+        _due_soon = _due_dt is not None and (_due_dt - now_dt).total_seconds() <= 12 * 3600
+        if place_now == shelf_place_id and not _due_soon:
+            _append_journey_go(
+                "home",
+                title=f"带着借来的{_first_mirror['label']}回家",
+                carry=[str(_first_mirror["object_id"])],
+                basis="LOAN_IN_HAND_GO_HOME",
+            )
+        elif place_now == "home" and _due_soon:
+            _append_journey_go(
+                shelf_place_id,
+                title=f"带上借来的{_first_mirror['label']}，走回街角共享架还回去",
+                carry=[str(_first_mirror["object_id"])],
+                basis="LOAN_DUE_BACK_AT_STREET_CORNER",
+            )
+
     for tool_id in sorted(shelf or {}):
         tool = shelf.get(tool_id)
         if not isinstance(tool, Mapping):
             continue
-        if str(tool.get("status") or "") == "borrowed" and str(tool.get("holder") or "") == "subject":
+        item_status = str(tool.get("status") or "")
+        has_mirror = tool_id in active_mirror_items
+        if item_status == "borrowed" and str(tool.get("holder") or "") == "subject":
+            # An optional remote request, never a tick-side write.  The lender
+            # row owns eligibility even when this loan has a physical mirror.
+            due_dt = _parse_iso(tool.get("due_at"))
+            if (str(tool.get("borrowed_by") or "") == "subject"
+                    and due_dt is not None and (due_dt - now_dt).total_seconds() <= 12 * 3600
+                    and not tool.get("extension_request")):
+                label = str(tool.get("name") or tool_id)
+                loan_ref = _safe_token(str(tool.get("loan_id") or tool.get("borrowed_at") or ""))
+                src = f"v04_loan_extension:{tool_id}:{loan_ref}"
+                rec = _make_personal_candidate(
+                    slug=f"v04_loan_extension_{_safe_token(tool_id)}",
+                    target_ref=src,
+                    causal_parent_refs=(src,),
+                    provenance_refs=("v04_neighborhood:shared_shelf", src),
+                    availability_basis="ACTIVE_SHARED_LOAN_DUE_SOON",
+                    observed_iso=observed_iso,
+                )
+                request_payload: dict[str, Any] = {"operation": "request_extension", "item_id": tool_id, "extra_hours": 24}
+                if tool.get("loan_id"):
+                    request_payload["loan_id"] = tool["loan_id"]
+                items_out.append(_v04_make_desc(
+                    rec,
+                    clue_domain="v04.neighborhood.shared_shelf_loan",
+                    action_family="request_neighborhood_loan_extension",
+                    source_ref=src,
+                    title=f"问问共享架，借来的{label}能否晚些归还",
+                    v04_action="shared_shelf_loan",
+                    v04_payload=request_payload,
+                    v04_action_kind="REQUEST_NEIGHBORHOOD_LOAN_EXTENSION",
+                ))
+            # Legacy loan with no home mirror: the old v04-only return errand.
+            # With a mirror, the matter ``v08_matter:return_loan`` candidate owns it.
+            if has_mirror:
+                continue
             src = f"v04_errand_return:{tool_id}"
             label = str(tool.get("name") or tool_id)
             rec = _make_personal_candidate(
@@ -2099,6 +2384,74 @@ def _collect_v04_neighborhood_candidates(
                 requires_outing=True,
                 extra={"v04_loan_kind": "shared_shelf"},
             ))
+        elif item_status == "on_shelf" and not has_mirror:
+            # 6a. 街角共享架上有没借出的真实物件、家里又没有同一件的活镜像时，
+            #     由真实 shelf 状态零写入地推出一条"去借回来"的跑腿候选。交接点
+            #     在共享架所在的街角：人在家就先走既有的 start_journey 出门，
+            #     到了街角才发借入（借来的东西当场进她随身的包，回家再放下）。
+            #     绝不硬编码某一物件，也不把"账本已借"当成"已经带回家"。
+            label = str(tool.get("name") or tool_id)
+            if journey_in_transit:
+                continue  # 第 7 节正在把脚下的路走完，不另发新的目的地
+            if place_now != shelf_place_id:
+                _append_journey_go(
+                    shelf_place_id,
+                    title=f"出门走到街角共享架，把{label}借回来",
+                    # 只在她确实把包带出门时才写进 carry：包留在家里就不顺手带，
+                    # 这一趟空手出门也完全合法（Ch.39 §六）。
+                    carry=[home_bag_id] if home_bag_id else [],
+                    basis="SHARED_SHELF_AWAITS_AT_STREET_CORNER",
+                )
+                continue
+            src = f"v08_matter:borrow_loan:{tool_id}"
+            rec = _make_personal_candidate(
+                slug=f"v08_borrow_shelf_{_safe_token(tool_id)}",
+                target_ref=src,
+                causal_parent_refs=(src,),
+                provenance_refs=("v04_neighborhood:shared_shelf", src),
+                availability_basis="SHARED_SHELF_ITEM_ON_SHELF",
+                observed_iso=observed_iso,
+            )
+            # 借入落点：身上真带着的容器（哪一只都行，不硬编码一只包）就用它；
+            # 空手就用手拿着——绝不在借入这一步凭空造包。
+            borrow_step: dict[str, Any] = {
+                "op": "BORROW_NEIGHBORHOOD_ITEM",
+                "source_ring": "shared_shelf",
+                "neighborhood_item_id": tool_id,
+                "loan_hours": 48,
+            }
+            if carried_bag_id:
+                borrow_step["carry_carrier_id"] = carried_bag_id
+            borrow_intent = (
+                f"在街角共享架把{label}借到手上，收进随身的{carried_bag_id}"
+                if carried_bag_id
+                else f"在街角共享架把{label}借到手上，空手拿着"
+            )
+            items_out.append((
+                rec,
+                {
+                    "candidate_id": rec.candidate_id,
+                    "clue_domain": "v04.neighborhood.shared_shelf_loan",
+                    "action_family": "compose_open_act",
+                    "source_ref": src,
+                    "matter_target_ref": src,
+                    "availability_basis": "SHARED_SHELF_ITEM_ON_SHELF",
+                    "provenance_refs": list(rec.provenance_refs),
+                    "title": f"在街角共享架把{label}借到手上",
+                    "title_hint": f"在街角共享架把{label}借到手上"[:120],
+                    "topic_key": autonomy_rhythm_view._normalize_topic_key(f"借回{label}"),
+                    "requires_outing": True,
+                    "strenuous_outing": True,
+                    "creative_intensive": False,
+                    "impulse_purchase": False,
+                    "open_act_payload": {
+                        "intent_cn": borrow_intent,
+                        "strenuous_outing": True,
+                        "steps": [borrow_step],
+                    },
+                },
+            ))
+
 
     bookstore = (
         public.get("bookstore") if isinstance(public.get("bookstore"), Mapping) else {}
@@ -2113,6 +2466,62 @@ def _collect_v04_neighborhood_candidates(
             continue
         src = f"v04_errand_return:{book_id}"
         title = str(book.get("title") or book_id)
+        if book_id in active_book_mirror_items and not store_open:
+            # A closed-counter return with a live matter mirror must remain one
+            # physical object.  Send her to a world-declared, reachable box, then
+            # let the matter owner offer and revalidate the actual drop there.
+            # The old v04-only return candidate would close the loan ledger while
+            # leaving its real mirror behind at the subject's former location.
+            if journey_in_transit:
+                continue
+            box_specs = engine.read_return_handoff_boxes_zero_write(inst_root)
+            accepting_boxes = [
+                row
+                for row in box_specs
+                if engine._box_accepts_loan(row, source_ring="bookstore")
+                and bool(row.get("accessible_when_closed", True))
+                and bool(row.get("after_hours_only", True))
+            ]
+            if not accepting_boxes:
+                continue
+            box = next(
+                (
+                    row
+                    for row in accepting_boxes
+                    if place_now in (row.get("reachable_places") or ())
+                ),
+                accepting_boxes[0],
+            )
+            reachable_places = list(box.get("reachable_places") or ())
+            target_place = str(box.get("v04_place_id") or "").strip()
+            if target_place not in engine.PLACES_BY_ID:
+                target_place = next(
+                    (str(place) for place in reachable_places if str(place) in engine.PLACES_BY_ID),
+                    "",
+                )
+            if not target_place:
+                continue
+            if place_now not in reachable_places:
+                mirror = next(
+                    (
+                        row
+                        for row in _mstate.get("matter_objects", {}).values()
+                        if isinstance(row, Mapping)
+                        and isinstance(row.get("loan_meta"), Mapping)
+                        and str(row["loan_meta"].get("source_ring") or "") == "bookstore"
+                        and str(row["loan_meta"].get("neighborhood_item_id") or "") == book_id
+                        and str(row["loan_meta"].get("loan_status") or "") == "borrowed"
+                    ),
+                    None,
+                )
+                mirror_id = str((mirror or {}).get("object_id") or f"nb_bookstore_{book_id}")
+                _append_journey_go(
+                    target_place,
+                    title=f"把借来的《{title}》带到闭店后的归还交接点",
+                    carry=[mirror_id],
+                    basis="BOOKSTORE_RETURN_BOX_AWAITS_AT_DECLARED_PLACE",
+                )
+            continue
         payload: dict[str, Any] = {
             "service": "return_book",
             "book_id": book_id,
@@ -2144,18 +2553,167 @@ def _collect_v04_neighborhood_candidates(
             extra={"v04_loan_kind": "bookstore", "via_return_box": not store_open},
         ))
 
-    # 6b. Ch.26/Ch.53：店主柜台有真实动静时，最多发 1 条可选的书店走动机会。
-    #     只有「未核实的传闻」或「卡片位置建议（待店主看 / 已定 / 已挪）」才算动静；
-    #     平静的默认轮值不占配额，闭店时也从不发这条。
+    # 6a''. 柜台预留：她在柜台把一册书留到约定时间、空手离店之后，只要书行上的
+    #       ``reservation_expires_at`` 还没到，日常候选里就有一条「回店取那册书」的
+    #       机会；取不取都行，不回来也没有人追着要。判断只用记录里的书与时限，不按
+    #       某个书名写剧情。店没开、人还在路上都不发借入：实物只在营业的柜台当面
+    #       交接（借阅本身走既有的 BORROW_NEIGHBORHOOD_ITEM / borrow_book）。
+    #       到点之后行不再是有效预留（即使只读路径还没结算），旧的约定既不能强取，
+    #       也不会自动续期。
+    if store_open:
+        try:
+            active_reserved_ids = engine.active_subject_reservation_ids(state, now_dt)
+        except Exception:  # noqa: BLE001 - an unreadable row is simply not an offer
+            active_reserved_ids = []
+        for book_id in active_reserved_ids:
+            book = books.get(book_id)
+            if not isinstance(book, Mapping):
+                continue
+            if book_id in active_mirror_items:
+                continue
+            title = str(book.get("title") or book_id)
+            if journey_in_transit:
+                continue  # 第 7 节正在把脚下的路走完，不另发新的目的地
+            if place_now != "bookstore":
+                _append_journey_go(
+                    "bookstore",
+                    title=f"在约定的时间前回旧书店，取走留着的《{title}》",
+                    # 家里带着包就顺手带上；空手出门也合法，书到时候拿在手上。
+                    carry=[home_bag_id] if home_bag_id else [],
+                    basis="BOOKSTORE_RESERVATION_AWAITS_PICKUP",
+                )
+                continue
+            src = f"v08_matter:borrow_loan:{book_id}"
+            rec = _make_personal_candidate(
+                slug=f"v08_borrow_bookstore_{_safe_token(book_id)}",
+                target_ref=src,
+                causal_parent_refs=(src,),
+                provenance_refs=("v04_neighborhood:bookstore_reservation", src),
+                availability_basis="BOOKSTORE_RESERVATION_AWAITS_PICKUP",
+                observed_iso=observed_iso,
+            )
+            borrow_step: dict[str, Any] = {
+                "op": "BORROW_NEIGHBORHOOD_ITEM",
+                "source_ring": "bookstore",
+                "neighborhood_item_id": book_id,
+                "loan_days": 7,
+            }
+            if carried_bag_id:
+                borrow_step["carry_carrier_id"] = carried_bag_id
+            borrow_intent = (
+                f"在旧书店柜台取走先前留着的《{title}》，收进随身的{carried_bag_id}"
+                if carried_bag_id
+                else f"在旧书店柜台取走先前留着的《{title}》，空手拿着"
+            )
+            items_out.append((
+                rec,
+                {
+                    "candidate_id": rec.candidate_id,
+                    "clue_domain": "v04.neighborhood.bookstore_reservation",
+                    "action_family": "compose_open_act",
+                    "source_ref": src,
+                    "matter_target_ref": src,
+                    "availability_basis": "BOOKSTORE_RESERVATION_AWAITS_PICKUP",
+                    "provenance_refs": list(rec.provenance_refs),
+                    "title": f"在旧书店柜台取走留着的《{title}》",
+                    "title_hint": f"在旧书店柜台取走留着的《{title}》"[:120],
+                    "topic_key": autonomy_rhythm_view._normalize_topic_key(
+                        f"取预留的《{title}》"
+                    ),
+                    "requires_outing": True,
+                    "strenuous_outing": True,
+                    "creative_intensive": False,
+                    "impulse_purchase": False,
+                    "reservation_expires_at": book.get("reservation_expires_at"),
+                    "optional": True,
+                    "deferral_allowed": True,
+                    "open_act_payload": {
+                        "intent_cn": borrow_intent,
+                        "strenuous_outing": True,
+                        "steps": [borrow_step],
+                    },
+                },
+            ))
+
+    # 6b. Ch.26 §七 / Ch.42 §五·§六：店主柜台上的真实动静，分两种日常选择。
+    #
+    #     (a) 站在柜台（店在营业、journey 就是 ``at_place/arrived:bookstore``）时，她
+    #         自己真实提过、还没在柜台问过的那条位置建议，各是一条「顺口问一句」的
+    #         可选机会：问不问都行，不问什么都不写（采集本身零写），问了才走既有
+    #         owner ``ask_card_spot`` 拿当下答复。候选绑定那条建议的真实
+    #         ``suggestion_id``，店里另有一张卡也不会问错；未定与已定在标题、出现时机
+    #         上一模一样，候选本身不泄露世界现在有没有结论；已经真的问过的那条不再
+    #         机械追问（想再问得她自己回到柜台发起，不设倒计时）。
+    #     (b) 不在柜台：最多 1 条既有的「去店里看看」走动机会，只在有未核实的传闻或
+    #         卡片建议时出现，同样不泄底；闭店时两种都不发。
     if store_open:
         shop_life = (
             bookstore.get("shopkeeper_life")
             if isinstance(bookstore.get("shopkeeper_life"), Mapping)
             else {}
         )
+        at_counter = (
+            not journey_in_transit
+            and _j_place.strip().lower() == "bookstore"
+            and _j_state in ("at_place", "arrived")
+        )
+        _craft_bench = (
+            state.get("craft_bench") if isinstance(state.get("craft_bench"), Mapping) else {}
+        )
+        shop_cards = (
+            _craft_bench.get("cards")
+            if isinstance(_craft_bench.get("cards"), Mapping)
+            else {}
+        )
+        if at_counter and shop_life:
+            unasked = [
+                sug
+                for sug in reversed(list(shop_life.get("card_spot_suggestions") or []))
+                if isinstance(sug, Mapping)
+                and str(sug.get("status") or "").strip().lower()
+                in ("pending_shopkeeper_review", "adopted", "relocated")
+                and str(sug.get("suggestion_id") or "").strip()
+                and not sug.get("subject_learned_at")
+                and not str(sug.get("subject_learned_status") or "").strip()
+            ][:MAX_COUNTER_CARD_ASK_CANDIDATES]
+            for sug in unasked:
+                sid = str(sug.get("suggestion_id")).strip()
+                card_row = shop_cards.get(str(sug.get("card_id") or ""))
+                card_lbl = (
+                    str(card_row.get("title") or "").strip()
+                    if isinstance(card_row, Mapping)
+                    else ""
+                )
+                label = f"《{card_lbl}》那张卡" if card_lbl else "那张纸卡"
+                src = f"v04_bookstore_shopkeeper:{_safe_token(sid)}"
+                rec = _make_personal_candidate(
+                    slug=f"v04_bookstore_card_ask_{_safe_token(sid)}",
+                    target_ref=src,
+                    causal_parent_refs=(src,),
+                    provenance_refs=("v04_neighborhood:bookstore_shopkeeper", src),
+                    availability_basis="BOOKSTORE_COUNTER_CARD_SPOT_FOLLOWUP",
+                    observed_iso=observed_iso,
+                )
+                items_out.append(_v04_make_desc(
+                    rec,
+                    clue_domain="v04.neighborhood.bookstore_shopkeeper",
+                    action_family="ask_bookstore_card_spot",
+                    source_ref=src,
+                    title=f"在柜台顺口问问{label}的事（问不问都行）",
+                    v04_action="bookstore_service",
+                    v04_payload={"service": "ask_card_spot", "suggestion_id": sid},
+                    v04_action_kind="ASK_BOOKSTORE_CARD_SPOT",
+                    requires_outing=False,
+                    extra={
+                        "shopkeeper_ref_id": sid,
+                        "optional": True,
+                        "zero_debt": True,
+                        "deferral_allowed": True,
+                    },
+                ))
         shop_ref_id = ""
         shop_title = ""
-        if shop_life:
+        if shop_life and not at_counter:
             for rumor in shop_life.get("heard_rumors") or []:
                 if not isinstance(rumor, Mapping) or rumor.get("verified_firsthand"):
                     continue
@@ -2174,7 +2732,7 @@ def _collect_v04_neighborhood_candidates(
                     sid = str(sug.get("suggestion_id") or sug.get("card_id") or "").strip()
                     if sid:
                         shop_ref_id = sid
-                        shop_title = "去旧书店看看那张纸卡最后摆在了哪儿"
+                        shop_title = "去旧书店柜台问问那张纸卡的事"
                         break
         if shop_ref_id:
             browse_id = sorted(books)[0] if books else "book_botanical_plates"
@@ -2198,6 +2756,174 @@ def _collect_v04_neighborhood_candidates(
                 v04_action_kind="VISIT_BOOKSTORE_SHOPKEEPER",
                 requires_outing=True,
                 extra={"shopkeeper_ref_id": shop_ref_id},
+            ))
+
+    # 6b'. 居民提出的具体需求：店主把一件想做的东西说清楚了，接不接由她当场答。
+    #      只把**明确接受**当作承诺；「只给个想法」和婉拒都不形成承诺、不进陈列。
+    #      应答与交付都只能在营业的柜台当面做，候选不替她答应，也不把请求正文
+    #      当成已经到手的任务。已接受且在既有工作台里有一个可交付版本时，才给一条
+    #      「把这一版交过去」的机会；版本引用取自工作台记录的 head，不复制正文。
+    if store_open:
+        at_counter = (
+            not journey_in_transit
+            and _j_place.strip().lower() == "bookstore"
+            and _j_state in ("at_place", "arrived")
+        )
+        try:
+            # Data-driven requests are merged from the world package on an
+            # in-memory copy; the collector itself stays zero-write.
+            request_rows = engine.read_resident_requests_zero_write(
+                inst_root, now_iso=observed_iso, preloaded_state=state
+            )
+        except Exception:  # noqa: BLE001 - an unreadable request block is simply absent
+            request_rows = []
+        open_requests = [
+            row
+            for row in request_rows
+            if str(row.get("status") or "open").strip().lower() in ("open", "idea_offered")
+        ]
+        accepted_requests = [
+            row
+            for row in request_rows
+            if str(row.get("status") or "").strip().lower() == "accepted"
+        ]
+        if at_counter:
+            emitted = 0
+            for row in open_requests[:MAX_RESIDENT_REQUEST_CANDIDATES]:
+                if emitted >= MAX_RESIDENT_REQUEST_CANDIDATES:
+                    break
+                rid = str(row.get("request_id") or "").strip()
+                if not rid:
+                    continue
+                title = str(row.get("title_cn") or rid)
+                spec = str(row.get("spec_cn") or "").strip()
+                if spec:
+                    title = f"{title}（{spec[:60]}）"
+                for response, label, slug_suffix, kind in (
+                    ("accept", f"在柜台答应替店主做{title}", "accept", "ACCEPT_RESIDENT_REQUEST"),
+                    ("idea_only", f"跟店主说{title}先只是个想法，不接成约定", "idea", "OFFER_RESIDENT_REQUEST_IDEA"),
+                    ("decline", f"在柜台婉拒店主提出的{title}", "decline", "DECLINE_RESIDENT_REQUEST"),
+                ):
+                    src = f"v04_resident_request:{_safe_token(rid)}:{slug_suffix}"
+                    rec = _make_personal_candidate(
+                        slug=f"v04_resident_request_{_safe_token(rid)}_{slug_suffix}",
+                        target_ref=src,
+                        causal_parent_refs=(src,),
+                        provenance_refs=("v04_neighborhood:resident_request", src),
+                        availability_basis="RESIDENT_REQUEST_AT_COUNTER",
+                        observed_iso=observed_iso,
+                    )
+                    items_out.append(_v04_make_desc(
+                        rec,
+                        clue_domain="v04.neighborhood.resident_request",
+                        action_family="respond_to_resident_request",
+                        source_ref=src,
+                        title=label,
+                        v04_action="bookstore_service",
+                        v04_payload={
+                            "service": "respond_to_resident_request",
+                            "request_id": rid,
+                            "response": response,
+                        },
+                        v04_action_kind=kind,
+                        requires_outing=False,
+                        extra={
+                            "resident_request_id": rid,
+                            "optional": True,
+                            "zero_debt": True,
+                            "deferral_allowed": True,
+                        },
+                    ))
+                    emitted += 1
+            # 已经明确接受、且工作台里确实有一个 head 版本可交付：给一次当面交付。
+            if accepted_requests and emitted < MAX_RESIDENT_REQUEST_CANDIDATES:
+                work: Optional[Mapping[str, Any]] = None
+                try:
+                    tray_path = workbench_curio_view.tray_path(inst_root)
+                    if tray_path.is_file() and not tray_path.is_symlink():
+                        tray_state, tray_reason = workbench_curio_view.read_tray_state(inst_root)
+                        if tray_reason is None:
+                            tray = (
+                                tray_state.get("tray")
+                                if isinstance(tray_state.get("tray"), Mapping)
+                                else {}
+                            )
+                            candidate_work = tray.get("work")
+                            if isinstance(candidate_work, Mapping):
+                                work = candidate_work
+                except Exception:  # noqa: BLE001 - an unreadable tray simply has no delivery offer
+                    work = None
+                art_id = str((work or {}).get("artifact_id") or "").strip()
+                ver_id = str((work or {}).get("baseline_version_id") or "").strip()
+                if art_id and ver_id:
+                    for row in accepted_requests[:MAX_RESIDENT_REQUEST_CANDIDATES]:
+                        if emitted >= MAX_RESIDENT_REQUEST_CANDIDATES:
+                            break
+                        rid = str(row.get("request_id") or "").strip()
+                        if not rid:
+                            continue
+                        title = str(row.get("title_cn") or rid)
+                        src = f"v04_resident_request_delivery:{_safe_token(rid)}"
+                        rec = _make_personal_candidate(
+                            slug=f"v04_resident_request_delivery_{_safe_token(rid)}",
+                            target_ref=src,
+                            causal_parent_refs=(src,),
+                            provenance_refs=("v04_neighborhood:resident_request", src, art_id),
+                            availability_basis="RESIDENT_REQUEST_ACCEPTED_WORK_READY",
+                            observed_iso=observed_iso,
+                        )
+                        delivery_payload: dict[str, Any] = {
+                            "service": "deliver_requested_work",
+                            "request_id": rid,
+                            "artifact_id": art_id,
+                            "version_id": ver_id,
+                            "title_cn": title[:120],
+                        }
+                        ver_no = (work or {}).get("baseline_version_number")
+                        if isinstance(ver_no, int) and not isinstance(ver_no, bool) and ver_no > 0:
+                            delivery_payload["version_number"] = ver_no
+                        items_out.append(_v04_make_desc(
+                            rec,
+                            clue_domain="v04.neighborhood.resident_request",
+                            action_family="deliver_requested_work",
+                            source_ref=src,
+                            title=f"把已经做好的{title}交到柜台，请店主看看",
+                            v04_action="bookstore_service",
+                            v04_payload=delivery_payload,
+                            v04_action_kind="DELIVER_REQUESTED_WORK",
+                            requires_outing=False,
+                            extra={
+                                "resident_request_id": rid,
+                                "artifact_ref": art_id,
+                                "optional": True,
+                                "zero_debt": True,
+                                "deferral_allowed": True,
+                            },
+                        ))
+                        emitted += 1
+        elif open_requests and not journey_in_transit:
+            # 不在柜台：只有一条「去店里当面听她说完」的走动机会，不替她答。
+            browse_id = sorted(books)[0] if books else "book_botanical_plates"
+            src = "v04_resident_request:visit"
+            rec = _make_personal_candidate(
+                slug="v04_resident_request_visit",
+                target_ref=src,
+                causal_parent_refs=(src,),
+                provenance_refs=("v04_neighborhood:resident_request", src),
+                availability_basis="RESIDENT_REQUEST_AWAITS_COUNTER_ANSWER",
+                observed_iso=observed_iso,
+            )
+            items_out.append(_v04_make_desc(
+                rec,
+                clue_domain="v04.neighborhood.resident_request",
+                action_family="visit_resident_request",
+                source_ref=src,
+                title="去旧书店柜台，听店主把她的请求说完",
+                v04_action="bookstore_service",
+                v04_payload={"service": "browse_book", "book_id": browse_id},
+                v04_action_kind="VISIT_BOOKSTORE_FOR_RESIDENT_REQUEST",
+                requires_outing=True,
+                extra={"optional": True, "deferral_allowed": True},
             ))
 
     # 6c. Batch E 第二位独立街坊居民（saeki_aoi，街角焙煎咖啡屋店主）：
@@ -2371,7 +3097,20 @@ def _collect_v04_neighborhood_candidates(
         ))
 
     # 8. 批次 E：公共告示阅读（未读且未过期；正文不提前泄露） --------------------------
+    # Ch.39 §三 / §42：公告是钉在公告栏上的一张纸，不是广播。人在家读不到它，先要有
+    # 一次真实出行；走到公告栏所在的地点，才轮到她决定要不要看。公告栏是哪一处，
+    # 由世界自己的 places[*]["supports"] 声明，不硬编码街角、也不为某张纸开分支。
     notices = public.get("public_notices") if isinstance(public.get("public_notices"), list) else []
+    board_places = sorted(
+        str(pid)
+        for pid, place in (
+            state.get("places") if isinstance(state.get("places"), Mapping) else {}
+        ).items()
+        if isinstance(place, Mapping)
+        and isinstance(place.get("supports"), (list, tuple, set, frozenset))
+        and "public_notice_board" in place["supports"]
+    )
+    unread_notices: list[Mapping[str, Any]] = []
     for notice in notices:
         if not isinstance(notice, Mapping):
             continue
@@ -2381,31 +3120,57 @@ def _collect_v04_neighborhood_candidates(
         expires_dt = _parse_iso(notice.get("expires_at"))
         if notice.get("expired") is True or (expires_dt is not None and expires_dt <= now_dt):
             continue
-        src = f"v04_public_notice:{_safe_token(notice_id)}"
-        notice_title = str(notice.get("title") or "").strip()[:60]
-        rec = _make_personal_candidate(
-            slug=f"v04_notice_{_safe_token(notice_id)}",
-            target_ref=src,
-            causal_parent_refs=(src,),
-            provenance_refs=("v04_neighborhood:public_notice", src),
-            availability_basis="PUBLIC_NOTICE_UNREAD",
-            observed_iso=observed_iso,
-        )
-        items_out.append(_v04_make_desc(
-            rec,
-            clue_domain="v04.neighborhood.public_notice",
-            action_family="read_public_notice",
-            source_ref=src,
-            title=(f"去街角告示栏读一下那张还没读的纸：{notice_title}"
-                   if notice_title else "去街角告示栏读一下那张还没读的纸"),
-            v04_action="read_public_notice",
-            v04_payload={"notice_id": notice_id},
-            v04_action_kind="READ_PUBLIC_NOTICE",
-            # 阅读不是创作冲刺：即使急性生病也不该被创造力门控错拦。
-            requires_outing=False,
-            creative_intensive=False,
-            extra={"notice_id": notice_id, "body_withheld_until_read": True},
-        ))
+        unread_notices.append(notice)
+    if unread_notices and board_places:
+        if journey_in_transit:
+            # 第 7 节正在把脚下的路走完：路上不另开同一趟旅程，也不在半路读纸。
+            pass
+        elif place_now not in board_places:
+            board_place = board_places[0]
+            board_row = (
+                state.get("places", {}).get(board_place)
+                if isinstance(state.get("places"), Mapping)
+                else None
+            )
+            board_label = (
+                str((board_row or {}).get("name") or board_place).split(" · ")[-1].strip()
+                or board_place
+            )
+            # 只有一条普通出行候选：走到那条公告栏去。正文不给、不标已读、不动路况认知。
+            _append_journey_go(
+                board_place,
+                title=f"出门走到{board_label}，看看公告栏上那张还没读的纸",
+                carry=[home_bag_id] if home_bag_id else [],
+                basis="PUBLIC_NOTICE_BOARD_OUTING",
+            )
+        else:
+            for notice in unread_notices:
+                notice_id = str(notice.get("notice_id") or "").strip()
+                src = f"v04_public_notice:{_safe_token(notice_id)}"
+                notice_title = str(notice.get("title") or "").strip()[:60]
+                rec = _make_personal_candidate(
+                    slug=f"v04_notice_{_safe_token(notice_id)}",
+                    target_ref=src,
+                    causal_parent_refs=(src,),
+                    provenance_refs=("v04_neighborhood:public_notice", src),
+                    availability_basis="PUBLIC_NOTICE_UNREAD",
+                    observed_iso=observed_iso,
+                )
+                items_out.append(_v04_make_desc(
+                    rec,
+                    clue_domain="v04.neighborhood.public_notice",
+                    action_family="read_public_notice",
+                    source_ref=src,
+                    title=(f"读一下公告栏上那张还没读的纸：{notice_title}"
+                           if notice_title else "读一下公告栏上那张还没读的纸"),
+                    v04_action="read_public_notice",
+                    v04_payload={"notice_id": notice_id},
+                    v04_action_kind="READ_PUBLIC_NOTICE",
+                    # 阅读不是创作冲刺：即使急性生病也不该被创造力门控错拦。
+                    requires_outing=False,
+                    creative_intensive=False,
+                    extra={"notice_id": notice_id, "body_withheld_until_read": True},
+                ))
 
     # 9. 批次 F1：地点小册记录（亲历过、尚未记入、小册未暂停） --------------------------
     booklet = public.get("place_booklet") if isinstance(public.get("place_booklet"), Mapping) else {}
@@ -3200,6 +3965,25 @@ def record_desire_arbitration_friction(
         }
 
 
+def _outerwear_hang_reachable_zero_write(inst_root: Path) -> bool:
+    """Whether the coat can actually be hung in the home/doorstep scope right now.
+
+    A missing v0.4 state keeps the legacy v03-only behavior (no fact says she left).
+    With a journey, this reuses the v0.4 engine's own ``household_care_scope`` -- the
+    same presence fact cloth and plant actions use -- so a wet coat is never hung on
+    the home rack from across the neighbourhood.
+    """
+
+    state = _load_v04_neighborhood_state_zero_write(inst_root)
+    if not isinstance(state, Mapping):
+        return True
+    try:
+        scope = _v04_engine_module().household_care_scope(state)
+    except Exception:  # noqa: BLE001 - an unreadable scope never invents reachability
+        return False
+    return bool(scope.get("reachable"))
+
+
 def _collect_acute_body_care_candidates_zero_write(
     inst_root: Path,
     *,
@@ -3217,8 +4001,9 @@ def _collect_acute_body_care_candidates_zero_write(
     sleep_like_active = bool(body_snapshot.get("sleep_like_active"))
     worn_damp_outerwear = bool(body_snapshot.get("worn_damp_outerwear"))
 
-    # 1. Worn damp/wet outerwear -> hang_outerwear
-    if worn_damp_outerwear:
+    # 1. Worn damp/wet outerwear -> hang_outerwear (only in the home/doorstep scope:
+    #    the coat comes off where the home rack is actually reachable).
+    if worn_damp_outerwear and _outerwear_hang_reachable_zero_write(inst_root):
         g_id = str(body_snapshot.get("garment_id") or "daily_coat").strip() or "daily_coat"
         g_lbl = str(body_snapshot.get("garment_label") or "外衣").strip() or "外衣"
         g_dry = str(body_snapshot.get("garment_dryness") or "damp").strip().lower()
@@ -3246,6 +4031,7 @@ def _collect_acute_body_care_candidates_zero_write(
                 "source_ref": src_ref,
                 "garment_id": g_id,
                 "garment_dryness": g_dry,
+                "hang_position": "玄关挂钩",
                 "provenance_refs": list(rec.provenance_refs),
                 "title_hint": title[:120],
                 "topic_key": "换下微潮外衣晾干",
@@ -3389,12 +4175,245 @@ def _collect_acute_body_care_candidates_zero_write(
     return out
 
 
+def _read_current_place_and_pose_zero_write(inst_root: Path) -> Optional[dict[str, str]]:
+    """Current place + pose/orientation, read from the World owner's own files (zero-write).
+
+    The place comes from the committed ``world_state.json`` and the pose from the
+    embodiment substrate; both are the same files the World owner writes.  A missing or
+    unreadable face returns ``None`` -- the seat clue is never invented from a default.
+    """
+
+    paths = _resolve_instance_paths_zero_write(inst_root)
+    if paths is None:
+        return None
+    world_state = _read_optional_json_zero_write(paths.world_state_json) or {}
+    location = world_state.get("location") if isinstance(world_state, Mapping) else None
+    place = str((location or {}).get("place_id") or "").strip() if isinstance(location, Mapping) else ""
+    substrate = _read_optional_json_zero_write(paths.body_substrate_json) or {}
+    pose = str(substrate.get("pose") or "").strip().lower() if isinstance(substrate, Mapping) else ""
+    orientation = (
+        str(substrate.get("orientation") or "").strip().lower()
+        if isinstance(substrate, Mapping) else ""
+    )
+    if not place or pose not in ("standing", "seated") or not orientation:
+        return None
+    return {
+        "place": place,
+        "area": str((location or {}).get("area_id") or "").strip(),
+        "pose": pose,
+        "orientation": orientation,
+    }
+
+
+def _instance_world_package_dir_zero_write(inst_root: Path) -> Optional[Path]:
+    """The World package this instance is actually bound to (zero-write, fail-closed).
+
+    ``local_surface_observation.package_dir_for_zero_write`` resolves it for a managed
+    instance.  A freshly generated instance also records the same directory as
+    ``package_dir`` in ``instance.json``, and the owner's own environment names it; both
+    are accepted only after the same package validation, so a same-named place in some
+    *other* package is never used as this instance's reachability fact.
+    """
+
+    try:
+        import local_surface_observation as _lso
+
+        resolved = _lso.package_dir_for_zero_write(inst_root)
+    except Exception:  # noqa: BLE001 - no resolver, no package claim
+        resolved = None
+    if resolved is not None:
+        return resolved
+
+    candidates: list[str] = []
+    inst_doc = _read_optional_json_zero_write(inst_root / "instance.json")
+    if isinstance(inst_doc, Mapping):
+        candidates.append(str(inst_doc.get("package_dir") or "").strip())
+    candidates.append(str(os.environ.get("CHIYO_WORLD_PACKAGE") or "").strip())
+    try:
+        import instance_paths as _ip
+    except Exception:  # noqa: BLE001 - without the validator, claim nothing
+        return None
+    for raw in candidates:
+        if not raw:
+            continue
+        try:
+            located = _ip._locate_world_package_dir(Path(raw))
+        except Exception:  # noqa: BLE001
+            located = None
+        if located is not None:
+            return located
+    return None
+
+
+def _collect_ordinary_seat_rest_candidates_zero_write(
+    inst_root: Path,
+    *,
+    body_snapshot: Mapping[str, Any],
+    observed_iso: str,
+) -> list[tuple[CandidateRecord, dict[str, Any]]]:
+    """One ordinary sit/rest clue at a real seat the World package declares here.
+
+    This is not a second fatigue line: every threshold is the Body owner's own
+    (``body_runtime.RECOVERY_OPEN_FATIGUE``) and the action is the World owner's own
+    ``bodyact:`` spelling (``life_body_action_targets``).  It only connects what was
+    already there:
+
+    * reachability -- ``local_surface_observation.seat_surfaces_for_place`` reads the
+      *instance-bound* package, so a same-named place in another package can never
+      supply a seat here;
+    * Body admission -- rest is offered only at/above the recovery-open line, a stop
+      only while a session is really open, and a posture change only between the two
+      poses the owner itself keeps;
+    * the real command -- ``bodyact:pose:<pose>:<orientation>`` / ``bodyact:rest:...``
+      is submitted by the existing World step path; this module never writes a pose.
+
+    The clue stays absent below the recovery line, so an ordinary day is not flooded
+    with seat offers.  Its one stable ``source_ref`` is deliberate: the chosen Body
+    action changes the pose/recovery this clue was read from, and the receipt verifier
+    must still resolve the same bridge-owned clue after the step ran.
+    """
+
+    if not body_snapshot.get("present"):
+        return []
+    fatigue = float(body_snapshot.get("fatigue") or 0.0)
+    recovery_state = str(body_snapshot.get("recovery_state") or "inactive").strip().lower()
+    try:
+        import body_runtime as _body_runtime
+    except Exception:  # noqa: BLE001 - no Body owner, no Body threshold to borrow
+        return []
+    open_fatigue = float(_body_runtime.RECOVERY_OPEN_FATIGUE)
+    if recovery_state != "active" and fatigue < open_fatigue:
+        return []
+    if fatigue >= ACUTE_FATIGUE_THRESHOLD and recovery_state != "active":
+        # The acute care clue already owns this tier; do not duplicate it here.
+        return []
+
+    context = _read_current_place_and_pose_zero_write(inst_root)
+    if context is None:
+        return []
+    try:
+        import local_surface_observation as _lso
+    except Exception:  # noqa: BLE001 - no package reader, no reachability claim
+        return []
+    package_dir = _instance_world_package_dir_zero_write(inst_root)
+    if package_dir is None:
+        return []
+    try:
+        projection = _lso.seat_surfaces_for_place(
+            package_dir, context["place"], now_iso=observed_iso
+        )
+    except Exception:  # noqa: BLE001 - an unreadable package is not "a seat is here"
+        return []
+    seats = [
+        dict(row)
+        for row in (projection.get("seats") or [])
+        if isinstance(row, Mapping)
+        and str(row.get("sitting_affordance") or "").strip() in ORDINARY_SEAT_AFFORDANCES
+    ]
+    if not seats:
+        return []
+    # Prefer the area she is actually in, but a place-level seat is still reachable.
+    seats.sort(key=lambda row: (
+        str(row.get("area_id") or "") != context["area"],
+        str(row.get("area_id") or ""),
+        str(row.get("object_id") or ""),
+    ))
+    seat = seats[0]
+
+    try:
+        import life_body_action_targets as _body_actions
+    except Exception:  # noqa: BLE001 - the encoding is the only legal spelling
+        return []
+
+    # The chair this clue was chosen at travels with the action.  The World execution
+    # boundary re-checks "is this seat still at this place" before any pose/recovery
+    # change, so a choice made at the bench cannot be executed at a seatless corner.
+    seat_object_id = str(seat.get("object_id") or "").strip()
+    seat_place_id = str(seat.get("location_id") or context["place"]).strip()
+
+    if recovery_state == "active":
+        action = "stop"
+        target_ref = _body_actions.encode_rest_target(
+            "stop", "rest",
+            seat_object_id=seat_object_id, seat_place_id=seat_place_id,
+        )
+        family = "ordinary_seat_rest_stop"
+        admission_basis = "BODY_RECOVERY_SESSION_OPEN"
+        title = "歇得差不多了，先把这次歇息停下来"
+        topic_key = "结束这次歇息"
+    elif context["pose"] == "seated":
+        action = "rest"
+        target_ref = _body_actions.encode_rest_target(
+            "start", "rest",
+            seat_object_id=seat_object_id, seat_place_id=seat_place_id,
+        )
+        family = "ordinary_seat_rest"
+        admission_basis = "BODY_RUNTIME_FATIGUE_RECOVERY_OPEN"
+        title = "就着%s靠一会儿，缓一缓再接着做手里的事" % str(seat.get("name") or "座位")
+        topic_key = "在座位上歇一会儿"
+    else:
+        action = "sit"
+        target_ref = _body_actions.encode_pose_target(
+            "seated", context["orientation"],
+            seat_object_id=seat_object_id, seat_place_id=seat_place_id,
+        )
+        family = "ordinary_sit_at_seat"
+        admission_basis = "BODY_RUNTIME_FATIGUE_RECOVERY_OPEN"
+        title = "走到%s边坐下，歇一会儿再接着做" % str(seat.get("name") or "座位")
+        topic_key = "在座位上坐下歇一会儿"
+
+    rec = _make_personal_candidate(
+        slug="v03_body_care_seat_rest_here",
+        target_ref=target_ref,
+        causal_parent_refs=(ORDINARY_SEAT_REST_SOURCE_REF,),
+        provenance_refs=(
+            "body_runtime:fatigue_recovery_open",
+            "world:seat:%s" % str(seat.get("object_id") or ""),
+            ORDINARY_SEAT_REST_SOURCE_REF,
+        ),
+        availability_basis=admission_basis,
+        observed_iso=observed_iso,
+    )
+    return [(
+        rec,
+        {
+            "candidate_id": rec.candidate_id,
+            "clue_domain": "v03.body_care.seat_rest",
+            "action_family": family,
+            "body_care_action": action,
+            "source_ref": ORDINARY_SEAT_REST_SOURCE_REF,
+            "ordinary_body_action": action,
+            "target_ref": target_ref,
+            "world_target_ref": target_ref,
+            "seat_object_id": str(seat.get("object_id") or ""),
+            "seat_name": str(seat.get("name") or ""),
+            "seat_place_id": str(seat.get("location_id") or context["place"]),
+            "seat_area_id": str(seat.get("area_id") or ""),
+            "seat_surface_band": str(seat.get("surface_band") or ""),
+            "body_pose": context["pose"],
+            "body_orientation": context["orientation"],
+            "recovery_state": recovery_state,
+            "rest_mode": "rest",
+            "provenance_refs": list(rec.provenance_refs),
+            "title_hint": title[:120],
+            "topic_key": topic_key,
+            "requires_outing": False,
+            "strenuous_outing": False,
+            "creative_intensive": False,
+            "impulse_purchase": False,
+        },
+    )]
+
+
 # ---------------------------------------------------------------------------
 # v0.9 Living Agency & Evolving World Producer (100% zero-write, barrier-filtered)
 # ---------------------------------------------------------------------------
 
 V09_ACTION_FAMILIES: frozenset[str] = frozenset({
     "pickup_arrived_commitment",
+    "visit_for_appointment",
+    "fulfill_scheduled_appointment",
+    "respond_to_appointment_proposal",
     "commit_blind_choice",
     "reflect_unformed_stance",
     "tidy_custom_shelf_or_tin",
@@ -3410,6 +4429,7 @@ V09_INDOOR_LOW_URGENCY_FAMILIES: frozenset[str] = frozenset({
 
 MAX_DYNAMIC_SHOP_CANDIDATES: int = 2
 MAX_DYNAMIC_EVENT_CANDIDATES: int = 2
+MAX_APPOINTMENT_PROPOSAL_CANDIDATES: int = 2
 
 
 def _collect_v09_living_agency_and_world_candidates_zero_write(
@@ -3499,6 +4519,185 @@ def _collect_v09_living_agency_and_world_candidates_zero_write(
                             "impulse_purchase": False,
                         },
                     ))
+        except Exception:
+            pass
+
+    # 1b. scheduled_appointment: an ordinary daily outing / meeting choice.
+    #     The v0.9 commitments engine already owns the appointment lifecycle and the
+    #     explicit cross-map binding.  Here we only turn its zero-write trip projection
+    #     into the same optional candidate list as every other daily clue: while she is
+    #     away from the formally bound spot the list offers "walk over"; once she is
+    #     really there inside the window it offers "meet", and nothing settles itself.
+    #     A cancelled / rescheduled-away old proposal is never resurrected: the current
+    #     persisted row (not this snapshot) is re-read by every settlement handler.
+    if cmt_file.is_file() and not cmt_file.is_symlink():
+        try:
+            try:
+                from components.world.scripts import world_commitments_engine as _wce_apt
+            except ImportError:
+                import world_commitments_engine as _wce_apt  # type: ignore[no-redef]
+            apt_view = _wce_apt.read_appointment_trips_zero_write(
+                inst_root, actor_side="subject", now_iso=effective_now_iso
+            )
+            if isinstance(apt_view, Mapping) and not apt_view.get("forget_barrier_fail_closed"):
+                open_states = set(getattr(_wce_apt, "APPOINTMENT_OPEN_STATES", ()) or ())
+                for trip in apt_view.get("trips") or ():
+                    if not isinstance(trip, Mapping):
+                        continue
+                    cid = str(trip.get("commitment_id") or "").strip()
+                    if not cid or _is_rlf_blocked(trip, forget_barrier) or _is_rlf_blocked(cid, forget_barrier):
+                        continue
+                    state = str(trip.get("state") or "").strip().upper()
+                    if open_states and state not in open_states:
+                        continue
+                    venue_id = str(trip.get("venue_id") or "").strip()
+                    title_cn = str(trip.get("title_cn") or "约定").strip()
+                    bound = trip.get("bound_venue") if isinstance(trip.get("bound_venue"), Mapping) else None
+                    if bool(trip.get("at_bound_venue")) and state == "ACTIVE_WINDOW":
+                        src_ref = f"v09_appointment:meet:{cid}"
+                        rec = _make_personal_candidate(
+                            slug=f"v09_appointment_meet_{_safe_token(cid)}",
+                            target_ref=src_ref,
+                            causal_parent_refs=(src_ref, f"commitment:{cid}"),
+                            provenance_refs=(src_ref, f"venue:{_safe_token(venue_id)}"),
+                            availability_basis="V09_APPOINTMENT_AT_BOUND_VENUE_IN_WINDOW",
+                            observed_iso=effective_now_iso,
+                        )
+                        out.append((
+                            rec,
+                            {
+                                "candidate_id": rec.candidate_id,
+                                "clue_domain": "v09.world_commitments.appointment",
+                                "action_family": "fulfill_scheduled_appointment",
+                                "source_ref": src_ref,
+                                "commitment_id": cid,
+                                "venue_id": venue_id,
+                                "bound_venue": copy.deepcopy(dict(bound)) if bound is not None else None,
+                                "availability_basis": "V09_APPOINTMENT_AT_BOUND_VENUE_IN_WINDOW",
+                                "provenance_refs": list(rec.provenance_refs),
+                                "title_hint": f"就在约定地点见面：{title_cn}"[:120],
+                                "topic_key": title_cn[:80],
+                                "requires_outing": False,
+                                "strenuous_outing": False,
+                                "creative_intensive": False,
+                                "impulse_purchase": False,
+                            },
+                        ))
+                        continue
+                    if bool(trip.get("can_depart_trip")) and bound is not None:
+                        spot = str(bound.get("v05_spot_id") or "").strip()
+                        if not spot or spot == "home":
+                            continue
+                        src_ref = f"v09_appointment:visit:{cid}"
+                        rec = _make_personal_candidate(
+                            slug=f"v09_appointment_visit_{_safe_token(cid)}",
+                            target_ref=src_ref,
+                            causal_parent_refs=(src_ref, f"commitment:{cid}"),
+                            provenance_refs=(src_ref, f"venue:{_safe_token(venue_id)}"),
+                            availability_basis="V09_APPOINTMENT_TRIP_DEPARTABLE",
+                            observed_iso=effective_now_iso,
+                        )
+                        out.append((
+                            rec,
+                            {
+                                "candidate_id": rec.candidate_id,
+                                "clue_domain": "v09.world_commitments.appointment",
+                                "action_family": "visit_for_appointment",
+                                "source_ref": src_ref,
+                                "commitment_id": cid,
+                                "venue_id": venue_id,
+                                "bound_venue": copy.deepcopy(dict(bound)),
+                                "target_spot_id": spot,
+                                "availability_basis": "V09_APPOINTMENT_TRIP_DEPARTABLE",
+                                "provenance_refs": list(rec.provenance_refs),
+                                "title_hint": f"去赴约：{title_cn}"[:120],
+                                "topic_key": title_cn[:80],
+                                "requires_outing": True,
+                                "strenuous_outing": False,
+                                "creative_intensive": False,
+                                "impulse_purchase": False,
+                            },
+                        ))
+        except Exception:
+            pass
+
+    # 1c. appointment proposal awaiting a response: the partner named a concrete
+    #     time and place, but it is still only a question.  The ordinary daily
+    #     loop may offer "accept" or "decline" as two separate optional choices;
+    #     merely existing, being read, a restart or time passing answers nothing.
+    #     No second ledger: the proposal and its formal appointment live in the
+    #     same v0.9 commitments owner.
+    if cmt_file.is_file() and not cmt_file.is_symlink():
+        try:
+            try:
+                from components.world.scripts import world_commitments_engine as _wce_prop
+            except ImportError:
+                import world_commitments_engine as _wce_prop  # type: ignore[no-redef]
+            prop_view = _wce_prop.read_world_commitments_zero_write(
+                inst_root, actor_side="subject", now_iso=effective_now_iso
+            )
+            if isinstance(prop_view, Mapping) and not prop_view.get("forget_barrier_fail_closed"):
+                pending_proposals: list[Mapping[str, Any]] = []
+                for row in prop_view.get("active_commitments") or ():
+                    if not isinstance(row, Mapping):
+                        continue
+                    if str(row.get("kind") or "") != _wce_prop.APPOINTMENT_PROPOSAL_KIND:
+                        continue
+                    if str(row.get("state") or "") not in _wce_prop.PROPOSAL_OPEN_STATES:
+                        continue
+                    cid = str(row.get("commitment_id") or "").strip()
+                    if not cid or _is_rlf_blocked(row, forget_barrier) or _is_rlf_blocked(cid, forget_barrier):
+                        continue
+                    pending_proposals.append(row)
+                pending_proposals.sort(
+                    key=lambda r: (str(r.get("created_at") or ""), str(r.get("commitment_id") or ""))
+                )
+                for row in pending_proposals[:MAX_APPOINTMENT_PROPOSAL_CANDIDATES]:
+                    cid = str(row["commitment_id"])
+                    venue_id = str(row.get("venue_id") or "").strip()
+                    npc_id = str(row.get("npc_id") or "").strip()
+                    title_cn = str(row.get("title_cn") or "约见").strip()
+                    start_at = str(row.get("window_start_at") or "").strip()
+                    end_at = str(row.get("window_end_at") or "").strip()
+                    for response, verb in (
+                        ("accept", "答应这次约见"),
+                        ("decline", "婉拒这次约见"),
+                    ):
+                        src_ref = f"v09_appointment_proposal:{response}:{cid}"
+                        rec = _make_personal_candidate(
+                            slug=f"v09_appointment_proposal_{_safe_token(cid)}_{response}",
+                            target_ref=src_ref,
+                            causal_parent_refs=(src_ref, f"commitment:{cid}"),
+                            provenance_refs=(src_ref, f"venue:{_safe_token(venue_id)}"),
+                            availability_basis="V09_APPOINTMENT_PROPOSAL_AWAITS_RESPONSE",
+                            observed_iso=effective_now_iso,
+                        )
+                        out.append((
+                            rec,
+                            {
+                                "candidate_id": rec.candidate_id,
+                                "clue_domain": "v09.world_commitments.appointment_proposal",
+                                "action_family": "respond_to_appointment_proposal",
+                                "source_ref": src_ref,
+                                "commitment_id": cid,
+                                "proposal_response": response,
+                                "venue_id": venue_id,
+                                "npc_id": npc_id,
+                                "window_start_at": start_at,
+                                "window_end_at": end_at,
+                                "availability_basis": "V09_APPOINTMENT_PROPOSAL_AWAITS_RESPONSE",
+                                "provenance_refs": list(rec.provenance_refs),
+                                "title_hint": f"{verb}：{title_cn}"[:120],
+                                "topic_key": title_cn[:80],
+                                "optional": True,
+                                "zero_debt": True,
+                                "deferral_allowed": True,
+                                "requires_outing": False,
+                                "strenuous_outing": False,
+                                "creative_intensive": False,
+                                "impulse_purchase": False,
+                            },
+                        ))
         except Exception:
             pass
 
@@ -4146,6 +5345,168 @@ def _collect_v09_living_agency_and_world_candidates_zero_write(
     return out
 
 
+# ----------------------------------------------------------------------
+# Ch.13 §三 餐后残渣：水槽里真实剩下的那几件餐具，是一个可做可不做的日常选择
+# ----------------------------------------------------------------------
+
+#: 水槽最多同时留 3 件（``SINK_DIRTY_DISHES_LIMIT``），所以"一件一个机会"本来就有界。
+MAX_KITCHEN_CLEANUP_CANDIDATES = 3
+
+
+def _read_kitchen_pending_cleanup_zero_write(
+    inst_root: Path,
+    *,
+    effective_now_iso: str,
+) -> Optional[dict[str, Any]]:
+    """读 v03 厨房**已经存在**的待洗事实（100% 零写）。
+
+    厨房状态文件不存在就直接返回 ``None`` —— 不初始化空厨房、不建目录、不落任何文件。
+    """
+
+    try:
+        state_path = v03_embodied_social_view.v03_embodied_social_state_path(inst_root)
+    except Exception:  # noqa: BLE001 - 读不到路径就是没有厨房
+        return None
+    if state_path.is_symlink() or not state_path.is_file():
+        return None
+    try:
+        status, body = v03_embodied_social_view.read_v03_embodied_social_view(
+            inst_root,
+            has_subject_capability=True,
+            now_iso=effective_now_iso,
+        )
+    except Exception:  # noqa: BLE001 - 读失败当作没有pending，绝不因此中断收集
+        return None
+    if status != 200 or not isinstance(body, Mapping):
+        return None
+    data = body.get("data") if isinstance(body.get("data"), Mapping) else body
+    kitchen = data.get("kitchen") if isinstance(data.get("kitchen"), Mapping) else {}
+    pending = kitchen.get("pending_cleanup") if isinstance(kitchen.get("pending_cleanup"), Mapping) else {}
+    return dict(pending) if pending else None
+
+
+def _subject_is_home_zero_write(inst_root: Path) -> bool:
+    """她现在是不是在家（零写）。离家/在路上时家里水槽的事不该远程发生。"""
+
+    state = _load_v04_neighborhood_state_zero_write(inst_root)
+    if not isinstance(state, Mapping):
+        # 没有街区/行程纪录的纯 v03 实例：没有任何事实说她出去了。
+        return True
+    journey = state.get("journey") if isinstance(state.get("journey"), Mapping) else {}
+    if not journey:
+        return True
+    state_label = str(journey.get("state") or "").strip().lower()
+    place_raw = str(journey.get("current_place_id") or "").strip()
+    if state_label in ("in_transit", "paused_at_node") and not place_raw:
+        return False
+    return (place_raw or "home") == "home"
+
+
+def _foreign_owner_object_ids(existing_raw_items: Sequence[tuple[CandidateRecord, dict[str, Any]]]) -> set[str]:
+    """同一轮里别的 owner（v08 matter 等）已经点名的物件身份。
+
+    只做去重：v03 ``dish_id`` 绝不被搬到别的 owner 的 id 空间，反过来也不接手别人点名的
+    同一件东西——两边各认各的身份，谁也不冒充谁。
+    """
+
+    taken: set[str] = set()
+    for _rec, desc in existing_raw_items:
+        if not isinstance(desc, Mapping):
+            continue
+        src = str(desc.get("source_ref") or "")
+        if src.startswith("v03_kitchen_cleanup:"):
+            continue
+        for key in ("object_id", "target_object_id", "target_id", "item_id", "vessel_id", "dish_id"):
+            val = str(desc.get(key) or "").strip()
+            if val:
+                taken.add(val)
+        for key in ("target_ids", "member_ids", "object_ids"):
+            seq = desc.get(key)
+            if isinstance(seq, (list, tuple)):
+                taken.update(str(x).strip() for x in seq if str(x).strip())
+    return taken
+
+
+def _collect_v03_kitchen_cleanup_candidates_zero_write(
+    inst_root: Path,
+    *,
+    effective_now_iso: str,
+    existing_raw_items: Sequence[tuple[CandidateRecord, dict[str, Any]]],
+) -> list[tuple[CandidateRecord, dict[str, Any]]]:
+    """水槽里每件没洗的餐具各是一个可选、可暂缓的日常机会（100% 零写）。
+
+    约束（都是既有事实，不是新分数）：
+
+    * 水槽为空 / 厨房文件不存在 -> ``[]``，什么都不初始化；
+    * 她不在家（在路上或在别处）-> ``[]``，不远程洗家里的碗；
+    * 同一轮里别的 owner 已经点名同一件物件 -> 跳过，不重复提议、不混同身份；
+    * 每个机会绑定**当轮那一件的 dish_id**，结算只洗这一件，剩下的照旧留在水槽；
+    * 不做没有代价：``optional`` / ``zero_debt`` / 不扣饥饿不记失败。
+    """
+
+    pending = _read_kitchen_pending_cleanup_zero_write(
+        inst_root, effective_now_iso=effective_now_iso
+    )
+    if not isinstance(pending, Mapping):
+        return []
+    try:
+        dirty_n = int(pending.get("dirty_dishes") or 0)
+    except (TypeError, ValueError):
+        dirty_n = 0
+    raw_ids = pending.get("dirty_dish_ids")
+    dish_ids = [str(x).strip() for x in raw_ids if str(x).strip()] if isinstance(raw_ids, (list, tuple)) else []
+    if dirty_n <= 0 or not dish_ids:
+        return []
+    if not _subject_is_home_zero_write(inst_root):
+        return []
+
+    labels_raw = pending.get("pending_labels_cn")
+    labels = [str(x).strip() for x in labels_raw] if isinstance(labels_raw, (list, tuple)) else []
+    taken = _foreign_owner_object_ids(existing_raw_items)
+
+    out: list[tuple[CandidateRecord, dict[str, Any]]] = []
+    for idx, dish_id in enumerate(dish_ids[:MAX_KITCHEN_CLEANUP_CANDIDATES]):
+        if dish_id in taken:
+            continue
+        label = labels[idx] if idx < len(labels) and labels[idx] else dish_id
+        src_ref = f"v03_kitchen_cleanup:{_safe_token(dish_id)}"
+        rec = _make_personal_candidate(
+            slug=f"v03_kitchen_cleanup_{_safe_token(dish_id)}",
+            target_ref=src_ref,
+            causal_parent_refs=(src_ref, dish_id),
+            provenance_refs=("v03_embodied_social:kitchen.sink", src_ref),
+            availability_basis="V03_KITCHEN_SINK_PENDING_CLEANUP",
+            observed_iso=effective_now_iso,
+        )
+        out.append((
+            rec,
+            {
+                "candidate_id": rec.candidate_id,
+                "clue_domain": "v03.embodied_social.kitchen_cleanup",
+                "action_family": "wash_pending_dish",
+                "source_ref": src_ref,
+                "dish_id": dish_id,
+                "dish_title_cn": label,
+                "pending_note_cn": str(pending.get("note_cn") or "")[:160],
+                "availability_basis": "V03_KITCHEN_SINK_PENDING_CLEANUP",
+                "provenance_refs": list(rec.provenance_refs),
+                "title_hint": f"水槽里那只「{label}」还泡着，顺手洗掉或者留到明天都行"[:120],
+                "topic_key": f"kitchen_cleanup:{_safe_token(dish_id)}",
+                "candidate_weight": 0.72,
+                "zero_debt": True,
+                "optional": True,
+                "deferral_allowed": True,
+                "counts_as_intake": False,
+                "hunger_penalty": False,
+                "requires_outing": False,
+                "strenuous_outing": False,
+                "creative_intensive": False,
+                "impulse_purchase": False,
+            },
+        ))
+    return out
+
+
 def collect_v02_v03_loop_candidates(
     day_root: Path | str,
     *,
@@ -4198,6 +5559,8 @@ def collect_v02_v03_loop_candidates(
             evaporable_count = int(ep.get("active_count") or 0)
 
     raw_items: list[tuple[CandidateRecord, dict[str, Any]]] = []
+    # Wishes that stay wishes: closed stall, no quote, or quote above her cap.
+    market_wish_hold_evaluations: list[dict[str, Any]] = []
 
     # ------------------------------------------------------------------
     # 0.2 Producer 1: Bedside tomorrow note (desk_presence / FutureItems)
@@ -4350,6 +5713,9 @@ def collect_v02_v03_loop_candidates(
                     "topic_key": autonomy_rhythm_view._normalize_topic_key(title),
                     "requires_outing": is_outing,
                     "strenuous_outing": is_strenuous,
+                    # A plan that names a provable place carries its own walk cost so
+                    # recovery can keep a short one and defer a long one by cost.
+                    "activity_load": _walk_load_for_place(place_id) if place_id else None,
                     "creative_intensive": False,
                     "impulse_purchase": False,
                 },
@@ -4460,70 +5826,354 @@ def collect_v02_v03_loop_candidates(
             for route in rm_state.get("routes") or []:
                 rid = _safe_token(route.get("route_id") or "route")
                 rtitle = str(route.get("title") or rid)[:120]
-                stops = list(route.get("place_ids") or [])
-                first_stop = str(stops[0]) if stops else "outside"
-                src_ref = f"route:{rid}"
-                rec = _make_personal_candidate(
-                    slug=f"v02_outing_route_{rid}",
-                    target_ref=f"place:{first_stop}",
-                    causal_parent_refs=(src_ref,),
-                    provenance_refs=(f"v02_outing_route:{rid}", src_ref),
+                stops = [str(item) for item in (route.get("place_ids") or [])
+                         if str(item or "").strip()]
+                if not stops:
+                    continue
+                first_stop = stops[0]
+                walk_state = (
+                    route.get("walk_state")
+                    if isinstance(route.get("walk_state"), Mapping) else {}
+                )
+                walk_status = str(
+                    walk_state.get("status") or outing_places_view.WALK_STAGE_NOT_STARTED
+                )
+                raw_reached = walk_state.get("reached_stop_index")
+                reached = (
+                    raw_reached
+                    if isinstance(raw_reached, int) and not isinstance(raw_reached, bool)
+                    else -1
+                )
+                raw_journey_seq = walk_state.get("journey_seq")
+                journey_seq = (
+                    raw_journey_seq
+                    if isinstance(raw_journey_seq, int) and not isinstance(raw_journey_seq, bool)
+                    else 0
+                )
+                stage_spots, _unmapped_saved = _saved_walk_stage_spots(stops)
+                stageable = stage_spots is not None and len(stage_spots) == len(stops)
+
+                def _saved_route_item(
+                    src_ref: str,
+                    target_ref: str,
+                    *,
+                    availability_basis: str,
+                    slug: str,
+                    title_hint: str,
+                    place_id: str,
+                    stage_index: Optional[int] = None,
+                    stage_intent: Optional[str] = None,
+                ) -> Optional[tuple[Any, dict[str, Any]]]:
+                    rec = _make_personal_candidate(
+                        slug=slug,
+                        target_ref=target_ref,
+                        causal_parent_refs=(src_ref,),
+                        provenance_refs=(f"v02_outing_route:{rid}", src_ref),
+                        availability_basis=availability_basis,
+                    )
+                    desc: dict[str, Any] = {
+                        "candidate_id": rec.candidate_id,
+                        "clue_domain": "v02.outing_routes_market.walk_route",
+                        "action_family": "strenuous_outing_walk",
+                        "source_ref": src_ref,
+                        "place_id": place_id,
+                        "stops": stops,
+                        "provenance_refs": list(rec.provenance_refs),
+                        "title_hint": title_hint,
+                        "topic_key": autonomy_rhythm_view._normalize_topic_key(rtitle),
+                        "requires_outing": True,
+                        "strenuous_outing": stage_intent != "turn_back",
+                        # Existing cost fact, carried so the same walk is graded by its
+                        # own length (and re-checked at settlement), never by a place name.
+                        "activity_load": (
+                            _walk_load_for_stops(stops)
+                            if stage_intent != "turn_back" else None
+                        ),
+                        "creative_intensive": False,
+                        "impulse_purchase": False,
+                    }
+                    if stageable and stage_index is not None and stage_intent:
+                        desc["saved_walk_route_id"] = str(route.get("route_id") or rid)
+                        desc["stage_index"] = int(stage_index)
+                        desc["stage_intent"] = stage_intent
+                        # Identity of this trip.  A re-walk bumps it in the owner, so a
+                        # cached stage/re-walk option from the previous trip is expired.
+                        desc["journey_seq"] = int(journey_seq)
+                    return rec, desc
+
+                if (
+                    stageable
+                    and walk_status in (
+                        outing_places_view.WALK_STAGE_AT_STOP,
+                        outing_places_view.WALK_STAGE_COMPLETED,
+                    )
+                    and 0 <= reached < len(stops)
+                ):
+                    # At the stop she is actually standing at, a note already written in
+                    # this trip's place booklet may be kept on this route.  Without such
+                    # a firsthand entry nothing is offered: no weather, no caption, no
+                    # invented sentence.  One note per trip+stop; the private text never
+                    # enters the candidate (only the action is named).
+                    note_stop = stops[reached]
+                    same_trip_text = _same_trip_booklet_impression(
+                        inst_root,
+                        note_stop,
+                        walk_state.get("started_at"),
+                        effective_now_iso,
+                    )
+                    already_noted = False
+                    for row in route.get("observations") or []:
+                        if not isinstance(row, Mapping):
+                            continue
+                        raw_row_seq = row.get("journey_seq")
+                        raw_row_stop = row.get("stop_index")
+                        if (
+                            isinstance(raw_row_seq, int)
+                            and not isinstance(raw_row_seq, bool)
+                            and raw_row_seq == journey_seq
+                            and isinstance(raw_row_stop, int)
+                            and not isinstance(raw_row_stop, bool)
+                            and raw_row_stop == reached
+                        ):
+                            already_noted = True
+                            break
+                    if same_trip_text and not already_noted:
+                        note_ref = f"route:{rid}:observation:{journey_seq}:{reached}"
+                        note_rec = _make_personal_candidate(
+                            slug=f"v02_outing_route_{rid}_observation_{journey_seq}_{reached}",
+                            target_ref=note_ref,
+                            causal_parent_refs=(f"v02_outing_route:{rid}", note_ref),
+                            provenance_refs=(f"v02_outing_route:{rid}", note_ref),
+                            availability_basis="SAVED_WALK_NOTE_FROM_THIS_TRIP_BOOKLET",
+                            observed_iso=effective_now_iso,
+                        )
+                        raw_items.append((
+                            note_rec,
+                            {
+                                "candidate_id": note_rec.candidate_id,
+                                "clue_domain": "v02.outing_routes_market.walk_observation",
+                                "action_family": "keep_walk_note",
+                                "source_ref": note_ref,
+                                "saved_walk_route_id": str(route.get("route_id") or rid),
+                                "place_id": note_stop,
+                                "stops": stops,
+                                "journey_seq": int(journey_seq),
+                                "stop_index": int(reached),
+                                "provenance_refs": list(note_rec.provenance_refs),
+                                "title_hint": f"把这一站看到的那句话留在《{rtitle}》这条路上"[:120],
+                                "topic_key": autonomy_rhythm_view._normalize_topic_key(rtitle),
+                                "requires_outing": False,
+                                "strenuous_outing": False,
+                                "creative_intensive": False,
+                                "impulse_purchase": False,
+                            },
+                        ))
+
+                if stageable and walk_status in (
+                    outing_places_view.WALK_STAGE_COMPLETED,
+                    outing_places_view.WALK_STAGE_ENDED,
+                ):
+                    # A finished or turned-back walk is still her saved route.  On a
+                    # later day she may explicitly choose to walk it again; until she
+                    # does, nothing here writes or advances.  The new journey starts
+                    # again at the first stop, as a separate trip from the last one.
+                    item = _saved_route_item(
+                        f"route:{rid}:rewalk",
+                        f"place:{first_stop}",
+                        availability_basis="SAVED_WALK_ROUTE_REWALK",
+                        slug=f"v02_outing_route_{rid}_rewalk",
+                        title_hint=f"再走一遍《{rtitle}》，还是从第一站开始",
+                        place_id=first_stop,
+                        stage_index=0,
+                        stage_intent="rewalk",
+                    )
+                    if item is not None:
+                        raw_items.append(item)
+                    continue
+
+                if stageable and walk_status == outing_places_view.WALK_STAGE_AT_STOP:
+                    # Arriving at a stop is where she may rest, continue, or change her
+                    # mind.  Both are fresh options -- nothing advances on its own.
+                    next_index = reached + 1
+                    if next_index < len(stops):
+                        item = _saved_route_item(
+                            f"route:{rid}:stage:{next_index}",
+                            f"place:{stops[next_index]}",
+                            availability_basis="SAVED_WALK_ROUTE_NEXT_STAGE",
+                            slug=f"v02_outing_route_{rid}_stage_{next_index}",
+                            title_hint=f"沿着《{rtitle}》再走一段，到下一站",
+                            place_id=stops[next_index],
+                            stage_index=next_index,
+                            stage_intent="continue",
+                        )
+                        if item is not None:
+                            raw_items.append(item)
+                    item_back = _saved_route_item(
+                        f"route:{rid}:turn_back",
+                        "place:home",
+                        availability_basis="SAVED_WALK_ROUTE_TURN_BACK",
+                        slug=f"v02_outing_route_{rid}_turn_back",
+                        title_hint=f"走到这里就够了，沿原路回家（《{rtitle}》）",
+                        place_id="home",
+                        stage_index=reached,
+                        stage_intent="turn_back",
+                    )
+                    if item_back is not None:
+                        raw_items.append(item_back)
+                    continue
+
+                item = _saved_route_item(
+                    f"route:{rid}",
+                    f"place:{first_stop}",
                     availability_basis="SAVED_WALK_ROUTE_OUTING",
+                    slug=f"v02_outing_route_{rid}",
+                    title_hint=rtitle,
+                    place_id=first_stop,
+                    stage_index=0,
+                    stage_intent="continue",
+                )
+                if item is not None:
+                    raw_items.append(item)
+            for wish in rm_state.get("market_wishes") or []:
+                wid = _safe_token(wish.get("wish_id") or wish.get("stall_code") or "wish")
+                cap_jpy = int(wish.get("budget_cap_jpy") or 0)
+                if cap_jpy <= 0:
+                    continue
+                # The buy/leave option is priced by today's declarative stall quote,
+                # never by the wish's own budget cap.  A closed stall or a price above
+                # the cap keeps the wish with no candidate and no debit.
+                quote = outing_places_view.market_stall_quote(
+                    wish.get("stall_code"), local_date
+                )
+                if quote is None:
+                    market_wish_hold_evaluations.append({
+                        "wish_id": wid,
+                        "stall_code": str(wish.get("stall_code") or ""),
+                        "budget_cap_jpy": cap_jpy,
+                        "reason_code": outing_places_view.MARKET_WISH_NOT_OPEN_TODAY,
+                        "quoted_price_jpy": None,
+                        "local_date": local_date,
+                        "debit_jpy": 0,
+                    })
+                    continue
+                quote_price_jpy = int(quote["price_jpy"])
+                if quote_price_jpy > cap_jpy:
+                    market_wish_hold_evaluations.append({
+                        "wish_id": wid,
+                        "stall_code": str(wish.get("stall_code") or ""),
+                        "budget_cap_jpy": cap_jpy,
+                        "reason_code": "MARKET_WISH_ABOVE_BUDGET_CAP",
+                        "quoted_price_jpy": quote_price_jpy,
+                        "local_date": local_date,
+                        "debit_jpy": 0,
+                    })
+                    continue
+                # Collecting a candidate is a read.  Only a real successful
+                # payment consumes a unit, so a sold-out stall offers no buy card
+                # and a legacy stall without declared stock keeps its old shape.
+                stock_hold, stock_state = _market_stall_stock_hold(
+                    inst_root, wish.get("stall_code"), local_date
+                )
+                if stock_hold is not None:
+                    market_wish_hold_evaluations.append({
+                        "wish_id": wid,
+                        "stall_code": str(wish.get("stall_code") or ""),
+                        "budget_cap_jpy": cap_jpy,
+                        "reason_code": stock_hold,
+                        "quoted_price_jpy": quote_price_jpy,
+                        "local_date": local_date,
+                        "debit_jpy": 0,
+                        "declared_stock_units": stock_state.get("declared_units"),
+                        "remaining_units": stock_state.get("remaining_units"),
+                    })
+                    continue
+                src_ref = f"market_wish:{wid}"
+                rec = _make_personal_candidate(
+                    slug=f"v02_market_wish_{wid}",
+                    target_ref=src_ref,
+                    causal_parent_refs=(src_ref,),
+                    provenance_refs=(f"v02_market:{wid}", src_ref),
+                    availability_basis="MARKET_NON_ESSENTIAL_WISH",
                 )
                 raw_items.append((
                     rec,
                     {
                         "candidate_id": rec.candidate_id,
-                        "clue_domain": "v02.outing_routes_market.walk_route",
-                        "action_family": "strenuous_outing_walk",
+                        "clue_domain": "v02.outing_routes_market.market_wish",
+                        "action_family": "non_essential_purchase",
                         "source_ref": src_ref,
-                        "place_id": first_stop,
-                        "stops": stops,
+                        "item_title": str(quote["goods_title"])[:120],
+                        "item_id": wid,
+                        "wish_id": wid,
+                        "stall_code": str(wish.get("stall_code") or ""),
+                        "budget_cap_jpy": cap_jpy,
+                        "quantity": 1,
+                        "unit_price": quote_price_jpy,
+                        "price_cents": quote_price_jpy,
+                        "quote_price_jpy": quote_price_jpy,
+                        "quote_local_date": str(quote["local_date"]),
+                        "quote_source": str(quote["quote_source"]),
+                        "delivery_channel": "v03_ecology.wallet_receipt_only",
+                        "essential": False,
+                        "declared_stock_units": stock_state.get("declared_units"),
+                        "stock_remaining_units": stock_state.get("remaining_units"),
                         "provenance_refs": list(rec.provenance_refs),
-                        "title_hint": rtitle,
-                        "topic_key": autonomy_rhythm_view._normalize_topic_key(rtitle),
-                        "requires_outing": True,
-                        "strenuous_outing": True,
+                        "title_hint": str(quote["goods_title"])[:120],
+                        "topic_key": autonomy_rhythm_view._normalize_topic_key(
+                            str(quote["goods_title"])
+                        ),
+                        "requires_outing": False,
+                        "strenuous_outing": False,
                         "creative_intensive": False,
-                        "impulse_purchase": False,
+                        "impulse_purchase": True,
                     },
                 ))
-            for wish in rm_state.get("market_wishes") or []:
-                wid = _safe_token(wish.get("wish_id") or wish.get("stall_code") or "wish")
-                wtitle = str(wish.get("stall_title") or wid)[:120]
-                cap_jpy = int(wish.get("budget_cap_jpy") or 0)
-                if cap_jpy > 0:
-                    src_ref = f"market_wish:{wid}"
-                    rec = _make_personal_candidate(
-                        slug=f"v02_market_wish_{wid}",
-                        target_ref=src_ref,
-                        causal_parent_refs=(src_ref,),
-                        provenance_refs=(f"v02_market:{wid}", src_ref),
-                        availability_basis="MARKET_NON_ESSENTIAL_WISH",
-                    )
-                    raw_items.append((
-                        rec,
-                        {
-                            "candidate_id": rec.candidate_id,
-                            "clue_domain": "v02.outing_routes_market.market_wish",
-                            "action_family": "non_essential_purchase",
-                            "source_ref": src_ref,
-                            "item_title": wtitle,
-                            "item_id": wid,
-                            "wish_id": wid,
-                            "quantity": 1,
-                            "unit_price": cap_jpy,
-                            "price_cents": cap_jpy,
-                            "essential": False,
-                            "provenance_refs": list(rec.provenance_refs),
-                            "title_hint": wtitle,
-                            "topic_key": autonomy_rhythm_view._normalize_topic_key(wtitle),
-                            "requires_outing": False,
-                            "strenuous_outing": False,
-                            "creative_intensive": False,
-                            "impulse_purchase": True,
-                        },
-                    ))
+
+    # 6b. 已付款、还在等她来拿的集市货物：只有她真的站在开着的街角集市、随身
+    #     容器又确实还有一个空位时，才作为一条普通可选动作出现。它不重记心愿、
+    #     不重新出价、不再扣款；领不领由她选择。执行那一刻会重新核对在场与收摊，
+    #     所以这里只描述“现在做得到的事”，不承诺腾位置前一定拿得到。
+    try:
+        pickup_opportunities = market_handoff_view.read_market_pickup_opportunities(
+            inst_root, now_iso=effective_now_iso
+        )
+    except Exception:  # noqa: BLE001 - an unreadable hand-off ledger offers no option
+        pickup_opportunities = []
+    for opportunity in pickup_opportunities:
+        claim_id = _safe_token(opportunity.get("claim_id") or "claim")
+        if not claim_id:
+            continue
+        goods_title = str(opportunity.get("goods_title") or "集市小物")[:60]
+        src_ref = f"market_pickup:{claim_id}"
+        rec = _make_personal_candidate(
+            slug=f"v02_market_pickup_{claim_id}",
+            target_ref=src_ref,
+            causal_parent_refs=(src_ref,),
+            provenance_refs=(f"v02_market:pickup:{claim_id}", src_ref),
+            availability_basis="MARKET_PAID_ITEM_AWAITS_PICKUP",
+        )
+        raw_items.append((
+            rec,
+            {
+                "candidate_id": rec.candidate_id,
+                "clue_domain": "v02.outing_routes_market.market_pickup",
+                "action_family": "collect_paid_market_item",
+                "source_ref": src_ref,
+                "claim_id": claim_id,
+                "stall_code": str(opportunity.get("stall_code") or ""),
+                "goods_title": goods_title,
+                "item_title": goods_title,
+                "carrier_id": str(opportunity.get("carrier_id") or ""),
+                "handoff_place_id": str(opportunity.get("handoff_place_id") or ""),
+                "provenance_refs": list(rec.provenance_refs),
+                "title_hint": f"在街角集市领取已付的{goods_title}"[:120],
+                "topic_key": autonomy_rhythm_view._normalize_topic_key(goods_title),
+                "requires_outing": False,
+                "strenuous_outing": False,
+                "creative_intensive": False,
+                "impulse_purchase": False,
+            },
+        ))
 
     # Optional explicit purchase cues in phone/v03_purchase_cues.json (zero-write read)
     purchase_cues_doc = _read_optional_json_zero_write(inst_root / "phone" / PURCHASE_CUES_FILENAME)
@@ -5480,7 +7130,20 @@ def collect_v02_v03_loop_candidates(
                     else (cy.get("drying_cloths") if isinstance(cy, Mapping) else None)
                 )
             )
-            if w_cond in V04_RAIN_WEATHER and isinstance(cloths, list):
+            # 复用引擎同一份离家判定：旧投影文档若带 journey 事实（人在书店/路上），
+            # 就不出远程抢收候选；没有 journey 事实时不猜位置，保持旧语义。
+            legacy_at_home = True
+            try:
+                legacy_at_home = bool(
+                    _v04_engine_module().household_care_scope(v04_nb_doc).get("reachable")
+                )
+            except Exception:  # noqa: BLE001 - an unreadable scope never fabricates a cue
+                legacy_at_home = True
+            if (
+                legacy_at_home
+                and w_cond in V04_RAIN_WEATHER
+                and isinstance(cloths, list)
+            ):
                 for cl in cloths:
                     if isinstance(cl, Mapping):
                         c_st = str(cl.get("state") or cl.get("status") or "").strip().lower()
@@ -5776,8 +7439,34 @@ def collect_v02_v03_loop_candidates(
         )
     except Exception:  # noqa: BLE001 - a broken scan contributes no candidate
         matter_opportunities = []
+    # Keep the two existing everyday choices; add at most one optional original
+    # checkpoint. Never recompose its remaining steps as a brand-new action.
+    try:
+        paused_steps = [row.get("remaining_steps") for row in
+            v08_matter.read_open_act_continuations_zero_write(inst_root)
+            if row.get("status") == "paused"]
+        matter_opportunities = [opp for opp in matter_opportunities
+            if (opp.get("open_act_payload") or {}).get("steps") not in paused_steps]
+        matter_opportunities.extend(v08_matter.scan_open_act_continuations_zero_write(
+            inst_root, now_iso=effective_now_iso))
+    except Exception:  # a missing/unreadable checkpoint is never an instruction
+        pass
+    # Generic container storage (v0.4 Ch.39/40): one real object into a reachable
+    # container that still has a free interior slot, and one real content back out
+    # onto a surface with room.  The owner computes both from live ``parent_id`` /
+    # children facts, so a full container never appears and no second occupancy
+    # ledger is involved; the chosen step rides the same ``v08_matter:*`` open-act
+    # path above.  A broken scan is absence, never an invented choice.
+    try:
+        matter_opportunities.extend(
+            v08_matter.scan_container_storage_opportunities_zero_write(
+                inst_root, now_iso=effective_now_iso
+            )
+        )
+    except Exception:  # noqa: BLE001 - a broken scan contributes no candidate
+        pass
     for opp in matter_opportunities:
-        if matter_added >= 2:
+        if matter_added >= 3:
             break
         if not isinstance(opp, Mapping):
             continue
@@ -5802,9 +7491,13 @@ def collect_v02_v03_loop_candidates(
             ),
         )
         open_act_payload = copy.deepcopy(dict(payload))
+        # Bind choice/refresh to the owner version already checked by execution.
+        matter_rec.source_revision = max(1, int(payload.get("expected_continuation_revision")
+            or payload.get("expected_revision") or 1))
         # A plain kitchen/desk act is never a strenuous outing; only an explicit
         # marker carried by the physics scan can set it.
-        open_act_payload.setdefault("strenuous_outing", False)
+        if not target_ref.startswith("v08_matter:resume:"):
+            open_act_payload.setdefault("strenuous_outing", False)
         raw_items.append((
             matter_rec,
             {
@@ -5817,6 +7510,7 @@ def collect_v02_v03_loop_candidates(
                 "open_act_payload": open_act_payload,
                 "provenance_refs": list(matter_rec.provenance_refs),
                 "title_hint": str(opp.get("title_hint") or "顺手处理手边真实物件")[:120],
+                "bounded_description": str(opp.get("bounded_description") or opp.get("title_hint") or "")[:160],
                 "topic_key": str(opp.get("title_hint") or "手边物件")[:120],
                 "requires_outing": False,
                 "strenuous_outing": bool(open_act_payload.get("strenuous_outing")),
@@ -5839,7 +7533,9 @@ def collect_v02_v03_loop_candidates(
         inst_root / "world" / "v04_neighborhood_state.json",
     )
     if _microzone_ecology_module() is not None and any(p.is_file() for p in _mz_state_files):
-        mz_view = _read_microzone_view_zero_write(inst_root)
+        mz_view = _read_microzone_view_zero_write(
+            inst_root, now_iso=effective_now_iso
+        )
         if isinstance(mz_view, Mapping):
             mz = mz_view.get("microzone_ecology")
             if not isinstance(mz, Mapping):
@@ -6127,6 +7823,16 @@ def collect_v02_v03_loop_candidates(
         illness_info=illness_info,
         observed_iso=effective_now_iso,
     )
+    # The ordinary (non-acute) seat clue: the same Body threshold, the same World
+    # ``bodyact:`` command, only visible while she is really tired or a rest session is
+    # open.  At/above the acute line the acute care clue above owns the round instead.
+    ordinary_seat_items = _collect_ordinary_seat_rest_candidates_zero_write(
+        inst_root,
+        body_snapshot=body_snapshot,
+        observed_iso=effective_now_iso,
+    )
+    if ordinary_seat_items:
+        raw_items.extend(ordinary_seat_items)
 
     # ------------------------------------------------------------------
     # v0.9 Living Agency & Evolving World Producer (Blueprint §6.3):
@@ -6144,6 +7850,18 @@ def collect_v02_v03_loop_candidates(
         raw_items.extend(v09_items)
 
     # ------------------------------------------------------------------
+    # Ch.13 §三: 餐后残渣是跨天的物理事实——水槽里真实剩下的每件餐具都是一个
+    # 可选、可暂缓的日常机会（零写；空槽/不在家/厨房未初始化时什么都不发）。
+    # ------------------------------------------------------------------
+    kitchen_cleanup_items = _collect_v03_kitchen_cleanup_candidates_zero_write(
+        inst_root,
+        effective_now_iso=effective_now_iso,
+        existing_raw_items=raw_items,
+    )
+    if kitchen_cleanup_items:
+        raw_items.extend(kitchen_cleanup_items)
+
+    # ------------------------------------------------------------------
     # v3.0 Ch.16: a ready workspace eases starting the next act, and a learned
     # craft method can be recalled for a craft-like candidate.  Both are calm,
     # factual annotations derived live from real objects / the subject's own
@@ -6156,6 +7874,59 @@ def collect_v02_v03_loop_candidates(
         scaffold_rows = []
     _annotate_workspace_scaffold_cues(raw_items, scaffold_rows)
     _annotate_craft_genealogy_hints(raw_items, inst_root)
+
+    # ------------------------------------------------------------------
+    # v0.8 free-form world intent: one optional generic channel, offered only when the
+    # real matter owner is usable and this round can see at least one object and one
+    # area.  It is not a candidate *action*: the descriptor carries the observed refs
+    # (the only targets a draft may name) and nothing about which verb to use.  The
+    # Decision proposes its own draft; nothing here executes it.
+    # ------------------------------------------------------------------
+    try:
+        matter_subject_view = v08_matter.read_open_act_targets_zero_write(
+            inst_root, now_iso=effective_now_iso)
+    except Exception:  # noqa: BLE001 - an unreadable owner offers no channel
+        matter_subject_view = None
+    observed_world_refs = (
+        v08_freeform.observed_refs_from_matter_view(matter_subject_view)
+        if isinstance(matter_subject_view, Mapping) else []
+    )
+    if (any(row.get("kind") == "object" for row in observed_world_refs)
+            and any(row.get("kind") == "area" for row in observed_world_refs)):
+        freeform_rec = _make_personal_candidate(
+            slug="v08_freeform_open_act",
+            target_ref=v08_freeform.FREEFORM_CANDIDATE_REF,
+            causal_parent_refs=(v08_freeform.FREEFORM_CANDIDATE_REF,),
+            provenance_refs=(v08_freeform.FREEFORM_CANDIDATE_REF,),
+            availability_basis=v08_freeform.FREEFORM_AVAILABILITY_BASIS,
+            observed_iso=effective_now_iso,
+        )
+        labels = "、".join(
+            str(row.get("label") or row.get("ref") or "")
+            for row in observed_world_refs[:4]
+        )
+        raw_items.append((
+            freeform_rec,
+            {
+                "candidate_id": freeform_rec.candidate_id,
+                "clue_domain": v08_freeform.FREEFORM_CLUE_DOMAIN,
+                "action_family": v08_freeform.FREEFORM_ACTION_FAMILY,
+                "source_ref": v08_freeform.FREEFORM_CANDIDATE_REF,
+                "freeform_kind": "open_act",
+                "observed_refs": [dict(row) for row in observed_world_refs],
+                "availability_basis": v08_freeform.FREEFORM_AVAILABILITY_BASIS,
+                "provenance_refs": list(freeform_rec.provenance_refs),
+                "title_hint": "用自己的话，对眼前真实的东西做一件小事"[:120],
+                "bounded_description": (
+                    "本轮眼前可用的真实目标：%s。可以自己提一个动作。" % labels
+                )[:160],
+                "topic_key": "自由世界动作",
+                "requires_outing": False,
+                "strenuous_outing": False,
+                "creative_intensive": False,
+                "impulse_purchase": False,
+            },
+        ))
 
     surviving: list[tuple[CandidateRecord, dict[str, Any]]] = []
     # Put illness recovery care first when blocks_strenuous_outing or acute fever is active;
@@ -6311,17 +8082,34 @@ def collect_v02_v03_loop_candidates(
                     "begs_partner_when_tight": False,
                 })
 
-        # Gate 3: Illness blocks_strenuous_outing
-        if cap_env.get("blocks_strenuous_outing") and (
-            desc.get("strenuous_outing") or desc.get("requires_outing")
-        ):
-            filtered_candidates.append({
-                "candidate_id": rec.candidate_id,
-                "source_ref": desc["source_ref"],
-                "reason_code": "ILLNESS_BLOCKS_STRENUOUS_OUTING",
-                "illness_phase": illness_info["phase"],
-            })
-            continue
+        # Gate 3: Illness defers outings beyond the current body's walk budget.
+        # A provable route cost decides by cost (light short outings stay selectable);
+        # an unprovable one falls back to the producer's own strenuous flag.
+        if cap_env.get("blocks_strenuous_outing"):
+            stage_intent = str(desc.get("stage_intent") or "").strip().lower()
+            is_return_home = stage_intent == "turn_back"
+            needs_outing = bool(
+                desc.get("strenuous_outing") or desc.get("requires_outing")
+            ) and not is_return_home
+            verdict = _illness_outing_verdict(
+                cap_env,
+                load=_descriptor_walk_load(desc) if needs_outing else None,
+                strenuous=bool(desc.get("strenuous_outing")) and not is_return_home,
+                requires_outing=bool(desc.get("requires_outing")) and not is_return_home,
+            )
+            if verdict.get("blocked"):
+                filtered_row = {
+                    "candidate_id": rec.candidate_id,
+                    "source_ref": desc["source_ref"],
+                    "reason_code": "ILLNESS_BLOCKS_STRENUOUS_OUTING",
+                    "illness_phase": illness_info["phase"],
+                    "basis": verdict.get("basis"),
+                }
+                if verdict.get("basis") == "walk_cost":
+                    filtered_row["limit_seconds"] = verdict.get("limit_seconds")
+                    filtered_row["round_trip_seconds"] = verdict.get("round_trip_seconds")
+                filtered_candidates.append(filtered_row)
+                continue
 
         # Gate 4: Illness creative_block (acute fever)
         if cap_env.get("creative_block") and desc.get("creative_intensive"):
@@ -6755,6 +8543,7 @@ def collect_v02_v03_loop_candidates(
         "second_order_rule_adjusted_count": len(second_order_rule_adjusted),
         "second_order_constrained_count": len(second_order_constrained_candidates),
         "blocks_strenuous_outing": bool(cap_env.get("blocks_strenuous_outing")),
+        "outing_walk_seconds_limit": cap_env.get("outing_walk_seconds_limit"),
         "adult_intimacy_blocked": bool(cap_env.get("blocks_adult_intimacy")),
         "budget_tight": budget_tight,
         "begs_partner_when_tight": False,
@@ -6837,11 +8626,13 @@ def collect_v02_v03_loop_candidates(
             },
             "adult_intimacy_blocked": bool(cap_env.get("blocks_adult_intimacy")),
             "blocks_strenuous_outing": bool(cap_env.get("blocks_strenuous_outing")),
+            "outing_walk_seconds_limit": cap_env.get("outing_walk_seconds_limit"),
             "candidate_cap": candidate_cap,
             "shrunk_by_candidate_cap": len(capped_candidates) > 0,
             "filtered_candidates": filtered_candidates,
             "capped_candidates": capped_candidates,
             "purchase_evaluations": purchase_evaluations,
+            "market_wish_holds": market_wish_hold_evaluations,
             "stance_locks": stance_locks,
             "co_presence": co_presence,
             "governance_signals": gov_signals,
@@ -7038,6 +8829,20 @@ def project_wake_and_interruption_reentry_zero_write(
             })
 
     active_project_hint = ""
+    try:
+        from components.world.scripts import v08_universal_matter as matter_owner
+        for row in matter_owner.read_open_act_continuations_zero_write(base, actor_side="subject"):
+            if row.get("status") != "paused":
+                continue
+            threads.append({
+                "kind": "open_act_continuation", "ref": row["continuation_id"],
+                "title_cn": row["intent_cn"], "steps_completed": row["steps_completed"],
+                "steps_total": row["steps_total"], "forced_resume": False,
+                "requires_fresh_conditions": True,
+            })
+            break
+    except Exception:
+        pass
     for thread in threads:
         if thread.get("kind") == "personal_project":
             active_project_hint = (
@@ -7071,20 +8876,76 @@ def _scoped_failure_phrase(category: str, reason_code: str) -> str:
     return "刚才那一步卡住了，只管这一步，不影响别的事"
 
 
+def _matter_row_withheld_from_subject(
+    row: Mapping[str, Any],
+    *,
+    blocked_ids: set[str],
+    barrier: Optional[Mapping[str, Any]],
+) -> bool:
+    """True when an already-hidden object must not become a capability cue."""
+
+    if not blocked_ids and not barrier:
+        return False
+    if isinstance(barrier, Mapping) and barrier.get("fail_closed"):
+        return True
+    if row.get("hold_active") or row.get("erased"):
+        return True
+    if str(row.get("status") or "").upper() == "TOMBSTONED":
+        return True
+    if str(row.get("lifecycle") or "").upper() == "TOMBSTONED":
+        return True
+    tokens = {
+        str(row.get(key) or "").strip()
+        for key in (
+            "object_id",
+            "item_id",
+            "entry_id",
+            "source_id",
+            "artifact_id",
+            "trace_id",
+        )
+        if str(row.get(key) or "").strip()
+    }
+    if tokens & blocked_ids:
+        return True
+    if isinstance(barrier, Mapping) and barrier:
+        try:
+            from v02_representation_lease_forget import is_entity_forget_blocked
+        except Exception:
+            try:
+                from components.life.scripts.v02_representation_lease_forget import (
+                    is_entity_forget_blocked,
+                )
+            except Exception:
+                return True
+        try:
+            if is_entity_forget_blocked(row, barrier):
+                return True
+            return any(is_entity_forget_blocked(token, barrier) for token in tokens)
+        except Exception:
+            return True
+    return False
+
+
 def project_situational_capability_awareness_zero_write(
     root: Path | str,
     *,
     now_iso: Optional[str] = None,
+    blocked_ids: Optional[set[str]] = None,
+    barrier: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """Derive "what I can do here / can't yet" from real objects and cooldowns only.
 
     No hardcoded personality, no sweeping generalization: a single failed read or
     size step stays scoped to that step and never lowers confidence elsewhere.
+    ``blocked_ids`` / ``barrier`` let a caller apply the existing Forget policy so
+    a hidden object never turns into an availability cue; both default to off.
     """
 
     base = Path(root)
     now_dt = _parse_iso(now_iso) or datetime.now(DEFAULT_TZ)
     observed_iso = _format_iso(now_dt)
+    eff_blocked = {str(x) for x in (blocked_ids or ())}
 
     matter: Optional[Mapping[str, Any]] = None
     for rel in ("world/v08_universal_matter.json", "world/v08_matter_space.json"):
@@ -7106,6 +8967,10 @@ def project_situational_capability_awareness_zero_write(
             if not isinstance(row, Mapping):
                 continue
             if row.get("consumed") is True or row.get("discarded") is True:
+                continue
+            if _matter_row_withheld_from_subject(
+                row, blocked_ids=eff_blocked, barrier=barrier
+            ):
                 continue
             kind = str(row.get("item_kind") or "").strip().lower()
             if kind:
@@ -7277,6 +9142,11 @@ def select_deterministic_loop_action(
                 "reflect_unformed_stance",
                 "tidy_custom_shelf_or_tin",
             ),
+            # A still-valid appointment is an optional personal chance, not an
+            # automatic arrival: it sits above pure idling and only fires when the
+            # character actually chooses it (merely being there settles nothing).
+            lambda r: r.get("action_family")
+            in ("fulfill_scheduled_appointment", "visit_for_appointment"),
             lambda r: r.get("action_family") == "meaningless_idle",
         )
     else:
@@ -7322,6 +9192,11 @@ def select_deterministic_loop_action(
                 "reflect_unformed_stance",
                 "tidy_custom_shelf_or_tin",
             ),
+            # A still-valid appointment is an optional personal chance, not an
+            # automatic arrival: it sits above pure idling and only fires when the
+            # character actually chooses it (merely being there settles nothing).
+            lambda r: r.get("action_family")
+            in ("fulfill_scheduled_appointment", "visit_for_appointment"),
             lambda r: r.get("action_family") == "meaningless_idle",
         )
     fresh_rows = [
@@ -7664,6 +9539,8 @@ def _v04_build_settlement_command(
                 payload["target_place"] = str(round_event.get("target_place") or "porch")
             else:
                 payload["water_amount"] = float(round_event.get("water_amount") or 45.0)
+                if round_event.get("water_source_id"):
+                    payload["water_source_id"] = str(round_event.get("water_source_id"))
             return "water_or_move_plant", _v04_clean_payload(payload)
         if prefix == "v04_home_craft":
             payload = dict(round_event.get("v04_payload") or {})
@@ -7724,6 +9601,8 @@ def _v04_build_settlement_command(
             payload["target_place"] = str(round_event.get("target_place") or "porch")
         else:
             payload["water_amount"] = float(round_event.get("water_amount") or 45.0)
+            if round_event.get("water_source_id"):
+                payload["water_source_id"] = str(round_event.get("water_source_id"))
         return "water_or_move_plant", _v04_clean_payload(payload)
     if action_kind == "ADVANCE_HOME_CRAFT":
         payload = dict(round_event.get("v04_payload") or {})
@@ -8057,11 +9936,40 @@ def _v02_daily_action_event(
     elif family == "follow_bookstore_bookmark":
         event["book_code"] = str(desc.get("book_code") or suffix)
     elif family == "strenuous_outing_walk":
-        event["route_id"] = suffix
+        declared_route_id = str(desc.get("saved_walk_route_id") or "").strip()
+        event["route_id"] = declared_route_id or suffix
         event["strenuous_outing"] = True
         stops = [str(stop) for stop in (desc.get("stops") or []) if str(stop or "").strip()]
         if stops:
             event["route_stops"] = stops
+        stage_intent = str(desc.get("stage_intent") or "").strip().lower()
+        if stage_intent:
+            event["stage_intent"] = stage_intent
+        raw_stage_index = desc.get("stage_index")
+        if isinstance(raw_stage_index, int) and not isinstance(raw_stage_index, bool):
+            event["stage_index"] = raw_stage_index
+        raw_journey_seq = desc.get("journey_seq")
+        if isinstance(raw_journey_seq, int) and not isinstance(raw_journey_seq, bool):
+            event["journey_seq"] = raw_journey_seq
+    elif family == "keep_walk_note":
+        # The action names the route/journey/stop only.  Her private words stay in the
+        # place booklet and are re-read by the owner at settlement; they are never put
+        # into the event, the ledger or a candidate title.
+        declared_route_id = str(desc.get("saved_walk_route_id") or "").strip()
+        event["route_id"] = declared_route_id or suffix
+        event["strenuous_outing"] = False
+        stops = [str(stop) for stop in (desc.get("stops") or []) if str(stop or "").strip()]
+        if stops:
+            event["route_stops"] = stops
+        place_id = str(desc.get("place_id") or "").strip()
+        if place_id:
+            event["place_id"] = place_id
+        raw_stage_index = desc.get("stop_index")
+        if isinstance(raw_stage_index, int) and not isinstance(raw_stage_index, bool):
+            event["stop_index"] = raw_stage_index
+        raw_journey_seq = desc.get("journey_seq")
+        if isinstance(raw_journey_seq, int) and not isinstance(raw_journey_seq, bool):
+            event["journey_seq"] = raw_journey_seq
     elif family == "observe_plant_journal":
         event["plant_id"] = str(desc.get("plant_object_id") or suffix)
         artifact_ref = str(desc.get("artifact_ref") or "").strip()
@@ -8159,6 +10067,20 @@ def _v02v03_event_from_descriptor(
         title_hint = desc.get("title_hint")
         if isinstance(title_hint, str) and title_hint.strip():
             event["title"] = title_hint.strip()[:120]
+    elif raw_ref.startswith("market_pickup:"):
+        # Picking up something already paid for is an ordinary physical act, not a
+        # purchase: no price, no wish rewrite, no second debit.  The hand-off ledger
+        # alone decides whether the object can really be handed over.
+        claim_id = str(desc.get("claim_id") or raw_ref.split(":", 1)[1] or "").strip()
+        if not claim_id:
+            return None
+        event.update({
+            "action_kind": "COLLECT_PAID_MARKET_ITEM",
+            "action_family": family or "collect_paid_market_item",
+            "claim_id": claim_id,
+            "stall_code": str(desc.get("stall_code") or ""),
+            "item_title": str(desc.get("item_title") or desc.get("goods_title") or "")[:120],
+        })
     elif raw_ref.startswith("purchase_cue:") or raw_ref.startswith("market_wish:"):
         suffix = raw_ref.split(":", 1)[1].strip()
         price = desc.get("price_cents")
@@ -8175,6 +10097,8 @@ def _v02v03_event_from_descriptor(
             "commit_spend": True,
         })
         if raw_ref.startswith("market_wish:"):
+            # Only the wish identity crosses into the event.  The execution step
+            # re-reads the live stall quote; collection-time price is provenance.
             event["wish_id"] = str(desc.get("wish_id") or suffix)
         else:
             event["item_id"] = str(desc.get("item_id") or suffix)
@@ -8272,6 +10196,22 @@ def _v02v03_event_from_descriptor(
             "material_id": material_id,
             "open_mode": str(desc.get("open_mode") or "open_partial"),
         })
+    elif raw_ref.startswith("v08_freeform:"):
+        # A self-proposed action.  The descriptor alone carries no draft (that arrives with
+        # the committed Decision); a caller that supplies the validated owner payload gets
+        # the same OPEN_MATTER_ACT event every other open act rides.  Without it this is
+        # not executable, so the caller never guesses a payload.
+        if raw_ref != v08_freeform.FREEFORM_CANDIDATE_REF:
+            return None
+        payload = desc.get("open_act_payload")
+        if not isinstance(payload, Mapping):
+            return None
+        event.update({
+            "action_kind": "OPEN_MATTER_ACT",
+            "action_family": family or v08_freeform.FREEFORM_ACTION_FAMILY,
+            "matter_target_ref": raw_ref,
+            "open_act_payload": copy.deepcopy(dict(payload)),
+        })
     elif raw_ref.startswith("v08_matter:"):
         # Includes ``v08_matter:return_loan:<oid>``: returning a borrowed thing is an
         # ordinary physical act, so it rides the same generic path with no debt,
@@ -8285,6 +10225,8 @@ def _v02v03_event_from_descriptor(
             "matter_target_ref": raw_ref,
             "open_act_payload": copy.deepcopy(dict(payload)),
         })
+        if raw_ref.startswith(("v08_matter:resume:", "v08_matter:prepare:")):
+            event.update(private=True, shared=False, visibility="private")
     elif raw_ref.startswith("v08_microzone:"):
         # A tiny optional microzone-comfort shift; the work ref and breakpoint ride
         # along untouched so the half-finished task is never lost by moving.
@@ -8391,7 +10333,41 @@ def _v02v03_event_from_descriptor(
         })
     elif raw_ref.startswith("v03_body_care:"):
         care_sub = raw_ref.split(":", 1)[1].strip()
-        if care_sub == "hang_outerwear":
+        if care_sub == "seat_rest_here":
+            # One ordinary seat clue, three owner-valid directions.  The action itself is
+            # the World owner's ``bodyact:`` target on the candidate record; this event
+            # only names the settlement slice, so no pose/rest parameter is re-spelled.
+            ordinary = str(desc.get("ordinary_body_action") or "rest").strip().lower()
+            if ordinary == "sit":
+                event.update({
+                    "action_kind": "POSE",
+                    "action_family": family or "ordinary_sit_at_seat",
+                    "body_action": "sit",
+                    "world_target_ref": str(desc.get("world_target_ref") or ""),
+                    "seat_object_id": desc.get("seat_object_id"),
+                    "seat_place_id": desc.get("seat_place_id"),
+                })
+            elif ordinary == "stop":
+                event.update({
+                    "action_kind": "REST",
+                    "action_family": family or "ordinary_seat_rest_stop",
+                    "care_event_kind": "ordinary_seat_rest_stop",
+                    "rest_mode": "rest",
+                    "world_target_ref": str(desc.get("world_target_ref") or ""),
+                    "seat_object_id": desc.get("seat_object_id"),
+                    "seat_place_id": desc.get("seat_place_id"),
+                })
+            else:
+                event.update({
+                    "action_kind": "REST",
+                    "action_family": family or "ordinary_seat_rest",
+                    "care_event_kind": "ordinary_seat_rest",
+                    "rest_mode": "rest",
+                    "world_target_ref": str(desc.get("world_target_ref") or ""),
+                    "seat_object_id": desc.get("seat_object_id"),
+                    "seat_place_id": desc.get("seat_place_id"),
+                })
+        elif care_sub == "hang_outerwear":
             event.update({
                 "action_kind": "HANG_OUTERWEAR",
                 "action_family": family or "hang_outerwear",
@@ -8459,6 +10435,52 @@ def _v02v03_event_from_descriptor(
             "contact_action": "pickup_reservation",
             "title_cn": str(desc.get("topic_key") or desc.get("title_hint") or "")[:120],
         })
+    elif raw_ref.startswith("v09_appointment:visit:"):
+        # Walking over is one ordinary outing; the settlement re-reads the current
+        # persisted appointment and its explicit map binding, then moves through the
+        # same v0.5 movement authority every other outing uses.
+        cid = str(desc.get("commitment_id") or raw_ref.split(":", 2)[-1] or "").strip()
+        if not cid:
+            return None
+        event.update({
+            "action_kind": "TRAVEL_TO_APPOINTMENT_VENUE",
+            "action_family": family or "visit_for_appointment",
+            "commitment_id": cid,
+            "venue_id": str(desc.get("venue_id") or ""),
+            "title_cn": str(desc.get("topic_key") or desc.get("title_hint") or "")[:120],
+        })
+    elif raw_ref.startswith("v09_appointment:meet:"):
+        # Choosing to speak is separate from being there: the event carries only the
+        # commitment id, and the existing in-person contact re-checks place + window.
+        cid = str(desc.get("commitment_id") or raw_ref.split(":", 2)[-1] or "").strip()
+        if not cid:
+            return None
+        event.update({
+            "action_kind": "FULFILL_SCHEDULED_APPOINTMENT",
+            "action_family": family or "fulfill_scheduled_appointment",
+            "commitment_id": cid,
+            "venue_id": str(desc.get("venue_id") or ""),
+            "title_cn": str(desc.get("topic_key") or desc.get("title_hint") or "")[:120],
+        })
+    elif raw_ref.startswith("v09_appointment_proposal:"):
+        # The proposal is answered only by this structured choice.  The event
+        # carries the proposal id and the explicit accept/decline response; the
+        # owner promotes it into a real appointment only on accept.
+        parts = raw_ref.split(":", 2)
+        response = (parts[1] if len(parts) > 1 else "").strip().lower()
+        cid = str(
+            desc.get("commitment_id") or (parts[2] if len(parts) > 2 else "") or ""
+        ).strip()
+        if not cid or response not in ("accept", "decline"):
+            return None
+        event.update({
+            "action_kind": "RESPOND_TO_APPOINTMENT_PROPOSAL",
+            "action_family": family or "respond_to_appointment_proposal",
+            "commitment_id": cid,
+            "proposal_response": response,
+            "venue_id": str(desc.get("venue_id") or ""),
+            "title_cn": str(desc.get("topic_key") or desc.get("title_hint") or "")[:120],
+        })
     elif raw_ref.startswith("v09_blind_choice:commit:"):
         choice_id = str(desc.get("choice_id") or raw_ref.split(":", 2)[-1] or "").strip()
         if not choice_id:
@@ -8498,6 +10520,21 @@ def _v02v03_event_from_descriptor(
             event["has_unevaluated_persuasion"] = True
         if uneval_pid_ev:
             event["unevaluated_persuasion_id"] = uneval_pid_ev
+    elif raw_ref.startswith("v03_kitchen_cleanup:"):
+        # Ch.13 §三: 洗完这一件是当轮的具体物件，不是"再洗几件"。事件只带那一件的
+        # dish_id，op key 里同时编进 decision id，所以重放同一个 Decision 拿回自己的
+        # 结算，换个 Decision 指着已洗过的那件只会被水槽拒掉（DISHES_NOT_IN_SINK）。
+        dish_id = str(desc.get("dish_id") or raw_ref.split(":", 1)[-1] or "").strip()
+        if not dish_id:
+            return None
+        event.update({
+            "action_kind": "WASH_PENDING_DISHES",
+            "action_family": family or "wash_pending_dish",
+            "dish_ids": [dish_id],
+            "dish_title_cn": str(desc.get("dish_title_cn") or desc.get("title_hint") or "")[:120],
+            "title_cn": str(desc.get("dish_title_cn") or desc.get("title_hint") or "")[:120],
+        })
+        event["operation_key"] = _v02v03_operation_key(f"{raw_ref}:{dish_id}", did)
     elif raw_ref.startswith("v09_taxonomy:tidy:"):
         target_id = str(desc.get("target_id") or raw_ref.split(":", 2)[-1] or "").strip()
         if not target_id:
@@ -8576,6 +10613,7 @@ def v02_v03_round_event_for_selected_candidate(
     *,
     now_iso: Optional[str] = None,
     decision_id: Optional[str] = None,
+    freeform_open_act_payload: Optional[Mapping[str, Any]] = None,
 ) -> Optional[dict[str, Any]]:
     """Build the settlement round event for any selected 0.2/0.3 daily opportunity.
 
@@ -8591,6 +10629,11 @@ def v02_v03_round_event_for_selected_candidate(
         return None
     candidate_id, desc = match
     raw_ref = str(desc.get("source_ref") or "").strip()
+    if (freeform_open_act_payload is not None
+            and v08_freeform.is_freeform_ref(raw_ref)
+            and isinstance(freeform_open_act_payload, Mapping)):
+        desc = dict(desc)
+        desc["open_act_payload"] = copy.deepcopy(dict(freeform_open_act_payload))
     if raw_ref.startswith("v04_") and str(desc.get("v04_action") or "").strip():
         event = v04_round_event_for_selected_candidate(
             collected, raw_ref, now_iso=now_iso, decision_id=decision_id
@@ -8802,19 +10845,6 @@ def _settle_v02_adopt_tentative_plan(
     """
 
     plan_id_raw = str(event.get("plan_id") or "").strip()
-    if event.get("strenuous_outing"):
-        try:
-            ecology = _read_ecology_envelope_zero_write(inst_root, now_iso)
-        except Exception as exc:  # noqa: BLE001 - an unreadable body is a named refusal
-            return _v02_refuse("ECOLOGY_ENVELOPE_UNREADABLE", detail=f"{type(exc).__name__}: {exc}")
-        illness = ecology.get("illness") if isinstance(ecology.get("illness"), Mapping) else {}
-        cap = illness.get("capability_envelope") if isinstance(illness.get("capability_envelope"), Mapping) else {}
-        if cap.get("blocks_strenuous_outing"):
-            return _v02_refuse(
-                "ILLNESS_BLOCKS_STRENUOUS_OUTING",
-                phase=illness.get("phase"),
-                plan_id=plan_id_raw or None,
-            )
 
     state, reason = home_hearth_view.read_plans_state(inst_root)
     if reason is not None:
@@ -8830,6 +10860,33 @@ def _settle_v02_adopt_tentative_plan(
     plan = home_hearth_view.find_plan(state, plan_id)
     if plan is None:
         return _v02_refuse("TENTATIVE_PLAN_NOT_FOUND", plan_id=plan_id)
+
+    if event.get("strenuous_outing"):
+        try:
+            ecology = _read_ecology_envelope_zero_write(inst_root, now_iso)
+        except Exception as exc:  # noqa: BLE001 - an unreadable body is a named refusal
+            return _v02_refuse("ECOLOGY_ENVELOPE_UNREADABLE", detail=f"{type(exc).__name__}: {exc}")
+        illness = ecology.get("illness") if isinstance(ecology.get("illness"), Mapping) else {}
+        cap = illness.get("capability_envelope") if isinstance(illness.get("capability_envelope"), Mapping) else {}
+        # Re-check against the *stored* plan's own place and the current body, so a plan
+        # made when she was stronger cannot still walk a long route during recovery.
+        plan_place = str(plan.get("place_id") or "").strip()
+        grade_by_cost = bool(cap.get("blocks_strenuous_outing"))
+        verdict = _illness_outing_verdict(
+            cap,
+            load=(_walk_load_for_place(plan_place) if plan_place and grade_by_cost else None),
+            strenuous=True,
+            requires_outing=True,
+        )
+        if verdict.get("blocked"):
+            return _v02_refuse(
+                "ILLNESS_BLOCKS_STRENUOUS_OUTING",
+                phase=illness.get("phase"),
+                plan_id=plan_id,
+                basis=verdict.get("basis"),
+                limit_seconds=verdict.get("limit_seconds"),
+                round_trip_seconds=verdict.get("round_trip_seconds"),
+            )
 
     already_resolved = str(plan.get("status") or "") == "DROPPED"
     resolved_row: Any = plan
@@ -9118,6 +11175,780 @@ def _apply_dynamic_item_somatic_relief(
         slices_updated.append("body.somatic")
 
 
+def _canonical_v04_place_id(stop: Any) -> Optional[str]:
+    """Resolve one saved-route stop to the v04 place the route catalog speaks.
+
+    Only the explicit ``CANONICAL_LOCATION_BRIDGE`` counts.  A Chinese name or a
+    similar-looking id is never used to connect two different world packs.
+    """
+
+    pid = str(stop or "").strip().lower()
+    if not pid:
+        return None
+    try:
+        try:
+            from components.world.scripts import instance_paths as _ip
+        except ImportError:  # pragma: no cover - flat world/scripts import path
+            import instance_paths as _ip  # type: ignore[no-redef]
+        bridge = getattr(_ip, "CANONICAL_LOCATION_BRIDGE", None)
+    except Exception:  # noqa: BLE001 - no bridge means no provable place
+        return None
+    entry = bridge.get(pid) if isinstance(bridge, Mapping) else None
+    v04 = str(entry.get("v04_place_id") or "").strip() if isinstance(entry, Mapping) else ""
+    return v04 or None
+
+
+def _walk_load_for_stops(stops: Iterable[Any]) -> Optional[dict[str, Any]]:
+    """One saved route's walk cost from the v04 route catalog (existing cost fact).
+
+    Each stop resolves through the canonical bridge to a v04 place; consecutive places
+    are joined by the catalog's own shortest legs (home -> first stop -> ...).  Returns
+    ``None`` when any stop or leg is unprovable, so callers fall back to the producer's
+    authoritative ``strenuous_outing`` flag instead of inventing a grade.
+    """
+
+    places: list[str] = []
+    for stop in stops:
+        place = _canonical_v04_place_id(stop)
+        if place is None:
+            return None
+        places.append(place)
+    if not places:
+        return None
+    try:
+        engine = _v04_engine_module()
+        build_legs = getattr(engine, "_build_route_legs", None)
+    except Exception:  # noqa: BLE001 - no catalog reader, no cost claim
+        return None
+    if not callable(build_legs):
+        return None
+    total = 0
+    previous = "home"
+    try:
+        for place in places:
+            if place == previous:
+                continue
+            legs = build_legs(previous, place)
+            total += sum(int(leg.get("duration_seconds") or 0) for leg in legs)
+            previous = place
+    except Exception:  # noqa: BLE001 - unreachable/unknown route is "not provable"
+        return None
+    if total <= 0:
+        return None
+    return {
+        "one_way_seconds": total,
+        "round_trip_seconds": total * 2,
+        "stop_count": len(places),
+        "source": "v04_routes_catalog",
+    }
+
+
+def _walk_load_for_place(place_id: Any) -> Optional[dict[str, Any]]:
+    place = str(place_id or "").strip()
+    if not place or place.lower() == "home":
+        return None
+    return _walk_load_for_stops([place])
+
+
+def _descriptor_walk_load(desc: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """The cost fact a descriptor already carries, or one derived from its own stops."""
+
+    cached = desc.get("activity_load")
+    if isinstance(cached, Mapping) and cached.get("round_trip_seconds") is not None:
+        return dict(cached)
+    stops = [str(s) for s in (desc.get("stops") or []) if str(s or "").strip()]
+    if stops:
+        return _walk_load_for_stops(stops)
+    place = str(desc.get("place_id") or "").strip()
+    if place:
+        return _walk_load_for_place(place)
+    return None
+
+
+def _illness_outing_verdict(
+    cap_env: Mapping[str, Any],
+    *,
+    load: Optional[Mapping[str, Any]],
+    strenuous: bool,
+    requires_outing: bool,
+) -> dict[str, Any]:
+    """Decide one outing against illness capability, by cost when it is provable.
+
+    * no illness block -> allowed;
+    * a real cost fact plus a phase walk budget -> block iff the route's round trip
+      exceeds that budget (same cost, same answer, regardless of place names);
+    * no provable cost -> fall back to the authoritative ``strenuous_outing`` /
+      ``requires_outing`` fields, never to a fabricated grade.
+    """
+
+    if not bool(cap_env.get("blocks_strenuous_outing")):
+        return {"blocked": False, "basis": "not_blocked"}
+    limit = cap_env.get("outing_walk_seconds_limit")
+    if isinstance(limit, int) and not isinstance(limit, bool) and load is not None:
+        round_trip = int(load.get("round_trip_seconds") or 0)
+        return {
+            "blocked": round_trip > limit,
+            "basis": "walk_cost",
+            "limit_seconds": limit,
+            "round_trip_seconds": round_trip,
+        }
+    return {
+        "blocked": bool(strenuous or requires_outing),
+        "basis": "authoritative_strenuous",
+    }
+
+
+def _saved_walk_stage_spots(place_ids: Iterable[Any]) -> tuple[Optional[list[str]], list[str]]:
+    """Map a saved route's World place ids onto the town's formal walk spots.
+
+    Only the *explicit* canonical bridge counts as proof of correspondence.  A Chinese
+    name or a merely similar id is never used to connect two different World packs.  When
+    any stop has no declared ``v05_spot_id`` (or two stops collapse onto one spot), the
+    route is not stage-walkable and the exact offending ids are returned so the caller can
+    say so instead of faking motion.
+    """
+
+    stops = [str(item or "").strip() for item in place_ids if str(item or "").strip()]
+    try:
+        try:
+            from components.world.scripts import instance_paths as _ip
+        except ImportError:  # pragma: no cover - flat world/scripts import path
+            import instance_paths as _ip  # type: ignore[no-redef]
+        bridge = getattr(_ip, "CANONICAL_LOCATION_BRIDGE", None)
+    except Exception:  # noqa: BLE001 - no bridge means no provable correspondence
+        bridge = None
+    if not isinstance(bridge, Mapping):
+        return None, list(stops)
+    spots: list[str] = []
+    unmapped: list[str] = []
+    for pid in stops:
+        entry = bridge.get(pid)
+        spot = str(entry.get("v05_spot_id") or "").strip() if isinstance(entry, Mapping) else ""
+        if not spot or spot == "home":
+            unmapped.append(pid)
+        else:
+            spots.append(spot)
+    if unmapped:
+        return None, unmapped
+    if len(set(spots)) != len(spots):
+        return None, sorted({spot for spot in spots if spots.count(spot) > 1})
+    return spots, []
+
+
+def _walk_saved_route_leg(
+    inst_root: Path,
+    *,
+    from_spot: Optional[str],
+    to_spot: str,
+    operation_key: str,
+    now_iso: str,
+    slices_updated: list[str],
+) -> Optional[dict[str, Any]]:
+    """Walk exactly one leg through the town's own movement authority (zero LLM)."""
+
+    try:
+        try:
+            from components.world.scripts import v05_living_town_engine as _lt_walk
+        except ImportError:  # pragma: no cover - flat life/scripts import path
+            import v05_living_town_engine as _lt_walk  # type: ignore[no-redef]
+        fn = getattr(_lt_walk, "record_subject_outing_transition", None)
+        if not callable(fn):
+            return None
+        result = fn(
+            inst_root,
+            target_spot_id=to_spot,
+            from_spot=from_spot,
+            operation_key=operation_key,
+            now_iso=now_iso,
+        )
+    except Exception:  # noqa: BLE001 - an unreadable town is "this leg was not walked"
+        return None
+    if not isinstance(result, Mapping):
+        return None
+    if result.get("skipped") or result.get("ok") is not True:
+        return None
+    if "v05_living_town" not in slices_updated:
+        slices_updated.append("v05_living_town")
+    return dict(result)
+
+
+def _stage_walk_projection(
+    leg: Mapping[str, Any],
+    *,
+    from_spot: str,
+    to_spot: str,
+) -> dict[str, Any]:
+    """The one real leg she just walked, as body/elevation facts (no invented totals)."""
+
+    raw_delta = leg.get("elevation_delta_m")
+    if raw_delta is None:
+        raw_delta = leg.get("elevation_delta")
+    delta = int(raw_delta) if isinstance(raw_delta, int) and not isinstance(raw_delta, bool) else 0
+    tag = str(leg.get("body_tag") or "").strip()
+    real_from = str(leg.get("from_spot") or from_spot or "")
+    real_to = str(leg.get("target_spot_id") or to_spot or "")
+    walk_seconds = leg.get("walk_seconds")
+    transitions = [{
+        "from_spot": real_from,
+        "to_spot": real_to,
+        "elevation_delta": delta,
+        "body_tag": tag,
+        "walk_seconds": walk_seconds,
+    }]
+    cues: list[str] = []
+    body_tags: list[str] = [tag] if tag else []
+    uphill_cue = ""
+    downhill_cue = ""
+    if delta > 0 or "breathless" in tag or "uphill" in tag:
+        cues.append("uphill_fatigue")
+        uphill_cue = str(
+            leg.get("uphill_fatigue_cue_cn")
+            or leg.get("cue_cn")
+            or "上坡这段台阶走起来微微费力，呼吸带了点热意"
+        )[:80]
+    if delta < 0 or "downhill" in tag or "breeze" in tag:
+        cues.append("downhill_breeze")
+        downhill_cue = str(
+            leg.get("downhill_breeze_cue_cn")
+            or leg.get("cue_cn")
+            or "下坡时衣领吹进一阵清风，脚步松快了不少"
+        )[:80]
+    elevation = {
+        "elevation_delta": delta,
+        "body_tags": body_tags,
+        "elevation_cues": cues,
+        "uphill_fatigue_cue_cn": uphill_cue or None,
+        "downhill_breeze_cue_cn": downhill_cue or None,
+        "transitions": transitions,
+    }
+    return {
+        **elevation,
+        "outing_elevation": elevation,
+        "walk_seconds": walk_seconds,
+        "from_spot": real_from,
+        "to_spot": real_to,
+        "ta_presence": (dict(leg.get("ta_presence") or {})
+                        if isinstance(leg.get("ta_presence"), Mapping) else None),
+    }
+
+
+def _settle_saved_walk_in_stages(
+    inst_root: Path,
+    state: Mapping[str, Any],
+    route: Mapping[str, Any],
+    route_id: str,
+    stops: list[str],
+    spots: list[str],
+    *,
+    event: Mapping[str, Any],
+    now_iso: str,
+    marker: str,
+    slices_updated: list[str],
+    details: dict[str, Any],
+) -> Optional[dict[str, Any]]:
+    """Walk one stage of a provably-walkable saved route and stop at that stop.
+
+    Reading the route never gets here.  Only a selected option settles one leg; arriving
+    at a stop records *that* stop alone, and the decision to continue (or turn back) is a
+    fresh option on the next round.  A restart reads the persisted progress and cannot
+    decide for her.
+    """
+
+    title = str(route.get("title") or route_id)
+    walk_state = route.get("walk_state") if isinstance(route.get("walk_state"), Mapping) else {}
+    status = str(walk_state.get("status") or outing_places_view.WALK_STAGE_NOT_STARTED)
+    raw_reached = walk_state.get("reached_stop_index")
+    reached = raw_reached if isinstance(raw_reached, int) and not isinstance(raw_reached, bool) else -1
+    intent = str(event.get("stage_intent") or "continue").strip().lower()
+    raw_stage = event.get("stage_index")
+    requested = raw_stage if isinstance(raw_stage, int) and not isinstance(raw_stage, bool) else None
+    op_base = _safe_token(str(event.get("operation_key") or "walk"), "walk")[:80]
+
+    # An option selected in an earlier trip must not advance the current one.  The
+    # owner bumps ``journey_seq`` exactly when she explicitly re-walks; any stage or
+    # turn-back event still carrying the previous seq is stale.
+    raw_event_journey = event.get("journey_seq")
+    if isinstance(raw_event_journey, int) and not isinstance(raw_event_journey, bool):
+        raw_current_journey = walk_state.get("journey_seq")
+        current_journey = (
+            raw_current_journey
+            if isinstance(raw_current_journey, int) and not isinstance(raw_current_journey, bool)
+            else 0
+        )
+        if raw_event_journey != current_journey:
+            return _v02_refuse(
+                "SAVED_WALK_STAGE_STALE_JOURNEY",
+                route_id=route_id,
+                event_journey_seq=raw_event_journey,
+                current_journey_seq=current_journey,
+            )
+
+    def _refuse_leg(from_spot: Optional[str], to_spot: str, place_id: Optional[str]) -> dict[str, Any]:
+        return _v02_refuse(
+            "SAVED_WALK_STAGE_NOT_WALKABLE",
+            route_id=route_id,
+            from_spot=from_spot,
+            to_spot=to_spot,
+            place_id=place_id,
+        )
+
+    if intent in ("turn_back", "end"):
+        if status in (outing_places_view.WALK_STAGE_ENDED, outing_places_view.WALK_STAGE_COMPLETED):
+            details["strenuous_outing_walk"] = {
+                "route_id": route_id,
+                "title": title,
+                "stops": stops,
+                "stage_intent": "turn_back",
+                "already_ended": True,
+                "decision_id": event.get("decision_id") or None,
+            }
+            return None
+        from_spot = spots[reached] if reached >= 0 else None
+        leg = _walk_saved_route_leg(
+            inst_root,
+            from_spot=from_spot,
+            to_spot="home",
+            operation_key=_safe_token(f"{op_base}_back", "walk_back")[:96],
+            now_iso=now_iso,
+            slices_updated=slices_updated,
+        )
+        if leg is None:
+            return _refuse_leg(
+                from_spot,
+                "home",
+                stops[reached] if reached >= 0 else None,
+            )
+        projection = _stage_walk_projection(
+            leg,
+            from_spot=(str(leg.get("from_spot") or "") or (from_spot or "home")),
+            to_spot="home",
+        )
+        caption = (
+            f"沿着《{title}》走到第{reached + 1}站，就折返回家了"
+            + (f"〔{marker}〕" if marker else "")
+        )[:120]
+        next_state, row, changed = outing_places_view.apply_record_saved_walk_stage(
+            state,
+            route_id=route_id,
+            status=outing_places_view.WALK_STAGE_ENDED,
+            reached_stop_index=reached,
+            reached_place_ids=stops[: reached + 1],
+            caption=caption,
+            ended_reason="turned_back",
+            now_iso=now_iso,
+        )
+        if changed:
+            outing_places_view.write_routes_market_state(inst_root, next_state)
+            slices_updated.append("outing_routes_market")
+        details["strenuous_outing_walk"] = {
+            "route_id": route_id,
+            "title": (row or route).get("title"),
+            "stops": stops,
+            "caption": caption,
+            "already_current": not changed,
+            "visit": None,
+            "stage_intent": "turn_back",
+            "stage_index": reached,
+            "reached_place_id": stops[reached] if reached >= 0 else None,
+            "returned_home": True,
+            "decision_id": event.get("decision_id") or None,
+            "elevation_delta": projection["elevation_delta"],
+            "body_tags": projection["body_tags"],
+            "elevation_cues": projection["elevation_cues"],
+            "uphill_fatigue_cue_cn": projection["uphill_fatigue_cue_cn"],
+            "downhill_breeze_cue_cn": projection["downhill_breeze_cue_cn"],
+            "transitions": projection["transitions"],
+            "walked_leg": projection,
+        }
+        details["outing_elevation"] = projection["outing_elevation"]
+        return None
+
+    if intent in ("rewalk", "restart"):
+        # Walking the same saved route again is a *new* journey, never a copy of the
+        # route and never an edit.  It only happens on this explicit selection, starts
+        # at the first stop, and keeps the previous trip's outcome as its own fact.
+        if status not in (
+            outing_places_view.WALK_STAGE_COMPLETED,
+            outing_places_view.WALK_STAGE_ENDED,
+        ):
+            details["strenuous_outing_walk"] = {
+                "route_id": route_id,
+                "title": title,
+                "stops": stops,
+                "stage_intent": "rewalk",
+                "already_started": True,
+                "stage_index": reached,
+                "decision_id": event.get("decision_id") or None,
+            }
+            return None
+        if requested is not None and requested != 0:
+            return _v02_refuse(
+                "SAVED_WALK_STAGE_OUT_OF_ORDER",
+                route_id=route_id,
+                expected_stage_index=0,
+                requested_stage_index=requested,
+            )
+        from_spot = None
+        to_spot = spots[0]
+        leg = _walk_saved_route_leg(
+            inst_root,
+            from_spot=from_spot,
+            to_spot=to_spot,
+            operation_key=_safe_token(f"{op_base}_rewalk_leg_0", "walk_leg")[:96],
+            now_iso=now_iso,
+            slices_updated=slices_updated,
+        )
+        if leg is None:
+            return _refuse_leg(from_spot, to_spot, stops[0])
+        projection = _stage_walk_projection(
+            leg,
+            from_spot=(str(leg.get("from_spot") or "") or "home"),
+            to_spot=to_spot,
+        )
+        completed = len(stops) == 1
+        caption = (
+            (
+                f"又沿着《{title}》走了一趟，走到了最后一站"
+                if completed
+                else f"又沿着《{title}》走了一趟，先到第一站"
+            )
+            + (f"〔{marker}〕" if marker else "")
+        )[:120]
+        visit_entry: Any = None
+        try:
+            bench_state, bench_reason = outing_places_view.read_bench_bookstore_state(inst_root)
+            if bench_reason is None:
+                bench_next, visit_candidate, visit_changed = outing_places_view.apply_log_bench_visit(
+                    bench_state,
+                    place_id=stops[0],
+                    valid_place_ids=set(stops),
+                    operation_key=_safe_token(
+                        f"{op_base}_rewalk_visit_0", "walk_visit"
+                    )[:120],
+                    note=caption,
+                    shared=False,
+                    now_iso=now_iso,
+                )
+                if visit_changed:
+                    outing_places_view.write_bench_bookstore_state(inst_root, bench_next)
+                    slices_updated.append("outing_bench_bookstore")
+                visit_entry = visit_candidate
+        except Exception as exc:  # noqa: BLE001 - a full visit log is reported, not fatal
+            details["walk_visit_error"] = f"{type(exc).__name__}: {exc}"[:160]
+        previous_journey = {
+            key: walk_state.get(key) for key in outing_places_view.WALK_JOURNEY_FIELDS
+        }
+        next_state, row, changed = outing_places_view.apply_record_saved_walk_stage(
+            state,
+            route_id=route_id,
+            status=(
+                outing_places_view.WALK_STAGE_COMPLETED
+                if completed
+                else outing_places_view.WALK_STAGE_AT_STOP
+            ),
+            reached_stop_index=0,
+            reached_place_ids=[stops[0]],
+            caption=caption,
+            start_new_journey=True,
+            now_iso=now_iso,
+        )
+        if changed:
+            outing_places_view.write_routes_market_state(inst_root, next_state)
+            slices_updated.append("outing_routes_market")
+        next_journey_seq = (row or {}).get("walk_state") or {}
+        details["strenuous_outing_walk"] = {
+            "route_id": route_id,
+            "title": (row or route).get("title"),
+            "stops": stops,
+            "caption": caption,
+            "already_current": not changed,
+            "visit": visit_entry,
+            "stage_intent": "rewalk",
+            "stage_index": 0,
+            "reached_place_id": stops[0],
+            "remaining_stops": max(0, len(stops) - 1),
+            "can_continue": bool(len(stops) > 1),
+            "new_journey": True,
+            "previous_journey": previous_journey,
+            "journey_seq": next_journey_seq.get("journey_seq"),
+            "decision_id": event.get("decision_id") or None,
+            "elevation_delta": projection["elevation_delta"],
+            "body_tags": projection["body_tags"],
+            "elevation_cues": projection["elevation_cues"],
+            "uphill_fatigue_cue_cn": projection["uphill_fatigue_cue_cn"],
+            "downhill_breeze_cue_cn": projection["downhill_breeze_cue_cn"],
+            "transitions": projection["transitions"],
+            "walked_leg": projection,
+        }
+        details["outing_elevation"] = projection["outing_elevation"]
+        return None
+
+    if status in (outing_places_view.WALK_STAGE_ENDED, outing_places_view.WALK_STAGE_COMPLETED):
+        details["strenuous_outing_walk"] = {
+            "route_id": route_id,
+            "title": title,
+            "stops": stops,
+            "stage_intent": "continue",
+            "already_finished": True,
+            "decision_id": event.get("decision_id") or None,
+        }
+        return None
+
+    expected = 0 if status == outing_places_view.WALK_STAGE_NOT_STARTED else reached + 1
+    target = expected if requested is None else requested
+    if target > expected:
+        return _v02_refuse(
+            "SAVED_WALK_STAGE_OUT_OF_ORDER",
+            route_id=route_id,
+            expected_stage_index=expected,
+            requested_stage_index=target,
+        )
+    if target < expected:
+        details["strenuous_outing_walk"] = {
+            "route_id": route_id,
+            "title": title,
+            "stops": stops,
+            "stage_intent": "continue",
+            "already_at_stage": True,
+            "stage_index": reached,
+            "decision_id": event.get("decision_id") or None,
+        }
+        return None
+    if target >= len(stops):
+        details["strenuous_outing_walk"] = {
+            "route_id": route_id,
+            "title": title,
+            "stops": stops,
+            "stage_intent": "continue",
+            "already_finished": True,
+            "stage_index": reached,
+            "decision_id": event.get("decision_id") or None,
+        }
+        return None
+
+    from_spot = None if target == 0 else spots[target - 1]
+    to_spot = spots[target]
+    leg = _walk_saved_route_leg(
+        inst_root,
+        from_spot=from_spot,
+        to_spot=to_spot,
+        operation_key=_safe_token(f"{op_base}_leg_{target}", "walk_leg")[:96],
+        now_iso=now_iso,
+        slices_updated=slices_updated,
+    )
+    if leg is None:
+        return _refuse_leg(from_spot, to_spot, stops[target])
+    projection = _stage_walk_projection(
+        leg,
+        from_spot=(str(leg.get("from_spot") or "") or (from_spot or "home")),
+        to_spot=to_spot,
+    )
+
+    completed = target == len(stops) - 1
+    if completed:
+        caption = (
+            f"沿着《{title}》走到了最后一站"
+            + (f"〔{marker}〕" if marker else "")
+        )[:120]
+    elif target == 0:
+        caption = (
+            f"今天先沿着《{title}》走到第一站，先在这儿歇一歇"
+            + (f"〔{marker}〕" if marker else "")
+        )[:120]
+    else:
+        caption = (
+            f"沿着《{title}》又走了下一段，到了第{target + 1}站"
+            + (f"〔{marker}〕" if marker else "")
+        )[:120]
+
+    visit_entry: Any = None
+    try:
+        bench_state, bench_reason = outing_places_view.read_bench_bookstore_state(inst_root)
+        if bench_reason is None:
+            bench_next, visit_candidate, visit_changed = outing_places_view.apply_log_bench_visit(
+                bench_state,
+                place_id=stops[target],
+                valid_place_ids=set(stops),
+                operation_key=_safe_token(
+                    f"{op_base}_visit_{target}", "walk_visit"
+                )[:120],
+                note=caption,
+                shared=False,
+                now_iso=now_iso,
+            )
+            if visit_changed:
+                outing_places_view.write_bench_bookstore_state(inst_root, bench_next)
+                slices_updated.append("outing_bench_bookstore")
+            visit_entry = visit_candidate
+    except Exception as exc:  # noqa: BLE001 - a full visit log is reported, not fatal
+        details["walk_visit_error"] = f"{type(exc).__name__}: {exc}"[:160]
+
+    next_state, row, changed = outing_places_view.apply_record_saved_walk_stage(
+        state,
+        route_id=route_id,
+        status=(
+            outing_places_view.WALK_STAGE_COMPLETED
+            if completed
+            else outing_places_view.WALK_STAGE_AT_STOP
+        ),
+        reached_stop_index=target,
+        reached_place_ids=stops[: target + 1],
+        caption=caption,
+        now_iso=now_iso,
+    )
+    if changed:
+        outing_places_view.write_routes_market_state(inst_root, next_state)
+        slices_updated.append("outing_routes_market")
+
+    details["strenuous_outing_walk"] = {
+        "route_id": route_id,
+        "title": (row or route).get("title"),
+        "stops": stops,
+        "caption": caption,
+        "already_current": not changed,
+        "visit": visit_entry,
+        "stage_intent": "continue",
+        "stage_index": target,
+        "reached_place_id": stops[target],
+        "remaining_stops": max(0, len(stops) - target - 1),
+        "can_continue": bool(target < len(stops) - 1),
+        "decision_id": event.get("decision_id") or None,
+        "elevation_delta": projection["elevation_delta"],
+        "body_tags": projection["body_tags"],
+        "elevation_cues": projection["elevation_cues"],
+        "uphill_fatigue_cue_cn": projection["uphill_fatigue_cue_cn"],
+        "downhill_breeze_cue_cn": projection["downhill_breeze_cue_cn"],
+        "transitions": projection["transitions"],
+        "walked_leg": projection,
+    }
+    details["outing_elevation"] = projection["outing_elevation"]
+    return None
+
+
+def _settle_v02_keep_walk_note(
+    inst_root: Path,
+    life_root: Path,
+    event: Mapping[str, Any],
+    *,
+    now_iso: str,
+    slices_updated: list[str],
+    details: dict[str, Any],
+) -> Optional[dict[str, Any]]:
+    """Keep this trip's own booklet sentence on the route at her current stop.
+
+    This settles only an explicit ordinary choice.  The owner re-proves that she is
+    really standing at this stop of this journey and re-reads the same-trip booklet
+    entry; an earlier trip's entry is refused (nothing is generated or carried over).
+    Her private text is never echoed into the event, details or candidate.
+    """
+
+    state, reason = outing_places_view.read_routes_market_state(inst_root)
+    if reason is not None:
+        return _v02_refuse("ROUTES_MARKET_STATE_INVALID", detail=reason)
+    routes = [row for row in (state.get("routes") or []) if isinstance(row, Mapping)]
+    route_id = _v02_match_stored_id(
+        event.get("route_id"), [str(row.get("route_id") or "") for row in routes]
+    )
+    if route_id is None:
+        return _v02_refuse(
+            "WALK_ROUTE_NOT_FOUND",
+            route_id=str(event.get("route_id") or "") or None,
+        )
+    route = next(row for row in routes if str(row.get("route_id") or "") == route_id)
+    walk_state = route.get("walk_state") if isinstance(route.get("walk_state"), Mapping) else {}
+    raw_current_journey = walk_state.get("journey_seq")
+    current_journey = (
+        raw_current_journey
+        if isinstance(raw_current_journey, int) and not isinstance(raw_current_journey, bool)
+        else 0
+    )
+    raw_event_journey = event.get("journey_seq")
+    if (
+        isinstance(raw_event_journey, int)
+        and not isinstance(raw_event_journey, bool)
+        and raw_event_journey != current_journey
+    ):
+        return _v02_refuse(
+            "WALK_OBSERVATION_STALE_JOURNEY",
+            route_id=route_id,
+            event_journey_seq=raw_event_journey,
+            current_journey_seq=current_journey,
+        )
+    if str(walk_state.get("status") or "") not in (
+        outing_places_view.WALK_STAGE_AT_STOP,
+        outing_places_view.WALK_STAGE_COMPLETED,
+    ):
+        return _v02_refuse("WALK_OBSERVATION_STOP_NOT_REACHED", route_id=route_id)
+    raw_reached = walk_state.get("reached_stop_index")
+    reached = (
+        raw_reached
+        if isinstance(raw_reached, int) and not isinstance(raw_reached, bool)
+        else -1
+    )
+    raw_event_stop = event.get("stop_index")
+    if (
+        not isinstance(raw_event_stop, int)
+        or isinstance(raw_event_stop, bool)
+        or raw_event_stop != reached
+        or reached < 0
+    ):
+        return _v02_refuse(
+            "WALK_OBSERVATION_STOP_NOT_REACHED",
+            route_id=route_id,
+            stop_index=raw_event_stop if isinstance(raw_event_stop, int) else None,
+            reached_stop_index=reached,
+        )
+    places = [str(place) for place in (route.get("place_ids") or []) if str(place or "").strip()]
+    if reached >= len(places):
+        return _v02_refuse("WALK_OBSERVATION_STOP_MISMATCH", route_id=route_id)
+    place_id = str(event.get("place_id") or places[reached]).strip()
+    if place_id != places[reached]:
+        return _v02_refuse(
+            "WALK_OBSERVATION_STOP_MISMATCH",
+            route_id=route_id,
+            stop_index=reached,
+            place_id=place_id,
+        )
+
+    # One note per trip+stop; independent of the decision id, so two different choices
+    # naming the same stop replay the same saved note instead of appending a second.
+    note_key = _safe_token(
+        f"walk_note_{route_id}_{current_journey}_{reached}", "walk_note"
+    )[:96]
+    try:
+        result = walk_observation_view.record_walk_observation_from_walk(
+            inst_root,
+            route_id=route_id,
+            journey_seq=current_journey,
+            stop_index=reached,
+            place_id=place_id,
+            text=None,
+            operation_key=note_key,
+            now_iso=now_iso,
+        )
+    except walk_observation_view.WalkObservationRefused as exc:
+        return _v02_refuse(exc.reason_code, **dict(exc.detail))
+    except outing_places_view.OutingStateError as exc:
+        return _v02_refuse(str(exc) or "WALK_OBSERVATION_WRITE_REFUSED", route_id=route_id)
+
+    observation = result.get("observation") if isinstance(result.get("observation"), Mapping) else {}
+    if str(result.get("status") or "") == "APPLIED":
+        slices_updated.append("outing_routes_market")
+    details["walk_observation"] = {
+        "observation_id": observation.get("observation_id"),
+        "route_id": route_id,
+        "journey_seq": observation.get("journey_seq"),
+        "stop_index": observation.get("stop_index"),
+        "place_id": observation.get("place_id"),
+        "kind": observation.get("kind"),
+        "source": observation.get("source"),
+        "reached_at": observation.get("reached_at"),
+        "recorded_at": observation.get("recorded_at"),
+        "already_current": str(result.get("status") or "") != "APPLIED",
+    }
+    return None
+
+
 def _settle_v02_strenuous_outing_walk(
     inst_root: Path,
     life_root: Path,
@@ -9135,12 +11966,6 @@ def _settle_v02_strenuous_outing_walk(
         return _v02_refuse("ECOLOGY_ENVELOPE_UNREADABLE", detail=f"{type(exc).__name__}: {exc}")
     illness = ecology.get("illness") if isinstance(ecology.get("illness"), Mapping) else {}
     cap = illness.get("capability_envelope") if isinstance(illness.get("capability_envelope"), Mapping) else {}
-    if cap.get("blocks_strenuous_outing"):
-        return _v02_refuse(
-            "ILLNESS_BLOCKS_STRENUOUS_OUTING",
-            phase=illness.get("phase"),
-            route_id=str(event.get("route_id") or "") or None,
-        )
 
     state, reason = outing_places_view.read_routes_market_state(inst_root)
     if reason is not None:
@@ -9153,7 +11978,45 @@ def _settle_v02_strenuous_outing_walk(
         return _v02_refuse("WALK_ROUTE_NOT_FOUND", route_id=str(event.get("route_id") or "") or None)
     route = next(row for row in routes if str(row.get("route_id") or "") == route_id)
     stops = [str(place) for place in (route.get("place_ids") or []) if str(place or "").strip()]
+
+    # Re-check the *current* body against the route's own cost at submit time: a choice
+    # made (or queued) when she was stronger must not walk a long route now.  Returning
+    # home is never deferred -- being out is worse than walking back.
+    stage_intent = str(event.get("stage_intent") or "").strip().lower()
+    is_return_home = stage_intent == "turn_back"
+    should_grade = bool(cap.get("blocks_strenuous_outing")) and not is_return_home
+    verdict = _illness_outing_verdict(
+        cap,
+        load=_walk_load_for_stops(stops) if should_grade else None,
+        strenuous=not is_return_home,
+        requires_outing=not is_return_home,
+    )
+    if verdict.get("blocked"):
+        return _v02_refuse(
+            "ILLNESS_BLOCKS_STRENUOUS_OUTING",
+            phase=illness.get("phase"),
+            route_id=route_id,
+            basis=verdict.get("basis"),
+            limit_seconds=verdict.get("limit_seconds"),
+            round_trip_seconds=verdict.get("round_trip_seconds"),
+        )
+
     marker = _v02_decision_marker(event.get("decision_id"))
+    stage_spots, _unmapped_stops = _saved_walk_stage_spots(stops)
+    if stops and stage_spots is not None and len(stage_spots) == len(stops):
+        return _settle_saved_walk_in_stages(
+            inst_root,
+            state,
+            route,
+            route_id,
+            stops,
+            stage_spots,
+            event=event,
+            now_iso=now_iso,
+            marker=marker,
+            slices_updated=slices_updated,
+            details=details,
+        )
     caption = ("今天沿着这条路走完了一趟" + (f"〔{marker}〕" if marker else ""))[:120]
     next_state, row, changed = outing_places_view.apply_save_walk_route(
         state,
@@ -9924,6 +12787,32 @@ def _settle_v08_open_act(
     return None
 
 
+_V08_MATTER_SOFT_LAND_REASONS: frozenset[str] = frozenset({
+    "READING_GLARE",
+    "READING_LIGHT_UNAVAILABLE",
+    "USE_CONDITION_UNMET",
+    "RESOURCE_SOURCE_INSUFFICIENT",
+    "RESOURCE_CAPACITY_EXCEEDED",
+    "RESOURCE_NOT_COLOCATED",
+    "RESOURCE_CONTAINER_CLOSED",
+    "RESOURCE_STATE_UNAVAILABLE",
+    "RESOURCE_INCOMPATIBLE",
+    "DRINK_SCALDING_WAIT",
+    "REVISION_CONFLICT",
+    "COOLDOWN_ACTIVE",
+    "RESOURCE_EXHAUSTED",
+    "END_OF_READABLE",
+    "INSUFFICIENT_PORTIONS",
+    "NO_READABLE_CONTENT",
+    "OBJECT_NOT_AT_EXPECTED_SPOT",
+    "OBJECT_NOT_FOUND",
+    "ITEM_SPOILED",
+    "ITEM_RAW_NEEDS_HEAT",
+    "CAPABILITY_NOT_SUPPORTED",
+    "INVALID_MODE",
+})
+
+
 def _settle_v08_matter_open_act(
     inst_root: Path,
     life_root: Path,
@@ -9944,14 +12833,21 @@ def _settle_v08_matter_open_act(
 
     del life_root
     payload = event.get("open_act_payload")
-    if not isinstance(payload, Mapping) or not payload.get("steps"):
+    is_resume = str(event.get("matter_target_ref") or "").startswith("v08_matter:resume:")
+    if not isinstance(payload, Mapping) or not payload.get("continuation_id" if is_resume else "steps"):
         return _v02_refuse("V08_MATTER_PAYLOAD_MISSING")
     op_key = str(event.get("operation_key") or "").strip() or "v08_matter_open_act"
     composed = copy.deepcopy(dict(payload))
     composed["operation_key"] = (op_key + "_matter")[:120]
-    composed.setdefault("strenuous_outing", False)
+    if not is_resume:
+        composed.setdefault("strenuous_outing", False)
+        steps = composed.get("steps") or []
+        from components.world.scripts.v08_open_act_checkpoints import has_external_commit
+        if len(steps) > 1 and composed.get("allow_partial", True) and not has_external_commit(steps):
+            composed["keep_remaining"] = True
     try:
-        receipt = v08_matter.compose_open_act(
+        execute = v08_matter.resume_open_act if is_resume else v08_matter.compose_open_act
+        receipt = execute(
             inst_root,
             composed,
             actor_side="subject",
@@ -9964,12 +12860,28 @@ def _settle_v08_matter_open_act(
             return _v02_refuse(
                 exc.reason_code,
                 detail=exc.message,
+                soft_landed=True,
                 gentle_hold=True,
                 drunk=False,
                 thirst_quenched=False,
             )
+        if exc.reason_code in _V08_MATTER_SOFT_LAND_REASONS:
+            return _v02_refuse(
+                exc.reason_code,
+                detail=exc.message,
+                soft_landed=True,
+            )
         return _v02_refuse(exc.reason_code, detail=exc.message)
     slices_updated.append("world.v08_matter_space")
+    if receipt.get("body_sync_status") == "synced" or receipt.get("body_sync_flushed"):
+        slices_updated.append("body.somatic")
+    if receipt.get("body_sync_status") in ("synced", "pending_retry", "not_enabled"):
+        details["v08_matter_body_sync"] = {
+            "status": receipt.get("body_sync_status"),
+            "pending_count": receipt.get("body_sync_pending_count", 0),
+            "fully_settled": bool(receipt.get("fully_settled", True)),
+        }
+    is_partial = str(receipt.get("status") or "").strip().lower() == "partially_applied"
     details["v08_matter_act"] = {
         "matter_target_ref": str(
             event.get("matter_target_ref") or event.get("source_ref") or ""
@@ -9978,10 +12890,16 @@ def _settle_v08_matter_open_act(
         "intent_cn": receipt.get("intent_cn"),
         "steps_total": receipt.get("steps_total"),
         "steps_applied": receipt.get("steps_applied"),
+        "step_results": copy.deepcopy(list(receipt.get("step_results") or [])[:6]),
         "failed_step": receipt.get("failed_step"),
         "stop_reason": receipt.get("stop_reason"),
         "already_applied": bool(receipt.get("already_applied")),
+        "body_sync_status": receipt.get("body_sync_status"),
+        "fully_settled": (not is_partial) and bool(receipt.get("fully_settled", True)),
         "decision_id": event.get("decision_id") or None,
+        **{key: receipt[key] for key in (
+            "continuation_id", "continuation_revision", "continuation_status", "remaining_count"
+        ) if key in receipt},
     }
 
     # Emergent bonus (v0.4 Ch.50 §一): a genuinely new thing was created.  Plant at
@@ -10394,6 +13312,182 @@ def _settle_v03_open_shared_material(
     return None
 
 
+def _settle_market_collect_paid_item(
+    inst_root: Path,
+    life_root: Path,
+    event: Mapping[str, Any],
+    *,
+    now_iso: str,
+    slices_updated: list[str],
+    details: dict[str, Any],
+) -> Optional[dict[str, Any]]:
+    """Hand over one already-paid market good at the real open stall.
+
+    This is the execution-time re-check: the option was collected while she stood
+    in the open market with a free slot, but she may have walked away or the
+    festival may have closed since.  Only the hand-off ledger authorizes delivery;
+    a refusal creates nothing, charges nothing and keeps the claim awaiting pickup.
+    """
+
+    claim_id = str(event.get("claim_id") or "").strip()
+    if not claim_id:
+        return _v02_refuse("MARKET_PICKUP_CLAIM_MISSING")
+    result = market_handoff_view.handoff_market_purchase(
+        inst_root, claim_id=claim_id, now_iso=now_iso
+    )
+    status = str(result.get("status") or "")
+    delivered = bool(result.get("ok")) and status in ("HANDED_OVER", "ALREADY_HANDED_OVER")
+    details["market_pickup"] = copy.deepcopy(result)
+    if not delivered:
+        return _v02_refuse(
+            str(result.get("reason_code") or "MARKET_HANDOFF_REFUSED"),
+            detail=status,
+            soft_landed=True,
+            claim_id=claim_id,
+            object_id=None,
+            debit_jpy=0,
+        )
+    slices_updated.append("phone.market_handoffs")
+    if not result.get("no_new_object"):
+        slices_updated.append("world.v08_matter_space")
+    return None
+
+
+def _settle_v02_travel_to_appointment_venue(
+    inst_root: Path,
+    life_root: Path,
+    event: Mapping[str, Any],
+    *,
+    now_iso: str,
+    slices_updated: list[str],
+    details: dict[str, Any],
+) -> Optional[dict[str, Any]]:
+    """Walk over to a still-valid appointment's formally bound venue.
+
+    The selected event carries only the commitment id.  At execution time the current
+    persisted appointment (not the collection-time snapshot) decides whether there is
+    still an open trip and where its explicit binding points; an old/cancelled/renamed
+    proposal therefore cannot be acted on.  The move itself goes through the same
+    ``record_subject_outing_transition`` authority as every other real outing, so the
+    engine's in-person check will later find the same place.
+    """
+
+    cid = str(event.get("commitment_id") or "").strip()
+    if not cid:
+        return _v02_refuse("APPOINTMENT_COMMITMENT_MISSING")
+    try:
+        try:
+            from components.world.scripts import world_commitments_engine as _wce_t
+        except ImportError:
+            import world_commitments_engine as _wce_t  # type: ignore[no-redef]
+        trips_doc = _wce_t.read_appointment_trips_zero_write(
+            inst_root, actor_side="subject", now_iso=now_iso
+        )
+    except Exception as exc:  # noqa: BLE001 - an unreadable ledger is a named refusal
+        return _v02_refuse("APPOINTMENT_TRIP_UNREADABLE", detail=f"{type(exc).__name__}: {exc}")
+    trip = next(
+        (
+            row
+            for row in trips_doc.get("trips") or ()
+            if isinstance(row, Mapping) and str(row.get("commitment_id") or "") == cid
+        ),
+        None,
+    )
+    if trip is None:
+        return _v02_refuse("APPOINTMENT_TRIP_NOT_FOUND", commitment_id=cid)
+    bound = trip.get("bound_venue") if isinstance(trip.get("bound_venue"), Mapping) else None
+    spot = str(bound.get("v05_spot_id") or "").strip() if bound is not None else ""
+    if not spot or spot == "home":
+        return _v02_refuse(
+            "APPOINTMENT_VENUE_UNBOUND",
+            commitment_id=cid,
+            soft_landed=True,
+            venue_id=str(trip.get("venue_id") or "") or None,
+        )
+    if bool(trip.get("at_bound_venue")):
+        details["appointment_travel"] = {
+            "commitment_id": cid,
+            "venue_id": str(trip.get("venue_id") or ""),
+            "target_spot_id": spot,
+            "already_at_venue": True,
+            "decision_id": event.get("decision_id") or None,
+        }
+        return None
+    if not bool(trip.get("can_depart_trip")):
+        return _v02_refuse(
+            "APPOINTMENT_TRIP_NOT_DEPARTABLE",
+            commitment_id=cid,
+            target_spot_id=spot,
+        )
+    try:
+        try:
+            from components.world.scripts import v05_living_town_engine as _lt_move
+        except ImportError:
+            import v05_living_town_engine as _lt_move  # type: ignore[no-redef]
+        move_fn = getattr(_lt_move, "record_subject_outing_transition", None)
+    except Exception:  # noqa: BLE001 - missing movement authority is a named gap
+        move_fn = None
+    if not callable(move_fn):
+        return _v02_refuse("APPOINTMENT_MOVEMENT_UNAVAILABLE", commitment_id=cid)
+    try:
+        move_res = _call_lazy_kwargs(
+            move_fn,
+            inst_root,
+            target_spot_id=spot,
+            operation_key=_safe_token(
+                f"{event.get('operation_key') or 'appointment'}_travel", "appointment_travel"
+            )[:96],
+            now_iso=now_iso,
+        )
+    except Exception as exc:  # noqa: BLE001 - a movement failure is reported, not hidden
+        return _v02_refuse(
+            "APPOINTMENT_MOVEMENT_FAILED",
+            detail=f"{type(exc).__name__}: {exc}",
+            commitment_id=cid,
+        )
+    if not isinstance(move_res, Mapping) or not move_res.get("ok"):
+        return _v02_refuse(
+            str((move_res or {}).get("reason_code") or "APPOINTMENT_MOVEMENT_REFUSED"),
+            detail=str((move_res or {}).get("reason_code") or "")[:160] or None,
+            commitment_id=cid,
+            target_spot_id=spot,
+        )
+    if "v05_living_town" not in slices_updated:
+        slices_updated.append("v05_living_town")
+    arrived = False
+    try:
+        after = _wce_t.read_appointment_trips_zero_write(
+            inst_root, actor_side="subject", now_iso=now_iso
+        )
+        after_trip = next(
+            (
+                row
+                for row in after.get("trips") or ()
+                if isinstance(row, Mapping) and str(row.get("commitment_id") or "") == cid
+            ),
+            None,
+        )
+        arrived = bool(after_trip and after_trip.get("at_bound_venue"))
+    except Exception:
+        arrived = False
+    details["appointment_travel"] = {
+        "commitment_id": cid,
+        "venue_id": str(trip.get("venue_id") or ""),
+        "target_spot_id": spot,
+        "arrived": arrived,
+        "already_at_venue": False,
+        "decision_id": event.get("decision_id") or None,
+        "body_tags": list(move_res.get("body_tags") or ()),
+    }
+    if not arrived:
+        return _v02_refuse(
+            "APPOINTMENT_TRAVEL_NOT_ARRIVED",
+            commitment_id=cid,
+            target_spot_id=spot,
+        )
+    return None
+
+
 #: One settlement owner per 0.2 daily-loop command kind.  The handlers share the same
 #: signature and return ``None`` on success or a named refusal dict; the consequence
 #: ledger write (and its idempotent replay) stays in ``settle_v02_v03_round_consequences``.
@@ -10403,6 +13497,7 @@ _V02_DAILY_SETTLE_HANDLERS: dict[str, Any] = {
     "ADVANCE_WORKBENCH": _settle_v02_advance_workbench,
     "FOLLOW_BOOKSTORE_BOOKMARK": _settle_v02_follow_bookstore_bookmark,
     "STRENUOUS_OUTING_WALK": _settle_v02_strenuous_outing_walk,
+    "KEEP_WALK_NOTE": _settle_v02_keep_walk_note,
     "OBSERVE_PLANT_JOURNAL": _settle_v02_observe_plant_journal,
     "CLARIFY_COMMON_GROUND": _settle_v02_clarify_common_ground,
     "ADVANCE_BOUNDED_INQUIRY": _settle_v02_advance_bounded_inquiry,
@@ -10418,6 +13513,8 @@ _V02_DAILY_SETTLE_HANDLERS: dict[str, Any] = {
     "SETTLE_SPARK_ATTEMPT": _settle_v08_echo_action,
     "RESOLVE_GARMENT_CARE": _settle_v08_body_action,
     "USE_CYCLE_SUPPLY": _settle_v08_body_action,
+    "COLLECT_PAID_MARKET_ITEM": _settle_market_collect_paid_item,
+    "TRAVEL_TO_APPOINTMENT_VENUE": _settle_v02_travel_to_appointment_venue,
 }
 
 
@@ -11792,16 +14889,24 @@ def _verify_authoritative_owner_receipt_zero_write(
         actor_raw = str(round_event.get("actor_side") or "").strip().lower()
         src_raw = str(round_event.get("source_ref") or "").strip()
         if actor_raw == "life_resident" and src_raw:
-            try:
-                probe_root = day_root if day_root is not None else inst_root
-                collected_now = collect_v02_v03_loop_candidates(probe_root, now_iso=now_iso)
-                if (
-                    _v02v03_descriptor_match(collected_now, src_raw) is not None
-                    or v04_round_event_for_selected_candidate(collected_now, src_raw, now_iso=now_iso) is not None
-                ):
-                    is_internal_bridge_event = True
-            except Exception:
-                is_internal_bridge_event = False
+            if src_raw == ORDINARY_SEAT_REST_SOURCE_REF:
+                # This bridge-owned clue names a Body action that changes the very pose or
+                # recovery the clue is read from (stand -> seated -> resting -> stop).  A
+                # re-collect after the step legitimately sees another direction of the same
+                # clue (or none after the session closed), so the *identity* is what proves
+                # the internal bridge event -- not whether the next round would re-emit it.
+                is_internal_bridge_event = True
+            else:
+                try:
+                    probe_root = day_root if day_root is not None else inst_root
+                    collected_now = collect_v02_v03_loop_candidates(probe_root, now_iso=now_iso)
+                    if (
+                        _v02v03_descriptor_match(collected_now, src_raw) is not None
+                        or v04_round_event_for_selected_candidate(collected_now, src_raw, now_iso=now_iso) is not None
+                    ):
+                        is_internal_bridge_event = True
+                except Exception:
+                    is_internal_bridge_event = False
 
     must_verify = (
         require_auth
@@ -12323,6 +15428,188 @@ def _maybe_settle_quiet_solo_model_recheck_item(
     }
 
 
+def _v04_settle_shared_shelf_loan_via_matter(
+    inst_root: Path,
+    v04_action: str,
+    v04_payload: Mapping[str, Any],
+    *,
+    op_key: str,
+    now_iso: str,
+) -> Optional[dict[str, Any]]:
+    """Route one shared-shelf loan return through the matter engine when a mirror exists.
+
+    The v0.4 ``public_life`` shelf item is the authority for who holds the loan;
+    the ``nb_shared_shelf_<item>`` matter object is the physical mirror at home.
+    The old settlement touched only v0.4, which left a phantom mirror behind
+    (still ``borrowed`` after the shelf item was back on the shelf).  When a live
+    mirror is out on loan, this returns both records together, idempotent on the
+    operation key.  A legacy loan with no mirror returns ``None`` so the caller
+    keeps the historical v0.4-only fallback.
+    """
+
+    if str(v04_action) != "shared_shelf_loan":
+        return None
+    op = str(v04_payload.get("operation") or "").strip().lower()
+    if op != "return":
+        return None
+    item_id = str(v04_payload.get("item_id") or "").strip()
+    if not item_id:
+        return None
+    mirror_id = f"nb_shared_shelf_{item_id}"
+    try:
+        mstate = v08_matter._read_state_zero_write(inst_root)
+    except Exception:  # noqa: BLE001 - an unreadable mirror is a clean fallback
+        return None
+    mobj = (mstate.get("matter_objects") or {}).get(mirror_id)
+    if not isinstance(mobj, Mapping) or mobj.get("returned_out") or mobj.get("discarded"):
+        return None
+    meta = mobj.get("loan_meta")
+    if not isinstance(meta, Mapping) or str(meta.get("loan_status") or "") != "borrowed":
+        return None
+    try:
+        receipt = v08_matter.compose_open_act(
+            inst_root,
+            {
+                "intent_cn": "把借来的东西还回街角共享架",
+                "steps": [{"op": "RETURN_BORROWED_ITEM", "object_id": mirror_id}],
+                "operation_key": (str(op_key) + "_loan_return")[:120],
+            },
+            actor_side="subject",
+            now_iso=now_iso,
+        )
+    except v08_matter.V08MatterError as exc:
+        return {
+            "ok": False,
+            "settled": False,
+            "status": "REFUSED",
+            "reason_code": exc.reason_code,
+            "detail": str(exc.message or "")[:200],
+            "optimistic_writes": 0,
+            "slices_updated": [],
+            "llm_calls": 0,
+        }
+    step_result = (list(receipt.get("step_results") or []) or [{}])[0]
+    return {
+        "ok": True,
+        "settled": True,
+        "slices": ["v04_neighborhood", "world.v08_matter_space"],
+        "details": {
+            "v04_neighborhood": {
+                "action": "shared_shelf_loan",
+                "status": "returned",
+                "already_applied": bool(receipt.get("already_applied")),
+                "routed_via": "v08_matter",
+                "result": {
+                    "item_id": item_id,
+                    "loan_status": step_result.get("loan_status"),
+                    "returned_out": True,
+                },
+            },
+        },
+    }
+
+
+def _market_stall_stock_hold(
+    inst_root: Path,
+    stall_code: Any,
+    local_date: str,
+) -> tuple[Optional[str], dict[str, Any]]:
+    """Named hold reason when a finite-stock stall is already sold out today.
+
+    ``(None, state)`` means the buy may proceed (including legacy stalls that
+    never declared stock).  This is a zero-write read of the hand-off ledger: it
+    counts real paid claims for this stall/day, so merely viewing the balance,
+    the card, or a quote never consumes a unit.
+    """
+
+    declared = outing_places_view.market_stall_declared_stock(stall_code)
+    if declared is None:
+        return None, {"declared_units": None, "remaining_units": None}
+    try:
+        stock = market_handoff_view.market_stall_stock(
+            inst_root,
+            stall_code=str(stall_code or ""),
+            local_date=str(local_date or ""),
+            declared_units=declared,
+        )
+    except market_handoff_view.MarketHandoffError as exc:
+        return str(exc.reason_code or market_handoff_view.REASON_LEDGER_UNAVAILABLE), {
+            "declared_units": declared,
+            "remaining_units": None,
+        }
+    except Exception:  # noqa: BLE001 - unreadable stock authority must fail closed
+        return market_handoff_view.REASON_LEDGER_UNAVAILABLE, {
+            "declared_units": declared,
+            "remaining_units": None,
+        }
+    if bool(stock.get("sold_out")):
+        return outing_places_view.MARKET_STALL_SOLD_OUT, stock
+    return None, stock
+
+
+def _resolve_market_wish_execution_quote(
+    inst_root: Path,
+    round_event: Mapping[str, Any],
+    *,
+    local_date: str,
+) -> tuple[Optional[dict[str, Any]], Optional[str], Optional[dict[str, Any]]]:
+    """Re-read the stored wish and today's live stall quote right before spending.
+
+    Returns ``(quote, None, wish)`` only when the stall is open today and its
+    declarative price is within the wish's own cap.  Otherwise ``quote`` is
+    ``None`` with a named hold reason: the wish stays a wish, zero debit.
+    The event's ``price_cents`` is deliberately ignored -- collection-time price
+    is provenance, never the quote that gets charged.
+    """
+
+    state, reason = outing_places_view.read_routes_market_state(inst_root)
+    if reason is not None:
+        return None, "ROUTES_MARKET_STATE_INVALID", None
+    wishes = [
+        row for row in (state.get("market_wishes") or []) if isinstance(row, Mapping)
+    ]
+    wish_id = _v02_match_stored_id(
+        round_event.get("wish_id"),
+        [str(row.get("wish_id") or "") for row in wishes],
+    )
+    wish: Optional[Mapping[str, Any]] = None
+    if wish_id is not None:
+        wish = next(
+            (row for row in wishes if str(row.get("wish_id") or "") == wish_id),
+            None,
+        )
+    if wish is None:
+        stall_code = str(round_event.get("stall_code") or "").strip()
+        if stall_code:
+            wish = next(
+                (row for row in wishes if str(row.get("stall_code") or "") == stall_code),
+                None,
+            )
+    if wish is None:
+        return None, "MARKET_WISH_NOT_FOUND", None
+
+    cap_jpy = int(wish.get("budget_cap_jpy") or 0)
+    quote = outing_places_view.market_stall_quote(wish.get("stall_code"), local_date)
+    if quote is None:
+        return None, outing_places_view.MARKET_WISH_NOT_OPEN_TODAY, dict(wish)
+    if cap_jpy <= 0:
+        return None, "MARKET_WISH_BUDGET_CAP_MISSING", dict(wish)
+    if int(quote["price_jpy"]) > cap_jpy:
+        return None, "MARKET_WISH_ABOVE_BUDGET_CAP", dict(wish)
+    # A finite-stock stall that already sold its declared units today keeps the
+    # wish with zero debit, even if she can comfortably afford another one.  The
+    # check re-runs at execution time, so a stale/forged commit cannot double-sell.
+    stock_hold, _stock_state = _market_stall_stock_hold(
+        inst_root, quote["stall_code"], local_date
+    )
+    if stock_hold is not None:
+        return None, stock_hold, dict(wish)
+    resolved = dict(quote)
+    resolved["wish_id"] = str(wish.get("wish_id") or "")
+    resolved["budget_cap_jpy"] = cap_jpy
+    return resolved, None, dict(wish)
+
+
 def settle_v02_v03_round_consequences(
     day_root: Path | str,
     round_event: Mapping[str, Any],
@@ -12550,6 +15837,24 @@ def settle_v02_v03_round_consequences(
         now_dt=_parse_iso(effective_now_iso) or datetime.now(tz=DEFAULT_TZ),
     )
     if v04_command is not None:
+        # D1/D3 single custody: a shared-shelf loan *return* with a live home
+        # mirror settles through the matter engine so the v0.4 shelf item and the
+        # ``nb_shared_shelf_*`` object move together (idempotent on op_key).  A
+        # legacy loan with no mirror keeps the historical v0.4-only path below.
+        _loan_routed = _v04_settle_shared_shelf_loan_via_matter(
+            inst_root,
+            v04_command[0],
+            v04_command[1],
+            op_key=str(op_key),
+            now_iso=effective_now_iso,
+        )
+        if _loan_routed is not None:
+            if not _loan_routed.get("ok"):
+                return _loan_routed
+            slices_updated.extend(_loan_routed.get("slices") or [])
+            details.update(_loan_routed.get("details") or {})
+            v04_command = None
+    if v04_command is not None:
         v04_action, v04_payload = v04_command
         v04_payload = dict(v04_payload)
         v04_payload["action"] = v04_action
@@ -12703,8 +16008,12 @@ def settle_v02_v03_round_consequences(
 
     # 1. Non-home place move / stay -> sync_v02_slices_from_committed_world
     place_id = str(round_event.get("place_id") or "").strip()
-    if action_kind in ("OUTING_VISIT", "MOVE_PLACE", "STAY_OUTSIDE") or (
-        place_id and place_id != "home"
+    # KEEP_WALK_NOTE only names the stop she already reached (the walk itself recorded
+    # that arrival); its ``place_id`` is for owner re-validation, not a new move.
+    # Letting it through here would append a second bench visit at note-save time.
+    if action_kind != "KEEP_WALK_NOTE" and (
+        action_kind in ("OUTING_VISIT", "MOVE_PLACE", "STAY_OUTSIDE")
+        or (place_id and place_id != "home")
     ):
         if not place_id or place_id == "home":
             return {
@@ -12840,7 +16149,8 @@ def settle_v02_v03_round_consequences(
             round_event.get("care_event_kind")
             or ("warm_hydration" if action_kind == "WARM_HYDRATION" else "bed_rest_block")
         ).strip()
-        if care_event in ("bed_rest_block", "warm_hydration"):
+        ordinary_seat_session = care_event in ("ordinary_seat_rest", "ordinary_seat_rest_stop")
+        if not ordinary_seat_session and care_event in ("bed_rest_block", "warm_hydration"):
             ev_payload: dict[str, Any] = {
                 "action": "record_strain_or_rest",
                 "event_kind": care_event,
@@ -12857,24 +16167,36 @@ def settle_v02_v03_round_consequences(
             if st_code == 200:
                 details["rest_event"] = st_body.get("receipt")
 
-        target_iso = str(round_event.get("target_now_iso") or effective_now_iso).strip()
-        raw_rm = round_event.get("rest_mode", "rest")
-        rest_mode_str = "rest" if raw_rm is True else (str(raw_rm) if raw_rm in ("rest", "sleep_like", "none") else "rest")
-        adv_code, adv_body = v03_ecology_view.mutate_v03_ecology_view(
-            inst_root,
-            {
-                "action": "advance_illness_recovery",
-                "target_now_iso": target_iso,
-                "rest_mode": rest_mode_str,
-                "operation_key": f"{op_key}_adv_illness"[:96],
-            },
-            actor_side="subject",
-            now_iso=target_iso,
-        )
-        if adv_code == 200:
-            adv_data = adv_body.get("data") if isinstance(adv_body.get("data"), Mapping) else adv_body
-            slices_updated.append("v03_ecology.illness")
-            details["illness_recovery"] = (adv_data or {}).get("illness")
+        if ordinary_seat_session:
+            # A normal seat rest is a Body recovery *session*, not an illness bed-rest
+            # block.  The World/Body owners already recorded the real command; this
+            # slice only reports which clue it came from.  It never advances illness.
+            details["ordinary_seat_rest"] = {
+                "care_event_kind": care_event,
+                "rest_mode": "rest",
+                "seat_object_id": round_event.get("seat_object_id"),
+                "seat_place_id": round_event.get("seat_place_id"),
+                "source": "body_runtime_recovery_session",
+            }
+        else:
+            target_iso = str(round_event.get("target_now_iso") or effective_now_iso).strip()
+            raw_rm = round_event.get("rest_mode", "rest")
+            rest_mode_str = "rest" if raw_rm is True else (str(raw_rm) if raw_rm in ("rest", "sleep_like", "none") else "rest")
+            adv_code, adv_body = v03_ecology_view.mutate_v03_ecology_view(
+                inst_root,
+                {
+                    "action": "advance_illness_recovery",
+                    "target_now_iso": target_iso,
+                    "rest_mode": rest_mode_str,
+                    "operation_key": f"{op_key}_adv_illness"[:96],
+                },
+                actor_side="subject",
+                now_iso=target_iso,
+            )
+            if adv_code == 200:
+                adv_data = adv_body.get("data") if isinstance(adv_body.get("data"), Mapping) else adv_body
+                slices_updated.append("v03_ecology.illness")
+                details["illness_recovery"] = (adv_data or {}).get("illness")
         if action_kind == "WARM_HYDRATION":
             kitchen_res = _try_kitchen_consumption(
                 inst_root,
@@ -12910,6 +16232,20 @@ def settle_v02_v03_round_consequences(
 
     # 3b. Stage 2 Acute Body-Care & Arbitrated Desire Settlement
     if action_kind == "HANG_OUTERWEAR":
+        # A choice selected at home can go stale while she walks out; hanging is a
+        # home/doorstep hands-on act, so a stale one is refused by name and writes
+        # nothing (same presence fact as cloth and plant care).
+        if not _outerwear_hang_reachable_zero_write(inst_root):
+            return {
+                "ok": False,
+                "settled": False,
+                "status": "REFUSED",
+                "reason_code": "NOT_AT_HOME_FOR_OUTERWEAR",
+                "detail": "人不在家中/门廊这一处，够不到家里的衣架",
+                "optimistic_writes": 0,
+                "slices_updated": [],
+                "llm_calls": 0,
+            }
         garment_id = str(round_event.get("garment_id") or "daily_coat").strip()[:64] or "daily_coat"
         hang_pos = str(round_event.get("hang_position") or "entryway_rack").strip()[:64] or "entryway_rack"
         h_code, h_body = somatic_comfort_view.mutate_somatic_comfort_view(
@@ -13036,10 +16372,125 @@ def settle_v02_v03_round_consequences(
 
     # 5. Purchase Deliberation / Execution -> v03_ecology.economy
     if action_kind in ("DELIBERATE_PURCHASE", "COMMIT_AFFORDABLE_PURCHASE"):
+        buy_source_ref = str(round_event.get("source_ref") or "").strip()
+        is_market_wish_purchase = (
+            action_kind == "COMMIT_AFFORDABLE_PURCHASE"
+            and (
+                buy_source_ref.startswith("market_wish:")
+                or bool(str(round_event.get("wish_id") or "").strip())
+            )
+        )
+        quote: Optional[dict[str, Any]] = None
+        if is_market_wish_purchase:
+            # Re-price against the live daily stall quote at execution time.  A
+            # wish whose stall is closed today, or whose current price is above
+            # her cap, stays a wish with zero debit -- never the collection-time
+            # number and never the cap itself.
+            quote, hold_reason, wish_row = _resolve_market_wish_execution_quote(
+                inst_root, round_event, local_date=_local_date
+            )
+            if quote is None:
+                details["market_wish"] = {
+                    "wish_id": (wish_row or {}).get("wish_id") or round_event.get("wish_id"),
+                    "stall_code": (wish_row or {}).get("stall_code") or round_event.get("stall_code"),
+                    "budget_cap_jpy": (wish_row or {}).get("budget_cap_jpy"),
+                    "reason_code": hold_reason,
+                    "kept": True,
+                    "debit_jpy": 0,
+                    "materialized_object_id": None,
+                    "local_date": _local_date,
+                }
+                return {
+                    "ok": True,
+                    "settled": False,
+                    "soft_landed": True,
+                    "status": "MARKET_WISH_KEPT",
+                    "reason_code": hold_reason,
+                    "effect_state": effect_state,
+                    "optimistic_writes": 0,
+                    "slices_updated": [],
+                    "details": details,
+                    "llm_calls": 0,
+                }
+            buy_item_title = str(quote["goods_title"])[:120]
+            buy_price = int(quote["price_jpy"])
+        else:
+            buy_item_title = str(round_event.get("item_title") or "日常小物")[:120]
+            buy_price = int(round_event.get("price_cents") or 100)
+
+        # Economy and the physical good live on different commit boundaries.  The
+        # claim intent is written *before* the single wallet is charged, so a real
+        # debit can always be linked back to this SKU/stall/date/amount even if the
+        # post-debit confirmation write fails.  A reservation is not a sale: only
+        # the wallet ledger can promote it into a counted, claimable unit.
+        sku_template: Optional[dict[str, Any]] = None
+        reservation: Optional[dict[str, Any]] = None
+        if quote is not None:
+            sku_template = outing_places_view.market_sku_object_template(
+                quote["stall_code"], goods_title=quote["goods_title"]
+            )
+        will_spend = (
+            round_event.get("commit_spend") is not False
+            and str(round_event.get("verdict") or "afford_independently").strip()
+            == "afford_independently"
+        )
+        if quote is not None and sku_template is not None and will_spend:
+            try:
+                reservation = market_handoff_view.reserve_market_purchase_claim(
+                    inst_root,
+                    stall_code=str(quote["stall_code"]),
+                    stall_title=str(quote.get("stall_title") or ""),
+                    wish_id=str(quote["wish_id"]),
+                    goods_title=str(sku_template["label_cn"]),
+                    price_jpy=buy_price,
+                    purchase_operation_key=op_key,
+                    wallet_operation_key=f"{op_key}_buy"[:96],
+                    local_date=str(quote["local_date"]),
+                    now_iso=effective_now_iso,
+                    item_kind=str(sku_template["item_kind"]),
+                    paper_like=bool(sku_template["paper_like"]),
+                    material_units=int(sku_template["material_units"]),
+                    handoff_place_id=str(sku_template["handoff_place_id"]),
+                    handoff_window=str(sku_template["handoff_window"]),
+                )
+            except Exception as exc:  # noqa: BLE001 - no durable claim spine, no debit
+                details["market_wish"] = {
+                    "wish_id": quote["wish_id"],
+                    "stall_code": quote["stall_code"],
+                    "stall_title": quote.get("stall_title"),
+                    "goods_title": quote["goods_title"],
+                    "quote_price_jpy": buy_price,
+                    "budget_cap_jpy": quote["budget_cap_jpy"],
+                    "quote_local_date": quote["local_date"],
+                    "wallet_currency": "JPY",
+                    "debit_jpy": 0,
+                    "kept": True,
+                    "delivery_channel":
+                        "v03_ecology.wallet_receipt_only+market_stall_handoff",
+                    "materialization": "claim_unavailable",
+                    "materialized_object_id": None,
+                    "sku_handoff_mapped": True,
+                    "handoff_claim_id": None,
+                    "handoff_status": "claim_unavailable",
+                    "handoff_reason_code": market_handoff_view.REASON_LEDGER_UNAVAILABLE,
+                    "handoff_error": f"{type(exc).__name__}: {exc}"[:160],
+                }
+                return {
+                    "ok": True,
+                    "settled": False,
+                    "soft_landed": True,
+                    "status": "MARKET_HANDOFF_CLAIM_UNAVAILABLE",
+                    "reason_code": market_handoff_view.REASON_LEDGER_UNAVAILABLE,
+                    "effect_state": effect_state,
+                    "optimistic_writes": 0,
+                    "slices_updated": [],
+                    "details": details,
+                    "llm_calls": 0,
+                }
         p_payload: dict[str, Any] = {
             "action": "deliberate_purchase",
-            "item_title": str(round_event.get("item_title") or "日常小物")[:120],
-            "price_cents": int(round_event.get("price_cents") or 100),
+            "item_title": buy_item_title,
+            "price_cents": buy_price,
             "operation_key": f"{op_key}_buy"[:96],
         }
         if isinstance(round_event.get("verdict"), str):
@@ -13055,6 +16506,16 @@ def settle_v02_v03_round_consequences(
             now_iso=effective_now_iso,
         )
         if p_code != 200:
+            if reservation is not None:
+                try:
+                    # No debit happened, so the pending row must not linger as a
+                    # possible claim; if this cleanup also fails it stays unpaid
+                    # and is simply never counted, offered or delivered.
+                    market_handoff_view.cancel_market_purchase_claim(
+                        inst_root, str(reservation["claim_id"])
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
             return {
                 "ok": False,
                 "settled": False,
@@ -13065,7 +16526,124 @@ def settle_v02_v03_round_consequences(
                 "llm_calls": 0,
             }
         slices_updated.append("v03_ecology.economy")
+        purchase_receipt = p_body.get("receipt") if isinstance(p_body.get("receipt"), Mapping) else {}
         details["purchase"] = p_body.get("receipt")
+        if quote is not None:
+            # The v03 wallet (JPY numerics carried in *_cents fields) is the only
+            # debit authority.  A mapped SKU additionally becomes one real object,
+            # but only through the market hand-over helper: paid at the live quote,
+            # physically received at the real street-corner market, never a second
+            # wallet and never a home spawn while she is somewhere else.
+            market_details: dict[str, Any] = {
+                "wish_id": quote["wish_id"],
+                "stall_code": quote["stall_code"],
+                "stall_title": quote["stall_title"],
+                "goods_title": quote["goods_title"],
+                "quote_price_jpy": buy_price,
+                "budget_cap_jpy": quote["budget_cap_jpy"],
+                "quote_local_date": quote["local_date"],
+                "quote_source": quote["quote_source"],
+                "wallet_currency": "JPY",
+                "debit_jpy": buy_price,
+                "kept": False,
+            }
+            transaction_id = str(purchase_receipt.get("purchase_transaction_id") or "").strip()
+            if sku_template is None or not transaction_id:
+                # Unmapped goods keep the historical receipt-only delivery; a
+                # put-back (no purchase transaction) is not a paid claim either.
+                # A reservation that never got a real debit is dropped, never sold.
+                if reservation is not None:
+                    try:
+                        market_handoff_view.cancel_market_purchase_claim(
+                            inst_root, str(reservation["claim_id"])
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                market_details.update({
+                    "delivery_channel": "v03_ecology.wallet_receipt_only",
+                    "materialization": "receipt_only",
+                    "materialized_object_id": None,
+                    "sku_handoff_mapped": sku_template is not None,
+                })
+            else:
+                claim: Optional[dict[str, Any]] = None
+                claim_error: Optional[str] = None
+                try:
+                    claim = market_handoff_view.register_market_purchase_claim(
+                        inst_root,
+                        stall_code=str(quote["stall_code"]),
+                        stall_title=str(quote.get("stall_title") or ""),
+                        wish_id=str(quote["wish_id"]),
+                        goods_title=str(sku_template["label_cn"]),
+                        price_jpy=buy_price,
+                        transaction_id=transaction_id,
+                        deliberation_id=str(purchase_receipt.get("deliberation_id") or ""),
+                        purchase_operation_key=op_key,
+                        local_date=str(quote["local_date"]),
+                        paid_at=effective_now_iso,
+                        item_kind=str(sku_template["item_kind"]),
+                        paper_like=bool(sku_template["paper_like"]),
+                        material_units=int(sku_template["material_units"]),
+                        handoff_place_id=str(sku_template["handoff_place_id"]),
+                        handoff_window=str(sku_template["handoff_window"]),
+                    )
+                except Exception as exc:  # noqa: BLE001 - never crash after a real debit
+                    claim_error = f"{type(exc).__name__}: {exc}"[:160]
+                if claim is not None:
+                    handoff = market_handoff_view.handoff_market_purchase(
+                        inst_root,
+                        claim_id=str(claim["claim_id"]),
+                        now_iso=effective_now_iso,
+                    )
+                    handed_over = bool(handoff.get("ok")) and str(
+                        handoff.get("status") or ""
+                    ) in ("HANDED_OVER", "ALREADY_HANDED_OVER")
+                    details["market_handoff"] = copy.deepcopy(handoff)
+                    market_details.update({
+                        "delivery_channel":
+                            "v03_ecology.wallet_receipt_only+market_stall_handoff",
+                        "materialization": "physical_object" if handed_over else "awaiting_pickup",
+                        "materialized_object_id": handoff.get("object_id") if handed_over else None,
+                        "sku_handoff_mapped": True,
+                        "handoff_claim_id": claim["claim_id"],
+                        "handoff_status": "handed_over" if handed_over else "awaiting_pickup",
+                        "handoff_place_id": sku_template["handoff_place_id"],
+                        "handoff_window": sku_template["handoff_window"],
+                        "handoff_reason_code": None if handed_over else handoff.get("reason_code"),
+                        "handoff_carrier_id": handoff.get("carrier_id") if handed_over else None,
+                    })
+                elif reservation is not None:
+                    # The pre-debit reservation survived and the wallet really did
+                    # debit: the good is paid and claimable even though the
+                    # confirmation write did not land.  Keep it "pending
+                    # confirmation" -- no object is delivered until the normal
+                    # pickup path re-reads the wallet and promotes the same claim.
+                    market_details.update({
+                        "delivery_channel":
+                            "v03_ecology.wallet_receipt_only+market_stall_handoff",
+                        "materialization": "awaiting_pickup",
+                        "materialized_object_id": None,
+                        "sku_handoff_mapped": True,
+                        "handoff_claim_id": str(reservation["claim_id"]),
+                        "handoff_status": "pending_confirmation",
+                        "handoff_reason_code": market_handoff_view.REASON_CLAIM_PENDING,
+                        "handoff_error": claim_error,
+                    })
+                else:
+                    # The debit is real, so never claim a physical delivery we could
+                    # not even record a claimable pickup for.
+                    market_details.update({
+                        "delivery_channel":
+                            "v03_ecology.wallet_receipt_only+market_stall_handoff",
+                        "materialization": "claim_unavailable",
+                        "materialized_object_id": None,
+                        "sku_handoff_mapped": True,
+                        "handoff_claim_id": None,
+                        "handoff_status": "claim_unavailable",
+                        "handoff_reason_code": market_handoff_view.REASON_LEDGER_UNAVAILABLE,
+                        "handoff_error": claim_error,
+                    })
+            details["market_wish"] = market_details
 
     # 5b. GAP-05: Partner Physical Item Gift Decision -> v03_economy_illness_bridge.decide_item_gift
     raw_source_ref = str(round_event.get("source_ref") or "").strip()
@@ -13506,6 +17084,44 @@ def settle_v02_v03_round_consequences(
     #    forwarding (Blueprint §6.3: only reached after effect_state == "APPLIED" & verified receipt).
     v09_fam = str(round_event.get("action_family") or "").strip().lower()
     if (
+        action_kind == "RESPOND_TO_APPOINTMENT_PROPOSAL"
+        or v09_fam == "respond_to_appointment_proposal"
+    ):
+        # Only this structured choice answers a proposal.  The engine owner
+        # records the response and, on accept, creates the one formal
+        # appointment that the existing trip/meeting chain can then use.
+        try:
+            try:
+                from components.world.scripts import world_commitments_engine as _wce_prop_s
+            except ImportError:
+                import world_commitments_engine as _wce_prop_s  # type: ignore[no-redef]
+            prop_cid = str(round_event.get("commitment_id") or "").strip()
+            if not prop_cid:
+                raise _wce_prop_s.WorldCommitmentsError(
+                    400, "INVALID_FIELDS", "RESPOND_TO_APPOINTMENT_PROPOSAL requires commitment_id"
+                )
+            prop_res = _wce_prop_s.respond_to_appointment_proposal(
+                inst_root,
+                commitment_id=prop_cid,
+                response=str(round_event.get("proposal_response") or ""),
+                operation_key=f"op_v09_prop_{op_key}"[:96],
+                now_iso=effective_now_iso,
+            )
+        except Exception as exc:
+            return {
+                "ok": False,
+                "settled": False,
+                "status": "REFUSED",
+                "reason_code": str(getattr(exc, "reason_code", "") or "V09_APPOINTMENT_PROPOSAL_FAILED"),
+                "detail": str(exc)[:200],
+                "optimistic_writes": 0,
+                "slices_updated": [],
+                "llm_calls": 0,
+            }
+        slices_updated.append("v09_world_commitments")
+        details["v09_appointment_proposal"] = prop_res
+
+    if (
         action_kind in ("PICKUP_ARRIVED_COMMITMENT", "CONTACT_NPC_OR_VENUE", "FULFILL_SCHEDULED_APPOINTMENT")
         or v09_fam == "pickup_arrived_commitment"
     ):
@@ -13525,16 +17141,31 @@ def settle_v02_v03_round_consequences(
                     else "pickup_reservation"
                 )
             ).strip()
-            cmt_res = _wce_s.contact_npc_or_venue(
-                inst_root,
-                venue_id=v09_venue,
-                npc_id=v09_npc,
-                contact_action=v09_cact,
-                commitment_id=v09_cid,
-                actor_side="subject",
-                operation_key=f"op_v09_cmt_{op_key}"[:96],
-                now_iso=effective_now_iso,
-            )
+            if action_kind == "FULFILL_SCHEDULED_APPOINTMENT":
+                # An appointment is settled by the same instance's movement authority,
+                # never by a venue value carried in the round event.
+                if not v09_cid:
+                    raise _wce_s.WorldCommitmentsError(
+                        400, "INVALID_FIELDS", "FULFILL_SCHEDULED_APPOINTMENT requires commitment_id"
+                    )
+                cmt_res = _wce_s.contact_npc_or_venue_in_person(
+                    inst_root,
+                    commitment_id=v09_cid,
+                    actor_side="subject",
+                    operation_key=f"op_v09_cmt_{op_key}"[:96],
+                    now_iso=effective_now_iso,
+                )
+            else:
+                cmt_res = _wce_s.contact_npc_or_venue(
+                    inst_root,
+                    venue_id=v09_venue,
+                    npc_id=v09_npc,
+                    contact_action=v09_cact,
+                    commitment_id=v09_cid,
+                    actor_side="subject",
+                    operation_key=f"op_v09_cmt_{op_key}"[:96],
+                    now_iso=effective_now_iso,
+                )
         except Exception as exc:
             return {
                 "ok": False,
@@ -14651,6 +18282,101 @@ def settle_v02_v03_round_consequences(
                 "reason_code": str(getattr(exc, "reason_code", "") or type(exc).__name__),
             }
 
+    # Ch.13 §三: 洗完水槽里当轮点名的那一件。走的是同一个 v03 厨房 owner
+    # （``wash_dishes`` + ``dish_ids``），不新开第二套厨房、不动 v08 物件身份。
+    # 只洗事件里点名的那几件：重放拿回自己的回执，换 Decision 指着已洗过的那件
+    # 会被 owner 以 ``DISHES_NOT_IN_SINK`` 拒掉，同批剩下的绝不被顺手带走。
+    elif action_kind == "WASH_PENDING_DISHES":
+        raw_dish_ids = round_event.get("dish_ids")
+        dish_ids = (
+            [str(x).strip() for x in raw_dish_ids if str(x).strip()]
+            if isinstance(raw_dish_ids, (list, tuple))
+            else []
+        )
+        if not dish_ids:
+            return {
+                "ok": False,
+                "settled": False,
+                "status": "REFUSED",
+                "reason_code": "MISSING_DISH_IDS",
+                "optimistic_writes": 0,
+                "slices_updated": [],
+                "llm_calls": 0,
+            }
+        # 碗在家里，人得在家里：选完之后她出门了，这一件不该被远程洗掉。
+        # 什么都不写，回家后同一个 Decision 还能照常结算。
+        if not _subject_is_home_zero_write(inst_root):
+            return {
+                "ok": True,
+                "settled": False,
+                "soft_landed": True,
+                "status": "SOFT_LANDED",
+                "reason_code": "HOUSEHOLD_CLEANUP_NOT_AT_HOME",
+                "optimistic_writes": 0,
+                "slices_updated": [],
+                "llm_calls": 0,
+            }
+        try:
+            wash_code, wash_body = v03_embodied_social_view.mutate_v03_embodied_social_view(
+                inst_root,
+                {
+                    "action": "wash_dishes",
+                    "dish_ids": dish_ids,
+                    "operation_key": op_key,
+                },
+                actor_side="subject",
+                now_iso=effective_now_iso,
+            )
+        except Exception as exc:  # noqa: BLE001 - 厨房异常软着陆，不伪造洗过
+            return {
+                "ok": False,
+                "settled": False,
+                "status": "REFUSED",
+                "reason_code": str(getattr(exc, "reason_code", "") or "KITCHEN_WASH_FAILED"),
+                "detail": str(exc)[:200],
+                "optimistic_writes": 0,
+                "slices_updated": [],
+                "llm_calls": 0,
+            }
+        if wash_code != 200 or not isinstance(wash_body, Mapping):
+            reason_code = "KITCHEN_WASH_FAILED"
+            if isinstance(wash_body, Mapping):
+                err = wash_body.get("error") if isinstance(wash_body.get("error"), Mapping) else wash_body
+                reason_code = str(
+                    (err or {}).get("reason_code") or (err or {}).get("code") or reason_code
+                )
+            # 水槽里已经没有这几件了：她已经洗过/别人洗过/东西不在那儿——什么都不写。
+            return {
+                "ok": reason_code == "DISHES_NOT_IN_SINK",
+                "settled": False,
+                "status": "SKIPPED_NOT_WAITING_IN_SINK",
+                "reason_code": reason_code,
+                "operated": False,
+                "optimistic_writes": 0,
+                "slices_updated": [],
+                "llm_calls": 0,
+            }
+        wash_result = (
+            wash_body.get("result") if isinstance(wash_body.get("result"), Mapping) else {}
+        )
+        receipt = (
+            wash_result.get("wash_receipt")
+            if isinstance(wash_result.get("wash_receipt"), Mapping)
+            else {}
+        )
+        details["v03_kitchen_cleanup"] = {
+            "status": "WASHED",
+            "washed_dish_ids": list(wash_result.get("washed_dish_ids") or []),
+            "washed_count": wash_result.get("washed_count"),
+            "skipped_dish_ids": list(wash_result.get("skipped_dish_ids") or []),
+            "remaining_dish_ids": list(wash_result.get("remaining_dish_ids") or []),
+            "dirty_dishes_after": wash_result.get("dirty_dishes_after"),
+            "recorded_as_intake": bool(receipt.get("recorded_as_intake", False)),
+            "energy_mJ": receipt.get("energy_mJ", 0),
+            "creates_food": bool(receipt.get("creates_food", False)),
+        }
+        slices_updated.append("v03_embodied_social.kitchen.sink")
+
     # Ch.30: facet-scoped partial stance revision on reading page advance or NUANCED_RECOGNITION
     _maybe_settle_facet_scoped_containment_stance_revision(
         inst_root,
@@ -14713,7 +18439,12 @@ def settle_v02_v03_round_consequences(
         ledger["receipts"].pop(oldest_k, None)
     _atomic_write_json(_consequence_ledger_path(inst_root), ledger)
 
-    if result_doc.get("settled") is True and result_doc.get("slices_updated"):
+    matter_result = details.get("v08_matter_act") or {}
+    # Prefix effects are real, but do not fabricate a completed experience or
+    # success KPI. A resumed private plan also stays out of automatic sinks.
+    unfinished_or_resumed = (matter_result.get("status") == "partially_applied"
+        or str(round_event.get("matter_target_ref") or "").startswith(("v08_matter:resume:", "v08_matter:prepare:")))
+    if result_doc.get("settled") is True and result_doc.get("slices_updated") and not unfinished_or_resumed:
         _best_effort_feed_recall_and_autobiography(
             inst_root,
             round_event=round_event,
@@ -14723,7 +18454,7 @@ def settle_v02_v03_round_consequences(
             action_kind=action_kind,
             settled_at=effective_now_iso,
         )
-    if result_doc.get("settled") is True:
+    if result_doc.get("settled") is True and not unfinished_or_resumed:
         _best_effort_feed_v02_autonomous_producers(
             inst_root,
             round_event=round_event,
@@ -14748,6 +18479,8 @@ def _best_effort_feed_recall_and_autobiography(
     settled_at: str,
 ) -> None:
     """Populate episodic recall & autobiographical episode from settled life rounds."""
+    if _is_ordinary_matter_object_use_round(round_event, details):
+        return
     try:
         private_slices = {"managed_artifact", "workbench_tray", "phone.adult_intimacy"}
         raw_vis = str(round_event.get("visibility") or "").strip().lower()
@@ -14917,6 +18650,48 @@ _NOTABLE_DAILY_ROUND_FAMILIES: frozenset[str] = frozenset(
 )
 
 
+_ORDINARY_MATTER_USE_OPS: frozenset[str] = frozenset({"USE_OBJECT", "CONSUME_PORTION", "TRANSFER_RESOURCE"})
+
+
+def _is_ordinary_matter_object_use_round(
+    round_event: Mapping[str, Any],
+    details: Optional[Mapping[str, Any]] = None,
+) -> bool:
+    """Server-derived check for ordinary everyday object use (no memory/KPI sink).
+
+    Derived strictly from the settled action_kind, target_ref prefix, and actual
+    step ops -- never from any caller-supplied boolean bypass flag.
+    """
+    ak = str(round_event.get("action_kind") or "").strip().upper()
+    if ak != "OPEN_MATTER_ACT":
+        return False
+    ref = str(
+        round_event.get("matter_target_ref") or round_event.get("source_ref") or ""
+    ).strip()
+    if not ref.startswith(("v08_matter:use:", "v08_matter:eat:")):
+        return False
+    payload = round_event.get("open_act_payload")
+    if not isinstance(payload, Mapping):
+        return False
+    steps = payload.get("steps")
+    if not isinstance(steps, Sequence) or isinstance(steps, (str, bytes)) or not steps:
+        return False
+    for step in steps:
+        if not isinstance(step, Mapping):
+            return False
+        op = str(step.get("op") or "").strip().upper()
+        if op not in _ORDINARY_MATTER_USE_OPS:
+            return False
+    if isinstance(details, Mapping) and isinstance(details.get("v08_matter_act"), Mapping):
+        for sr in details["v08_matter_act"].get("step_results") or ():
+            if not isinstance(sr, Mapping):
+                continue
+            op = str(sr.get("op") or "").strip().upper()
+            if op and op not in _ORDINARY_MATTER_USE_OPS:
+                return False
+    return True
+
+
 def _is_notable_daily_round_for_memory_sink(
     action_kind: str,
     action_family: str,
@@ -14928,6 +18703,8 @@ def _is_notable_daily_round_for_memory_sink(
     fam = str(action_family or "").strip().lower()
     v04_a = str(v04_action or "").strip().lower()
     if bool(round_event.get("idle_noop")) or (ak in _IDLE_NOOP_ACTION_KINDS and not fam and not v04_a):
+        return False
+    if _is_ordinary_matter_object_use_round(round_event):
         return False
     if ak in _NOTABLE_DAILY_ROUND_ACTIONS or fam in _NOTABLE_DAILY_ROUND_FAMILIES:
         return True
@@ -14971,6 +18748,13 @@ def _best_effort_feed_v02_autonomous_producers(
     fam = str(round_event.get("action_family") or "").strip().lower()
     v04_act = str(round_event.get("v04_action") or "").strip().lower()
     slice_set = {str(s) for s in (slices_updated or ())}
+    loan_payload = round_event.get("v04_payload")
+    loan_negotiation = (
+        ak == "REQUEST_NEIGHBORHOOD_LOAN_EXTENSION"
+        or fam == "request_neighborhood_loan_extension"
+        or (v04_act == "shared_shelf_loan" and isinstance(loan_payload, Mapping)
+            and loan_payload.get("operation") in ("request_extension", "respond_extension"))
+    )
     clean_op = re.sub(r"[^A-Za-z0-9._:-]+", "_", str(op_key or "")).strip("_")[:36] or "round"
     period_id = settled_at[:7] if len(settled_at) >= 7 and settled_at[4] == "-" else "2026-11"
     day_tok = settled_at[:10].replace("-", "") if len(settled_at) >= 10 else "daily"
@@ -15187,9 +18971,13 @@ def _best_effort_feed_v02_autonomous_producers(
         pass
 
     # 4. Auto Ecology Chain link (F-177): reading / inquiry / craft / outing / share / gift rounds
+    #    Ordinary everyday object use (Ch.20/21) stays physical-only and does not become an ecology chain/KPI.
+    ordinary_matter_use = _is_ordinary_matter_object_use_round(round_event, details)
     try:
         eco_step_kind: Optional[str] = None
-        if (
+        if ordinary_matter_use:
+            eco_step_kind = None
+        elif (
             ak in ("FOLLOW_BOOKSTORE_BOOKMARK", "OPEN_SHARED_MATERIAL")
             or fam in ("follow_bookstore_bookmark", "open_shared_material")
         ):
@@ -15262,15 +19050,18 @@ def _best_effort_feed_v02_autonomous_producers(
     # 5. Auto Body History (F-029): illness / rest / somatic comfort rounds
     try:
         is_body_round = (
-            ak in (
-                "REST", "ILLNESS_REST", "BED_REST", "WARM_HYDRATION",
-                "RESOLVE_GARMENT_CARE", "USE_CYCLE_SUPPLY", "ADJUST_MICROZONE",
+            not ordinary_matter_use
+            and (
+                ak in (
+                    "REST", "ILLNESS_REST", "BED_REST", "WARM_HYDRATION",
+                    "RESOLVE_GARMENT_CARE", "USE_CYCLE_SUPPLY", "ADJUST_MICROZONE",
+                )
+                or fam in (
+                    "illness_rest_recovery", "resolve_garment_care",
+                    "use_cycle_supply", "adjust_microzone",
+                )
+                or bool(slice_set & {"v03_ecology.illness", "body.somatic", "v08_composable_body"})
             )
-            or fam in (
-                "illness_rest_recovery", "resolve_garment_care",
-                "use_cycle_supply", "adjust_microzone",
-            )
-            or bool(slice_set & {"v03_ecology.illness", "body.somatic", "v08_composable_body"})
         )
         if is_body_round:
             try:
@@ -15324,33 +19115,35 @@ def _best_effort_feed_v02_autonomous_producers(
     except Exception:
         pass
 
-    try:
+    # Requesting more time is not an affect reward (nor a penalty for refusal).
+    if not ordinary_matter_use and not loan_negotiation:
         try:
-            from components.life.scripts import s07_affect_owner as _s07_mod
-        except ImportError:
-            import s07_affect_owner as _s07_mod  # type: ignore[no-redef]
-        pulse_intensity = 48 if (ak in ("REST", "ILLNESS_REST", "BED_REST") or "tension" in fam) else 32
-        pulse_kind = (
-            _s07_mod.AFFECT_KIND_MOOD_SHIFT
-            if ("tension" in fam or ak in ("RESOLVE_TENSION", "EXPRESS_MISSING", "SHARE_HELD_THREAD"))
-            else _s07_mod.AFFECT_KIND_AFFECT_PULSE
-        )
-        _s07_mod.record_live_affect_pulse(
-            inst_root,
-            source_ref=f"round:{clean_op}",
-            kind=pulse_kind,
-            intensity=pulse_intensity,
-            note=f"{topic}: {summary}"[:160],
-            ttl_hours=6,
-            operation_key=f"op_s07_{clean_op}"[:120],
-            now_iso=settled_at,
-        )
-    except Exception:
-        pass
+            try:
+                from components.life.scripts import s07_affect_owner as _s07_mod
+            except ImportError:
+                import s07_affect_owner as _s07_mod  # type: ignore[no-redef]
+            pulse_intensity = 48 if (ak in ("REST", "ILLNESS_REST", "BED_REST") or "tension" in fam) else 32
+            pulse_kind = (
+                _s07_mod.AFFECT_KIND_MOOD_SHIFT
+                if ("tension" in fam or ak in ("RESOLVE_TENSION", "EXPRESS_MISSING", "SHARE_HELD_THREAD"))
+                else _s07_mod.AFFECT_KIND_AFFECT_PULSE
+            )
+            _s07_mod.record_live_affect_pulse(
+                inst_root,
+                source_ref=f"round:{clean_op}",
+                kind=pulse_kind,
+                intensity=pulse_intensity,
+                note=f"{topic}: {summary}"[:160],
+                ttl_hours=6,
+                operation_key=f"op_s07_{clean_op}"[:120],
+                now_iso=settled_at,
+            )
+        except Exception:
+            pass
 
     # 6b. Stage 4 Canonical Lived-Memory Sink (notable settled daily rounds, skipping routine idle no-ops)
     try:
-        if _is_notable_daily_round_for_memory_sink(ak, fam, v04_act, slice_set, round_event):
+        if not loan_negotiation and _is_notable_daily_round_for_memory_sink(ak, fam, v04_act, slice_set, round_event):
             try:
                 from components.life.scripts import lived_memory_sink as _lms
             except ImportError:
@@ -16396,6 +20189,19 @@ def run_v02_v03_daily_tick(
                 op_token=eff_iso,
             )
 
+    body_relief_flush: Optional[dict[str, Any]] = None
+    if not retired_sealed and v08_matter._state_file_exists(inst_root):
+        try:
+            snap = v08_matter.read_matter_space_view(
+                inst_root, actor_side="subject", now_iso=eff_iso
+            )
+            if int(snap.get("pending_body_relief_count") or 0) > 0:
+                body_relief_flush = v08_matter.flush_pending_body_reliefs(
+                    inst_root, now_iso=eff_iso
+                )
+        except Exception as exc:  # noqa: BLE001 - best-effort tick flush must not abort tick
+            body_relief_flush = {"status": "error", "error": type(exc).__name__}
+
     return {
         "ok": True,
         "schema": BRIDGE_SCHEMA,
@@ -16409,6 +20215,7 @@ def run_v02_v03_daily_tick(
         "clock_evaporation": clock_report,
         "p12_and_budget_rollover": p12_rollover_report,
         "model_recheck_reflection": model_recheck_report,
+        "body_relief_flush": body_relief_flush,
         "recall_summary": collected["gating"].get("recall_projection_summary", {}),
         "common_ground_summary": collected["gating"].get("common_ground_summary", {}),
         "economy_illness": {

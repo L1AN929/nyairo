@@ -342,7 +342,7 @@ class TestV02V03CausalCounterfactualSoak(unittest.TestCase):
         self.assertEqual(report["llm_calls"], 0)
         self.assertEqual(
             report["files"]["components/life/scripts/autonomous_life_assembly.py"]["actual_sha256"],
-            "f14fe6291e1a604520318ebf69acedb583dfc876bfde42f538d6f91017f37434",
+            "d97c7d0bc6ba34183916d01326a6e1ad8771b264abfe25c8f01ceaaa5d0c7419",
         )
         self.assertEqual(
             report["files"]["components/life/scripts/life_sharing_service.py"]["actual_sha256"],

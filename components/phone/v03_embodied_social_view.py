@@ -59,6 +59,11 @@ PARTNER_ALLOWED_ACTIONS: frozenset[str] = frozenset(
         "wash_dishes",
         "inspect_kitchen_zone",
         "feed_stray_cat",
+        "dispute_relationship_basis",
+        "propose_shared_keepsake",
+        "respond_shared_keepsake",
+        "withdraw_shared_keepsake",
+        "dissolve_shared_keepsake",
     }
 )
 
@@ -74,6 +79,9 @@ FORBIDDEN_FOREIGN_KEYS: frozenset[str] = frozenset(
         "affection_score",
         "relationship_score",
         "intimacy_score",
+        "intimacy_points",
+        "trust_score",
+        "total_trust",
         "xp",
         "xp_points",
         "skill_level",
@@ -147,6 +155,8 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
     "wash_dishes": frozenset(
         {
             "action",
+            "dish_ids",
+            "count",
             "operation_key",
             "expected_revision",
         }
@@ -362,6 +372,78 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
             "meaning_context",
             "secret_summary",
             "shared_with_partner",
+            "operation_key",
+            "expected_revision",
+        }
+    ),
+    "revise_relationship_claim": frozenset(
+        {
+            "action",
+            "domain",
+            "trust_stance",
+            "scope",
+            "reason",
+            "basis",
+            "expected_claim_revision",
+            "address_dispute",
+            "resolution_note",
+            "shared_with_partner",
+            "operation_key",
+            "expected_revision",
+        }
+    ),
+    "dispute_relationship_basis": frozenset(
+        {
+            "action",
+            "domain",
+            "reason_note",
+            "basis_ref_id",
+            "expected_claim_revision",
+            "operation_key",
+            "expected_revision",
+        }
+    ),
+    "propose_shared_keepsake": frozenset(
+        {
+            "action",
+            "gift_id",
+            "object_id",
+            "keepsake_id",
+            "meaning",
+            "expected_keepsake_revision",
+            "shared_with_partner",
+            "operation_key",
+            "expected_revision",
+        }
+    ),
+    "respond_shared_keepsake": frozenset(
+        {
+            "action",
+            "keepsake_id",
+            "decision",
+            "expected_keepsake_revision",
+            "counter_meaning",
+            "note",
+            "operation_key",
+            "expected_revision",
+        }
+    ),
+    "withdraw_shared_keepsake": frozenset(
+        {
+            "action",
+            "keepsake_id",
+            "expected_keepsake_revision",
+            "note",
+            "operation_key",
+            "expected_revision",
+        }
+    ),
+    "dissolve_shared_keepsake": frozenset(
+        {
+            "action",
+            "keepsake_id",
+            "expected_keepsake_revision",
+            "reason",
             "operation_key",
             "expected_revision",
         }
@@ -851,6 +933,12 @@ def mutate_v03_embodied_social_view(
                 "FORBIDDEN_ACTOR_SIDE",
                 f"actor_side='partner' is only allowed {sorted(PARTNER_ALLOWED_ACTIONS)}, not {action!r}",
             )
+        if normalized_actor == "subject" and action == "dispute_relationship_basis":
+            return _error_response(
+                403,
+                "FORBIDDEN_ACTOR_SIDE",
+                "dispute_relationship_basis is partner-only; subject cannot forge partner disputes",
+            )
         if (
             normalized_actor == "partner"
             and action == "set_partner_presence"
@@ -899,6 +987,27 @@ def mutate_v03_embodied_social_view(
                 has_subject_capability=has_subj,
                 now_iso=resolved_now,
             )
+            replay_result = copy.deepcopy(prev_rec.get("result", {}))
+            if action in (
+                "propose_shared_keepsake",
+                "respond_shared_keepsake",
+                "withdraw_shared_keepsake",
+                "dissolve_shared_keepsake",
+            ):
+                # Re-bind live keepsake status so duplicate operation_key replay never masks invalidation or leaks old text.
+                for txt_key in ("proposed_meaning", "meaning", "response_note", "withdrawal_note", "retirement_reason", "note", "label_cn"):
+                    replay_result.pop(txt_key, None)
+                live_list = (
+                    projected.get("relationship_anchors", {})
+                    .get("partner", {})
+                    .get("shared_keepsakes", [])
+                )
+                kid_ref = str(replay_result.get("keepsake_id") or "")
+                for krow in live_list:
+                    if isinstance(krow, Mapping) and str(krow.get("keepsake_id") or "") == kid_ref:
+                        replay_result["live_status"] = krow.get("status")
+                        replay_result["stale_text_withheld"] = bool(krow.get("stale_text_withheld"))
+                        break
             return 200, _compose_view_envelope(
                 root,
                 projected=projected,
@@ -908,7 +1017,7 @@ def mutate_v03_embodied_social_view(
                     "action": action,
                     "actor_side": normalized_actor,
                     "already_applied": True,
-                    "result": prev_rec.get("result", {}),
+                    "result": replay_result,
                 },
             )
 
@@ -1035,10 +1144,14 @@ def mutate_v03_embodied_social_view(
                 now_iso=resolved_now,
             )
         elif action == "wash_dishes":
+            # Optional subset: specific dish_ids carried over, or count off the top of
+            # the pile.  Omitted -> legacy "wash the whole sink".
             action_result = ecology.apply_wash_dishes(
                 state,
                 actor_side=normalized_actor,
                 now_iso=resolved_now,
+                dish_ids=payload.get("dish_ids"),
+                count=payload.get("count"),
             )
         elif action == "inspect_kitchen_zone":
             action_result = ecology.apply_inspect_kitchen_zone(
@@ -1264,6 +1377,76 @@ def mutate_v03_embodied_social_view(
                 meaning_context=payload.get("meaning_context"),
                 secret_summary=payload.get("secret_summary"),
                 shared_with_partner=payload.get("shared_with_partner", True),
+                now_iso=resolved_now,
+            )
+        elif action == "revise_relationship_claim":
+            action_result = ecology.apply_revise_relationship_claim(
+                root,
+                state,
+                domain=payload.get("domain"),
+                trust_stance=payload.get("trust_stance"),
+                scope=payload.get("scope"),
+                reason=payload.get("reason"),
+                basis=payload.get("basis"),
+                expected_claim_revision=payload.get("expected_claim_revision"),
+                address_dispute=payload.get("address_dispute", False),
+                resolution_note=payload.get("resolution_note"),
+                shared_with_partner=payload.get("shared_with_partner", True),
+                now_iso=resolved_now,
+            )
+        elif action == "dispute_relationship_basis":
+            action_result = ecology.apply_dispute_relationship_basis(
+                root,
+                state,
+                domain=payload.get("domain"),
+                reason_note=payload.get("reason_note"),
+                basis_ref_id=payload.get("basis_ref_id"),
+                expected_claim_revision=payload.get("expected_claim_revision"),
+                now_iso=resolved_now,
+            )
+        elif action == "propose_shared_keepsake":
+            action_result = ecology.apply_propose_shared_keepsake(
+                root,
+                state,
+                actor_side=normalized_actor,
+                meaning=payload.get("meaning"),
+                gift_id=payload.get("gift_id"),
+                object_id=payload.get("object_id"),
+                keepsake_id=payload.get("keepsake_id"),
+                expected_keepsake_revision=payload.get("expected_keepsake_revision"),
+                shared_with_partner=payload.get("shared_with_partner", True),
+                now_iso=resolved_now,
+            )
+        elif action == "respond_shared_keepsake":
+            action_result = ecology.apply_respond_shared_keepsake(
+                root,
+                state,
+                actor_side=normalized_actor,
+                keepsake_id=payload.get("keepsake_id"),
+                decision=payload.get("decision"),
+                expected_keepsake_revision=payload.get("expected_keepsake_revision"),
+                counter_meaning=payload.get("counter_meaning"),
+                note=payload.get("note"),
+                now_iso=resolved_now,
+            )
+        elif action == "withdraw_shared_keepsake":
+            action_result = ecology.apply_withdraw_shared_keepsake(
+                root,
+                state,
+                actor_side=normalized_actor,
+                keepsake_id=payload.get("keepsake_id"),
+                expected_keepsake_revision=payload.get("expected_keepsake_revision"),
+                note=payload.get("note"),
+                now_iso=resolved_now,
+            )
+        elif action == "dissolve_shared_keepsake":
+            action_result = ecology.apply_dissolve_shared_keepsake(
+                root,
+                state,
+                actor_side=normalized_actor,
+                keepsake_id=payload.get("keepsake_id"),
+                expected_keepsake_revision=payload.get("expected_keepsake_revision"),
+                reason=payload.get("reason"),
                 now_iso=resolved_now,
             )
         else:

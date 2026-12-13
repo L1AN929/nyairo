@@ -6,7 +6,9 @@ Covers the daily-loop and lived-context seams added for:
 * Ch.26 living shopkeeper -- the counter only ever surfaces *non-default*
   salience: an unverified secondhand rumor is rendered source-attributed as
   hearsay (``待实地核实``) and never claimed as a confirmed roadblock, and a
-  recently resolved card-spot suggestion renders ``已摆`` / ``店主另挪``.  A
+  recently resolved card-spot suggestion renders ``已摆`` / ``店主另挪`` **only
+  while the subject is standing at that counter** (away from the shop it stays
+  silent until she really asked there -- a world fact vs. what she knows).  A
   quiet ``current_task`` rotation emits nothing, so calm rooms keep the Wave 8
   zero-char silence gate.
 * Ch.53 §二 fictional-frame isolation -- an active ``fictional_role_cn`` in
@@ -105,6 +107,21 @@ def _nb_with_life(life: dict[str, Any]) -> dict[str, Any]:
     return {"public_life": {"bookstore": {"shopkeeper_life": life}}}
 
 
+def _nb_with_life_at_counter(life: dict[str, Any]) -> dict[str, Any]:
+    """Same counter, but the subject's body is really standing at the bookstore."""
+    nb = _nb_with_life(life)
+    nb["journey"] = {"state": "arrived", "current_place_id": "bookstore"}
+    return nb
+
+
+def _assert_no_card_news(case: unittest.TestCase, out: Optional[str]) -> None:
+    """Only the counter news must be gone; unrelated location lines may stay."""
+    if out is None:
+        return
+    for banned in ("书店卡片", "已摆", "店主另挪", "摆在"):
+        case.assertNotIn(banned, out)
+
+
 class FormatterSalienceTest(unittest.TestCase):
     """Direct ``_format_v04_neighborhood_and_elastic`` behaviour."""
 
@@ -158,8 +175,10 @@ class FormatterSalienceTest(unittest.TestCase):
                 "resolved_at": "2026-11-16T10:10:00+08:00",
             }
         ]
+        # Ch.26 §七 / Ch.42 §五: the result is only visible while she stands at the
+        # counter -- that is what makes it a first-hand observation, not remote news.
         out = bridge._format_v04_neighborhood_and_elastic(
-            v04_nb=_nb_with_life(life), v04_ep=None, now_dt=now
+            v04_nb=_nb_with_life_at_counter(life), v04_ep=None, now_dt=now
         )
         self.assertIsNotNone(out)
         assert out is not None
@@ -167,13 +186,77 @@ class FormatterSalienceTest(unittest.TestCase):
 
         life["card_spot_suggestions"][0]["status"] = "relocated"
         out2 = bridge._format_v04_neighborhood_and_elastic(
-            v04_nb=_nb_with_life(life), v04_ep=None, now_dt=now
+            v04_nb=_nb_with_life_at_counter(life), v04_ep=None, now_dt=now
         )
         assert out2 is not None
         self.assertIn("书店卡片:画册荐书签(店主另挪)", out2)
 
-        # Pending review is not resolved news -> stays silent.
+        # Pending review is not resolved news -> no card line (a location line may
+        # still be there; only the counter news must be absent).
         life["card_spot_suggestions"][0]["status"] = "pending_shopkeeper_review"
+        _assert_no_card_news(
+            self,
+            bridge._format_v04_neighborhood_and_elastic(
+                v04_nb=_nb_with_life_at_counter(life), v04_ep=None, now_dt=now
+            ),
+        )
+
+    def test_03b_resolved_card_spot_is_silent_away_from_the_counter(self) -> None:
+        now = bridge._parse_iso("2026-11-16T11:00:00+08:00")
+        life = _default_shopkeeper_life()
+        life["card_spot_suggestions"] = [
+            {
+                "suggestion_id": "sug_adopt",
+                "card_id": "画册荐书签",
+                "status": "adopted",
+                "resolved_at": "2026-11-16T10:10:00+08:00",
+            }
+        ]
+        # Home, walking, paused, or no trustworthy journey data at all: she has
+        # neither seen the display nor been told, so nothing may surface.
+        for journey in (
+            None,
+            {"state": "at_place", "current_place_id": "home"},
+            {"state": "in_transit", "current_place_id": None},
+            {"state": "paused_at_node", "current_place_id": "street_corner"},
+            {"state": "arrived", "current_place_id": "street_corner"},
+        ):
+            nb = {"public_life": {"bookstore": {"shopkeeper_life": life}}}
+            if journey is not None:
+                nb["journey"] = journey
+            _assert_no_card_news(
+                self,
+                bridge._format_v04_neighborhood_and_elastic(
+                    v04_nb=nb, v04_ep=None, now_dt=now
+                ),
+            )
+
+    def test_03c_learned_status_is_the_remembered_snapshot(self) -> None:
+        """Away from the counter she keeps only what she was told there."""
+        now = bridge._parse_iso("2026-11-19T11:00:00+08:00")
+        life = _default_shopkeeper_life()
+        life["card_spot_suggestions"] = [
+            {
+                "suggestion_id": "sug_adopt",
+                "card_id": "画册荐书签",
+                "status": "relocated",  # world moved it later...
+                "resolved_at": "2026-11-18T10:10:00+08:00",
+                "subject_learned_status": "adopted",  # ...but she was told 'adopted'
+                "subject_learned_at": "2026-11-17T10:10:00+08:00",
+            }
+        ]
+        out = bridge._format_v04_neighborhood_and_elastic(
+            v04_nb=_nb_with_life(life), v04_ep=None, now_dt=now
+        )
+        self.assertIsNotNone(out)
+        assert out is not None
+        self.assertIn("书店卡片:画册荐书签(已摆·柜台问过)", out)
+        self.assertNotIn("店主另挪", out)
+
+        # Only an "undecided back then" snapshot -> nothing worth carrying.
+        life["card_spot_suggestions"][0]["subject_learned_status"] = (
+            "pending_shopkeeper_review"
+        )
         self.assertIsNone(
             bridge._format_v04_neighborhood_and_elastic(
                 v04_nb=_nb_with_life(life), v04_ep=None, now_dt=now

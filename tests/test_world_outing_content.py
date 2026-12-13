@@ -34,6 +34,20 @@ class OutingContentTest(unittest.TestCase):
     def test_package_still_validates_with_manifest(self) -> None:
         self.assertEqual(validate_package_dir(PACKAGE), [])
 
+    def test_return_box_rules_survive_loading_and_reject_invalid_fields(self) -> None:
+        from components.worldgen import loader, schema
+
+        box = next(obj for obj in loader.load(PACKAGE).objects if obj["kind"] == "return_box")
+        self.assertEqual(box["capacity_slots"], 2)
+        self.assertFalse(box["portable"])
+        self.assertEqual(box["return_handoff"]["accepts_rings"], ["bookstore"])
+        for change in ({"capacity": True}, {"capacity": 3}, {"kind": "plant"},
+                       {"return_handoff": {"accessible_when_closed": "false"}},
+                       {"return_handoff": {"accepts_rings": "bookstore"}},
+                       {"return_handoff": {"unknown": True}}):
+            with self.subTest(change=change), self.assertRaises(schema.WorldPackageError):
+                schema.validate_objects_doc({"schema_version": schema.OBJECTS_SCHEMA, "objects": [box | change]})
+
     def test_store_is_a_real_reachable_place_with_its_own_hours(self) -> None:
         import world_runtime_data as wrd
 

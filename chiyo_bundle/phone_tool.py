@@ -1286,10 +1286,11 @@ _PARTNER_ONLY_SUBACTIONS: dict[str, frozenset[str]] = {
     "v03_ecology": frozenset({
         "configure_deployer_gate", "set_partner_consent", "partner_respond_consent",
         "offer_stipend", "offer_sick_care", "ack_outbound_read",
+        "offer_item_gift", "withdraw_item_gift",
     }),
     "v03_embodied_social": frozenset({
         "configure_deployer_gate", "set_partner_consent", "partner_respond_consent",
-        "set_partner_presence",
+        "set_partner_presence", "dispute_relationship_basis",
     }),
     "v04_neighborhood": frozenset({"move_partner_to_spot", "invite_walk_together", "set_smoke_knob"}),
     "v04_elastic_play": frozenset({
@@ -1335,10 +1336,12 @@ _PARTNER_ONLY_SUBACTIONS: dict[str, frozenset[str]] = {
     "v08_living_traces": frozenset({
         "leave_partner_trace", "clear_partner_trace",
         "partner_bring_item", "partner_move_shared_object", "partner_propose_use",
+        "partner_use_shared_object", "partner_transfer_resource",
     }),
     "living_traces": frozenset({
         "leave_partner_trace", "clear_partner_trace",
         "partner_bring_item", "partner_move_shared_object", "partner_propose_use",
+        "partner_use_shared_object", "partner_transfer_resource",
     }),
     # v0.8 各自看法里的伴侣侧一条是伴侣自己的话，模型侧严禁代签或冒充；
     # 默契说法与留给未来的问题、旧事新解都可由主体模型自己记，故不在此列。
@@ -1356,6 +1359,7 @@ _STANCE_OPKEY_SUBACTIONS = frozenset({
     "pick_up_item", "take_from_container", "put_in_container",
     "place_on_surface", "pick_and_put_in_container",
     "subject_move_container", "prepare_table_dish", "take_portion",
+    "respond_colistening", "end_colistening",
 })
 
 _ADULT_OPKEY_SUBACTIONS = frozenset({
@@ -1383,6 +1387,7 @@ _STANCE_CAPABILITY_SUBACTIONS = frozenset({
     "observe_current_room", "set_item_impression_note", "set_primary_activity",
     "prepare_table_dish", "propose_copresence", "respond_copresence",
     "switch_copresence_mode", "exit_copresence", "take_portion", "clear_table_dish",
+    "respond_colistening", "end_colistening",
 })
 
 _ADULT_CAPABILITY_SUBACTIONS = frozenset({
@@ -1424,6 +1429,8 @@ _V08_EMERGENT_ECHOES_CAPABILITY_SUBACTIONS = frozenset({
 #: 加动作，也在这里显式并排列出，避免新动作漏拿幂等键或凭据门。
 _V08_LIVING_TRACES_OPKEY_SUBACTIONS = frozenset({
     "compose_open_act",
+    "resume_open_act",
+    "abandon_open_act",
     "request_loan_extension",
     "name_personal_corner",
     "pin_corkboard_card",
@@ -1435,6 +1442,8 @@ _V08_LIVING_TRACES_OPKEY_SUBACTIONS = frozenset({
 
 _V08_LIVING_TRACES_CAPABILITY_SUBACTIONS = frozenset({
     "compose_open_act",
+    "resume_open_act",
+    "abandon_open_act",
     "request_loan_extension",
     "name_personal_corner",
     "pin_corkboard_card",
@@ -1655,6 +1664,7 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
             "place_on_surface", "observe_current_room", "prepare_table_dish",
             "take_portion", "clear_table_dish", "set_primary_activity",
             "propose_copresence", "respond_copresence", "switch_copresence_mode", "exit_copresence",
+            "respond_colistening", "end_colistening",
         ],
         "core_fields": {
             "propose_stance": [
@@ -1664,6 +1674,8 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
             "revise_stance": ["replaces_stance_id", "text", "shared_with_partner"],
             "prepare_table_dish": ["title", "kind", "portions", "place_id", "initial_temperature"],
             "propose_copresence": ["target_mode", "declared_minutes", "note"],
+            "respond_colistening": ["decision(accept|decline)", "invitation_id", "note"],
+            "end_colistening": ["agreement_id", "note", "also_exit_copresence"],
         },
     },
     "adult_intimacy": {
@@ -1700,7 +1712,7 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
     "v03_ecology": {
         "subject_actions": [
             "complete_independent_work", "set_savings_goal", "deliberate_purchase",
-            "decide_stipend", "record_strain_or_rest", "advance_illness_recovery",
+            "decide_stipend", "decide_item_gift", "record_strain_or_rest", "advance_illness_recovery",
             "send_contextual_reply", "attempt_proactive_outbound", "withdraw_expired_outbound",
         ],
         "core_fields": {
@@ -1709,6 +1721,7 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
                 "title", "hours_spent", "amount_cents", "work_ref",
             ],
             "set_savings_goal": ["item_title", "target_cents"],
+            "decide_item_gift": ["gift_id", "decision(accept|decline)", "note"],
             "record_strain_or_rest": ["event_kind", "duration_hours"],
         },
     },
@@ -1717,11 +1730,30 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
             "restock_pantry", "cook_or_brew", "reheat_dish", "consume_dish", "discard_dish",
             "set_hand_slot", "set_subject_contact_posture", "respond_contact", "release_contact",
             "record_npc_knowledge", "revoke_npc_shared_ref", "record_style_migration",
+            "record_relationship_anchor", "revise_relationship_claim",
+            "propose_shared_keepsake", "respond_shared_keepsake",
+            "withdraw_shared_keepsake", "dissolve_shared_keepsake",
         ],
         "core_fields": {
             "restock_pantry": ["ingredient_id", "units_added", "label", "category", "unit_name"],
             "cook_or_brew": ["title", "serving_kind(drink|meal)", "ingredients_used", "portions"],
             "record_npc_knowledge": ["npc_id", "epistemic_basis", "summary"],
+            "revise_relationship_claim": [
+                "domain", "trust_stance", "scope", "reason",
+                "basis([{kind:'shared_material', ref_id}])",
+                "expected_claim_revision(required when revising existing)",
+                "address_dispute", "resolution_note",
+            ],
+            "propose_shared_keepsake": [
+                "gift_id|object_id|keepsake_id", "meaning",
+                "expected_keepsake_revision(required when revising existing)",
+            ],
+            "respond_shared_keepsake": [
+                "keepsake_id", "decision(accept|decline|counter)",
+                "expected_keepsake_revision", "counter_meaning", "note",
+            ],
+            "withdraw_shared_keepsake": ["keepsake_id", "expected_keepsake_revision", "note"],
+            "dissolve_shared_keepsake": ["keepsake_id", "expected_keepsake_revision", "reason"],
         },
     },
     "v04_neighborhood": {
@@ -1830,6 +1862,7 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
                 "exp_op(propose|record_take|resolve|pause_keep_both)",
                 "experiment_id", "title", "question", "take_text", "outcome",
                 "target_work_ref", "divergence_memo_cn",
+                "work_versions({artifact_id,left_version_id,right_version_id}; both already delivered; no snippets)",
             ],
             "save_two_phrasings": [
                 "phrasing_a", "phrasing_b", "chosen(a|b|undecided)",
@@ -1838,11 +1871,17 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
             "teach_scoped_preference": ["scope", "instruction"],
             "draw_tiebreaker_lot": ["option_a", "option_b", "method(window_umbrella|paper_ball)"],
             "tear_tiebreaker_lot": ["lot_id", "preferred_option"],
-            "play_temporary_game": ["game_op", "game_kind", "turn_text"],
+            "play_temporary_game": [
+                "game_op", "game_kind", "turn_text", "nickname",
+                "real_prop_object_id", "prop_label", "rule_summary", "keepsake_title",
+            ],
             "prepare_or_offer_surprise": ["surprise_op", "title", "content"],
             "curate_personal_project": [
-                "op(start|add_field_note|pause_not_feeling_it|resume|share_page)",
+                "op(start|update_plan|add_field_note|add_work_version|add_sound_card|add_walk_observation|pause_not_feeling_it|resume|share_page|withdraw_page)",
                 "project_id", "purpose_cn", "medium_kind", "place_id", "entry_status", "note_cn",
+                "work_version(artifact_id,version_id)", "sound_card(card_id; her own text sound card, reference only)",
+                "walk_observation(route_id,observation_id,journey_seq,stop_index,place_id; a saved walk note, reference only)",
+                "entry_id", "expected_revision", "next_step_cn(empty clears; update_plan does not resume)",
             ],
             "propose_grounded_alternative": [
                 "target_suggestion_cn", "alternative_cn", "grounded_basis_cn",
@@ -1921,7 +1960,7 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
     },
     "v02_agency_depth": {
         "subject_actions": [
-            "record_choice_episode", "record_exposure_satiation", "park_or_resolve_conflict",
+            "record_choice_episode", "record_choice_outcome", "record_exposure_satiation", "park_or_resolve_conflict",
             "record_regret_reflection", "manage_second_order_rule", "manage_open_incubation",
             "offer_low_cost_option", "propose_shared_gentle_rule", "share_incubation_clue",
             "open_bounded_inquiry", "record_inquiry_evidence", "conclude_or_stop_inquiry",
@@ -1935,7 +1974,8 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
             "salvage_work_scrap", "simplify_personal_tool", "record_period_snapshot",
         ],
         "core_fields": {
-            "record_choice_episode": ["domain", "chosen", "options", "choice_mode", "shared"],
+            "record_choice_episode": ["domain", "chosen", "options", "choice_mode", "social_context(alone|with_partner|unknown)", "forgone_cost", "shared"],
+            "record_choice_outcome": ["episode_id", "expected_outcome_revision(0 initially)", "assessment(positive|mixed|negative|uncertain)", "summary_cn", "feedback_stage(before_feedback|after_feedback|unknown; self-report only)", "shared(default false; only with a shared choice)"],
             "record_exposure_satiation": ["domain", "title", "chosen", "intensity", "shared"],
             "park_or_resolve_conflict": ["conflict_op(park|lean|settle)", "title", "side_a", "side_b", "shared"],
             "record_regret_reflection": ["regret_kind", "summary", "has_observable_alternative", "counterfactual_note"],
@@ -2206,7 +2246,9 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
         "subject_actions": [
             "execute_universal_verb", "apply_living_trace", "clear_living_trace",
             "save_personal_routine", "run_personal_routine", "retire_personal_routine",
-            "compose_open_act", "request_loan_extension", "respond_proposed_use",
+            "compose_open_act",
+    "resume_open_act",
+    "abandon_open_act", "request_loan_extension", "respond_proposed_use",
             "preview_placement", "adjust_microzone_comfort",
             "name_personal_corner", "pin_corkboard_card", "unpin_corkboard_card",
             "negotiate_shared_lamp_move", "collect_secondhand_or_reef_curio",
@@ -2219,7 +2261,9 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
             "save_personal_routine": ["title_cn", "steps"],
             "run_personal_routine": ["routine_id"],
             "retire_personal_routine": ["routine_id"],
-            "compose_open_act": ["intent_cn", "steps"],
+            "compose_open_act": ["intent_cn", "steps", "expected_revision", "stop_after_step", "keep_remaining", "share_progress"],
+            "resume_open_act": ["continuation_id", "expected_continuation_revision", "stop_after_step"],
+            "abandon_open_act": ["continuation_id", "expected_continuation_revision"],
             # 借来的东西到期前想多留几天：只顺延归还时间，不牵连好感或关系分。
             "request_loan_extension": ["object_id", "extra_hours", "note_cn"],
             "respond_proposed_use": ["object_id", "decision"],
@@ -2256,12 +2300,17 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
             # Round C1/C2: typed relational micro-acts (carrier posture + pages +
             # live group arrangements + attributed association).
             "MOVE_OBJECT", "PLACE_INSIDE", "ATTACH_NOTE", "TAKE_OBJECT",
-            "ARRANGE_OBJECTS", "NOTE_ASSOCIATION",
+            "ARRANGE_OBJECTS", "NOTE_ASSOCIATION", "USE_OBJECT", "TRANSFER_RESOURCE",
         ],
         "notes_cn": (
+            "compose_open_act 可显式 keep_remaining=true 保存暂停后的剩余步骤，默认私人；share_progress=true 只分享进度摘要。"
+            "断点仅用于本地物件原语；借还和公告投递另有账本，须单独执行，不混入保留计划。"
+            "从 open_act_continuations 读取当前版本后，可 resume_open_act 仅续做剩余部分，或 abandon_open_act 放下；不会撤销实物，也不必强行完成。"
             "compose_open_act 的 steps[].op 除原有 7 个通用原语外，现在也支持 "
+            "USE_OBJECT（按对象声明的 use_profile 通用使用可读物/设备/消耗品，可读返回当前页内容并推进页码，设备切换 modes 并真实扣 resource_left/记冷却）、"
+            "TRANSFER_RESOURCE（同一位置的两个真实物件，匹配resource_key后按amount整数转移有限资源；字段object_id/capability_id为目标，source_object_id/source_capability_id为来源；不自动切换模式或取消冷却）、"
             "SPLIT_MATERIAL（拆分材料）、ASSEMBLE_OR_DETACH_PART（拼装或拆下部件）、"
-            "TRANSCRIBE_TO_PAPER（把文字抄到纸上）、PATCH_OR_REPAIR（补缀或修理）四个"
+            "TRANSCRIBE_TO_PAPER（从实际作品artifact_id/version_id誊写到纸上；可选snapshot_excerpt_cn最多120字且须来自该版本可用400字摘要，不填则取前120字；未核实来源会拒绝，抄下后不随数字原稿变化）、PATCH_OR_REPAIR（补缀或修理）四个"
             "手作/养护原语，以及 BORROW_NEIGHBORHOOD_ITEM（从街角共享架/旧书店借）、"
             "RETURN_BORROWED_ITEM（把借来的东西还回去）、DELIVER_CARD_TO_PUBLIC_BOARD"
             "（把真实卡片送到公共留言板）三个跨圈动作。另有 MOVE_OBJECT/TAKE_OBJECT"
@@ -2569,6 +2618,7 @@ def _prepare_life_update(args: Mapping[str, Any], key: str) -> tuple[str, str, d
             "register_container", "nest_container", "set_container_open_state",
             "propose_copresence", "respond_copresence",
             "switch_copresence_mode", "exit_copresence", "clear_table_dish",
+            "respond_colistening", "end_colistening",
         ):
             body.setdefault("actor", "subject")
         elif sub_action_lower == "take_portion":
@@ -3157,6 +3207,8 @@ _REMOTE_IN_ROOM_LIFE_SUBACTIONS: dict[str, frozenset[str]] = {
         "respond_copresence",
         "switch_copresence_mode",
         "exit_copresence",
+        "respond_colistening",
+        "end_colistening",
         "prepare_table_dish",
         "take_portion",
         "clear_table_dish",
@@ -3777,7 +3829,7 @@ def phone_handler(args: Mapping[str, Any], **kwargs: Any) -> str:
                       "v09_daily_living_act"):
             if action == "phone_life_update" and life_surface == "adult_intimacy" and isinstance(result, Mapping):
                 result = _strip_solo_fields(result)
-            if doc.get("ok") is True and status not in ("applied", "already_applied"):
+            if doc.get("ok") is True and status not in ("applied", "already_applied", "partial"):
                 status = "applied"
             elif doc.get("ok") is not True and status not in ("rejected", "unavailable", "disabled"):
                 if code in (400, 403, 404, 409, 413, 422):
@@ -3864,7 +3916,16 @@ def phone_handler(args: Mapping[str, Any], **kwargs: Any) -> str:
             # 阅读写操作的每一条都是 owner 的话：导入 ≠ 读过，位置 ≠ 理解，页注 ≠ 读懂。
             message = _reading_message(action, status, str(doc.get("reason_code") or ""))
         if action == "phone_life_update":
-            if status == "applied":
+            body_pending = isinstance(result, Mapping) and (
+                result.get("fully_settled") is False
+                or str(result.get("body_sync_status") or "") == "pending_retry"
+            )
+            if status == "partial" or (status in ("applied", "already_applied") and body_pending):
+                message = (
+                    "已提交主体侧 %s 更新（动作已记账，但身体感知同步暂未落盘，"
+                    "已排队等待自动重试，尚未完全完成）。" % life_surface
+                )
+            elif status == "applied":
                 message = "已提交主体侧 %s 更新，实际状态以手机服务快照为准。" % life_surface
             elif status == "already_applied":
                 message = "同一意图此前已在 %s 生效，未重复写入。" % life_surface

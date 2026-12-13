@@ -1347,6 +1347,131 @@ def observed_stay_opportunities(
     } for descriptor, seconds in descriptors]
 
 
+#: Ch.41 §一/§二: 她此刻站的那个地点，露天的家具表面是不是真的还湿着。
+#:
+#: 这条事实**只附着，不裁决**：它给这一轮的停留机会加一句现场提示和一个结构化事实，
+#: 既不新增候选、也不删候选、更不改 target —— 坐不坐仍然是 AG-1 那一轮自己的选择，
+#: 真的坐下去仍然走既有的 ``stay:`` 计划与 ``STAY_AT_OBSERVED_PLACE`` Activity。
+LOCAL_SURFACE_FACT = "local_surface"
+
+
+def local_surface_facts_for_round(
+    *,
+    day_root: Optional[Path | str],
+    observation: Optional[Mapping[str, Any]],
+    now_iso: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """这一轮**当场看得见**的表面事实，来自同一世界的天气记录与世界包。
+
+    三件事同时成立才产出：知道她在哪个地点、那个地点在这个世界包里、这个世界有真实的
+    天气记录。缺任何一件都返回 ``None``（"读不到"绝不等于"那儿是干的"）。
+    """
+
+    if day_root is None or not isinstance(observation, Mapping):
+        return None
+    place = _place_of(observation)
+    if not place:
+        return None
+    try:
+        import local_surface_observation as lso
+    except Exception:  # noqa: BLE001 - 世界脚本目录不在路径上时保持安静
+        return None
+    try:
+        projected = lso.perceived_seat_surfaces(
+            day_root, current_location=place, now_iso=now_iso)
+    except Exception:  # noqa: BLE001 - 观察失败是"没有这条事实"，不是"干"
+        return None
+    if not isinstance(projected, Mapping):
+        return None
+    hint = lso.surface_hint_cn(projected)
+    facts = dict(projected)
+    facts["reason_hint_cn"] = hint
+    return facts
+
+
+def enrich_stay_opportunities_with_local_surface(
+    opportunities: list[dict[str, Any]],
+    *,
+    facts: Optional[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """给这一轮的停留机会挂上现场表面提示；候选数量与 target 一律不动。
+
+    ``reason_hint_cn`` 是既有通道（``autonomous_life_cycle`` 在交给 AG-0 之前会把它摘掉），
+    所以它只是"描述"，不会变成任何契约字段，更不是授权。
+    """
+
+    if not opportunities:
+        return []
+    hint = str((facts or {}).get("reason_hint_cn") or "").strip()
+    place = str((facts or {}).get("location_id") or "").strip()
+    if not hint or not place:
+        return [dict(item) for item in opportunities if isinstance(item, Mapping)]
+    enriched: list[dict[str, Any]] = []
+    for raw in opportunities:
+        if not isinstance(raw, Mapping):
+            continue
+        item = dict(raw)
+        target = str((item.get("target_refs") or [""])[0] or "")
+        parsed = parse_stay_target(target)
+        if parsed is not None and parsed.get("place") == place:
+            item["reason_hint_cn"] = " ".join(hint.split())[:96]
+        enriched.append(item)
+    return enriched
+
+
+def _context_local_surface(raw: Any) -> Optional[dict[str, Any]]:
+    """``daily_life_context`` 里的表面事实块：只保留下面这些字段，条数与长度都封顶。
+
+    ``None`` = 这一轮没有这条事实（不在场 / 地点没有声明的坐处 / 世界没有天气记录），
+    调用方据此让整块缺席，而不是编一个"干的"。
+    """
+
+    if not isinstance(raw, Mapping) or not raw.get("seats"):
+        return None
+    seats: list[dict[str, Any]] = []
+    for item in list(raw.get("seats") or [])[:4]:
+        if not isinstance(item, Mapping):
+            continue
+        object_id = str(item.get("object_id") or "").strip()[:120]
+        if not object_id:
+            continue
+        entry: dict[str, Any] = {
+            "object_id": object_id,
+            "exposure": str(item.get("exposure") or "").strip()[:24] or None,
+            "surface_band": str(item.get("surface_band") or "").strip()[:24] or None,
+            "sitting_affordance": str(item.get("sitting_affordance") or "").strip()[:32] or None,
+        }
+        name = str(item.get("name") or "").strip()
+        if name:
+            entry["name"] = " ".join(name.split())[:40]
+        note = str(item.get("observable_note_cn") or "").strip()
+        if note:
+            entry["note"] = " ".join(note.split())[:120]
+        seats.append(entry)
+    if not seats:
+        return None
+    out: dict[str, Any] = {
+        "place_id": str(raw.get("location_id") or "").strip()[:120] or None,
+        "seats": seats,
+    }
+    weather = str(raw.get("weather") or "").strip()
+    if weather:
+        out["weather"] = weather[:24]
+    observed_at = str(raw.get("observed_at") or "").strip()
+    if observed_at:
+        out["observed_at"] = observed_at[:40]
+    since = None
+    for seat in raw.get("seats") or []:
+        if isinstance(seat, Mapping):
+            basis = seat.get("basis") if isinstance(seat.get("basis"), Mapping) else {}
+            if basis.get("weather_since"):
+                since = str(basis["weather_since"])[:40]
+                break
+    if since:
+        out["weather_since"] = since
+    return out
+
+
 def read_location_catalog(
     environment: Optional[Mapping[str, str]],
     now: Any,
@@ -1503,6 +1628,8 @@ def opportunity_view(
     available_actions: Optional[Mapping[str, Any]] = None,
     purchase_facts: Optional[Mapping[str, Mapping[str, Any]]] = None,
     reason_hints: Optional[Mapping[str, str]] = None,
+    surface_facts_by_place: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    sound_reasons: Optional[Mapping[str, Mapping[str, Any]]] = None,
 ) -> list[dict[str, Any]]:
     """A richer, non-AG-0 view of the same opportunities, for reports and steps.
 
@@ -1707,6 +1834,19 @@ def opportunity_view(
         )
         if isinstance(hint_raw, str) and hint_raw.strip():
             view[-1]["reason_hint_cn"] = " ".join(hint_raw.split())[:96]
+        # Ch.23/41: the structured audible fact (if any) that explains this move.  It is
+        # the author-declared projection only, never the raw summary, and it authorizes
+        # nothing.  ``None`` for every other verb.
+        sound_reason = (
+            (sound_reasons or {}).get(target)
+            if isinstance(sound_reasons, Mapping) else None)
+        if isinstance(sound_reason, Mapping):
+            view[-1]["sound_reason"] = {
+                key: sound_reason.get(key)
+                for key in ("event_id", "event_type", "location_id", "summary",
+                            "valid_from", "valid_until", "source", "action_grant")
+                if sound_reason.get(key) is not None
+            }
         edge_hint_raw = item.get("edge_hint_cn")
         if isinstance(edge_hint_raw, str) and edge_hint_raw.strip():
             view[-1]["edge_hint_cn"] = " ".join(edge_hint_raw.split())[:96]
@@ -1714,6 +1854,18 @@ def opportunity_view(
             view[-1]["ring_tier"] = int(item.get("ring_tier"))
         if item.get("ring_unlocked") is not None:
             view[-1]["ring_unlocked"] = bool(item.get("ring_unlocked"))
+        # Ch.41 §一：这一轮她**站在那儿**才看得见的表面事实。``None`` 表示这轮没有这条
+        # 事实（不在场 / 地点没有声明的坐处 / 世界没有天气记录），不是"那儿是干的"。
+        surface_facts = (
+            (surface_facts_by_place or {}).get(location)
+            if isinstance(surface_facts_by_place, Mapping) else None)
+        if stay is not None and isinstance(surface_facts, Mapping):
+            view[-1][LOCAL_SURFACE_FACT] = {
+                key: surface_facts.get(key)
+                for key in ("location_id", "seats", "weather", "weather_available",
+                            "observed_at", "reason_code", "familiarity")
+                if surface_facts.get(key) is not None
+            } or None
     return view
 
 
@@ -1785,6 +1937,12 @@ MAX_CONTEXT_UNKNOWNS = 8
 #: enlarges it.  Only current, location-relevant facts the World itself projected are kept.
 MAX_AMBIENT_CONTEXT_EVENTS = 3
 AMBIENT_CONTEXT_SOURCE = "world_living_skeleton.observe_world.ambient_events"
+#: An author-declared audible fact is the only ambient text that may explain a MOVE.
+#: The v2 undeclared fallback ("邻处传来无法分辨内容的环境声") names no source and is never
+#: promoted into one.  The bound matches the World's own per-day ambient cap: one reason
+#: per destination, never a second candidate, a score or a forced trip.
+SOUND_REASON_SOURCE = "world_ambient_events.followable_sound_source"
+MAX_SOUND_REASONS = MAX_AMBIENT_CONTEXT_EVENTS
 #: The World's own travel switch (``world_travel_delivery.TRAVEL_FEATURE_ENV``).  It is
 #: written off only for the ambient read, so this background read never realizes an
 #: arrival or writes the World state from the Life process.
@@ -1892,6 +2050,67 @@ def _ambient_row(event: Any) -> Optional[dict[str, Any]]:
         if text:
             row[key] = text
     return row
+
+
+def _ambient_sound_reasons(
+    ambient: Optional[Mapping[str, Any]],
+    *,
+    destinations: Any,
+    environment: Optional[Mapping[str, str]],
+) -> dict[str, dict[str, Any]]:
+    """``{"place:<id>": reason}`` for audible facts that may explain an existing move.
+
+    The World owner has already filtered the events to this round's place and instant.
+    This helper adds one narrow thing: when the package's author explicitly declared what
+    that event sounds like, that audible text can be attached to the MOVE candidate the
+    owner already offers for the same location.  It never adds a candidate, never ranks,
+    never scores and never turns an undeclared narration into a source.
+
+    One reason per destination, in the World owner's own event order; a second sound at
+    the same place is simply not repeated.
+    """
+
+    if not isinstance(ambient, Mapping) or ambient.get("status") != "available":
+        return {}
+    wanted = {str(item) for item in (destinations or ()) if str(item)}
+    if not wanted:
+        return {}
+    try:
+        import world_ambient_events as wae
+    except ImportError:  # pragma: no cover - the World scripts dir is normally on sys.path
+        return {}
+    reasons: dict[str, dict[str, Any]] = {}
+    for row in ambient.get("events") or []:
+        if not isinstance(row, Mapping):
+            continue
+        location_id = str(row.get("location_id") or "").strip()
+        if not location_id or location_id not in wanted:
+            continue
+        target = "place:%s" % location_id
+        if target in reasons:
+            continue
+        try:
+            source = wae.followable_sound_source(row, environment=environment)
+        except Exception:  # noqa: BLE001 - an unreadable declaration is not a source
+            source = None
+        if not isinstance(source, Mapping):
+            continue
+        text = str(source.get("summary") or "").strip()
+        if not text:
+            continue
+        reasons[target] = {
+            "event_id": source.get("event_id"),
+            "event_type": source.get("event_type"),
+            "location_id": location_id,
+            "summary": text,
+            "valid_from": source.get("valid_from"),
+            "valid_until": source.get("valid_until"),
+            "source": SOUND_REASON_SOURCE,
+            "action_grant": False,
+        }
+        if len(reasons) >= MAX_SOUND_REASONS:
+            break
+    return reasons
 
 
 def _object_labels(observation: Mapping[str, Any]) -> dict[str, str]:
@@ -2382,6 +2601,10 @@ def _context_opportunity(
     reason_hint_cn = str(entry.get("reason_hint_cn") or "").strip()
     if reason_hint_cn:
         out["reason_hint_cn"] = reason_hint_cn[:96]
+    # Ch.23/41: the bounded audible fact behind a move reason, as data.  Absent when this
+    # move has no author-declared sound; an undeclared v2 narration never appears here.
+    if isinstance(entry.get("sound_reason"), Mapping):
+        out["sound_reason"] = dict(entry["sound_reason"])
     edge_hint_cn = str(entry.get("edge_hint_cn") or "").strip()
     if edge_hint_cn:
         out["edge_hint_cn"] = edge_hint_cn[:96]
@@ -2551,6 +2774,11 @@ class WorldMoveOpportunityProvider:
         self.last_stay_definition_status: Optional[dict[str, Any]] = None
         #: Stage 1: zero-write life reason hints keyed by opportunity_id & target_ref.
         self.last_move_reason_hints: dict[str, str] = {}
+        #: Ch.41 §一: 这一轮当场看得见的表面事实（同一世界的天气 + 世界包的区域条件）。
+        #: ``None`` = 这轮没有这条事实（不在场 / 地点没有声明的坐处 / 世界没有天气记录）。
+        self.last_local_surface: Optional[dict[str, Any]] = None
+        #: 同一轮读到的 World 环境背景；``daily_life_context`` 复用它，不再读第二次。
+        self.last_ambient_context: Optional[dict[str, Any]] = None
 
     def __call__(self) -> list[dict[str, Any]]:
         return self.observe()
@@ -2560,6 +2788,8 @@ class WorldMoveOpportunityProvider:
 
         # 每一轮重新计算定义层状态；提前返回时保持 None，不沿用上一轮结论。
         self.last_stay_definition_status = None
+        self.last_local_surface = None
+        self.last_ambient_context = None
         wbc = self._world_body_client()
         status = self.client.get_status()
         if status.outcome != wbc.OK or not (status.data or {}).get("ready"):
@@ -2661,6 +2891,19 @@ class WorldMoveOpportunityProvider:
             observed_at=moment,
             valid_for_seconds=self.valid_for_seconds,
         )
+        # Ch.41 §一/§二: 她此刻站的地方，露天家具表面是不是真的还湿着。这条事实只附着在
+        # 这一轮的停留机会上（一句现场提示 + 视图里的结构化字段），既不增加也不删除候选。
+        self.last_local_surface = local_surface_facts_for_round(
+            day_root=self._resolve_day_root_zero_write(),
+            observation=snapshot.data,
+            now_iso=moment,
+        )
+        stay = enrich_stay_opportunities_with_local_surface(
+            stay, facts=self.last_local_surface)
+        surface_facts_by_place = (
+            {str(self.last_local_surface.get("location_id")): self.last_local_surface}
+            if isinstance(self.last_local_surface, Mapping)
+            and self.last_local_surface.get("location_id") else {})
         body = observed_body_action_opportunities(
             snapshot.data,
             available_actions=available_actions,
@@ -2742,11 +2985,54 @@ class WorldMoveOpportunityProvider:
                         reason_hints[str(targets[0])] = hint
         except Exception:  # noqa: BLE001 - enrichment is best-effort and never blocks observe()
             reason_hints = {}
+        # Ch.23/41: the World's own current ambient facts are read once for this round.
+        # When the package's author declared what an event *sounds like*, that audible text
+        # becomes a bounded reason on the MOVE candidate the owner already offers for the
+        # same place.  It is not a new candidate, a score or a forced outing; an undeclared
+        # v2 narration names no source and therefore explains nothing.
+        self.last_ambient_context = self._ambient_context()
+        move_rows = groups[0] if groups else []
+        move_destinations: set[str] = set()
+        for row in move_rows:
+            if not isinstance(row, Mapping):
+                continue
+            targets = row.get("target_refs") or ()
+            if not targets:
+                continue
+            target = str(targets[0])
+            if target.startswith(PLACE_REF_PREFIX):
+                move_destinations.add(target[len(PLACE_REF_PREFIX):])
+        sound_reasons = _ambient_sound_reasons(
+            self.last_ambient_context,
+            destinations=move_destinations,
+            environment=self.environment,
+        )
+        if sound_reasons:
+            move_ids: dict[str, str] = {}
+            for row in move_rows:
+                if not isinstance(row, Mapping):
+                    continue
+                targets = row.get("target_refs") or ()
+                oid = str(row.get("opportunity_id") or "").strip()
+                if targets and oid:
+                    move_ids[str(targets[0])] = oid
+            for target, reason in sound_reasons.items():
+                hint = ("听见%s" % str(reason.get("summary") or "")).strip()[:96]
+                if not hint:
+                    continue
+                # The declared sound is more specific than a generic outing cue, so it
+                # replaces that cue for the *same* destination only.
+                reason_hints[target] = hint
+                oid = move_ids.get(target)
+                if oid:
+                    reason_hints[oid] = hint
         self.last_move_reason_hints = dict(reason_hints)
         self.last_opportunity_view = opportunity_view(
             flat, self.last_catalog, available_actions,
             purchase_facts=self._purchase_facts(),
-            reason_hints=reason_hints)
+            reason_hints=reason_hints,
+            surface_facts_by_place=surface_facts_by_place,
+            sound_reasons=sound_reasons)
         self.last_reason = None
         return flat
 
@@ -3188,9 +3474,20 @@ class WorldMoveOpportunityProvider:
         # v0.6: an *enabled* ambient feature adds the World's own current facts for this place
         # and instant.  Off/unset adds nothing and performs no read, so the old shape (and its
         # cost) is exactly what it was.
-        ambient = self._ambient_context()
+        # A round's ``observe`` already read the World ambient facts; reuse that same read
+        # so the context can never mix two instants.  A caller that assembles the context
+        # without an observation still gets the old single read.
+        ambient = self.last_ambient_context
+        if ambient is None:
+            ambient = self._ambient_context()
         if ambient is not None:
             context["ambient"] = ambient
+        # Ch.41 §一/§二: 她脚下这个地点，露天的家具表面此刻是什么状态。它是**场景事实**
+        # （和 ambient 同一层），不是候选、不是授权、也不是"坐或不坐"的建议；不在场时整块
+        # 缺席，而不是写成"干的"。
+        surface = _context_local_surface(self.last_local_surface)
+        if surface is not None:
+            context["surface"] = surface
         return context
 
 
@@ -3868,6 +4165,9 @@ __all__ = [
     "observed_toggle_fixture_opportunities",
     "observed_purchase_opportunities",
     "observed_stay_opportunities",
+    "enrich_stay_opportunities_with_local_surface",
+    "local_surface_facts_for_round",
+    "LOCAL_SURFACE_FACT",
     "stay_definition_status",
     "stay_definition_status_for",
     "opportunity_view",

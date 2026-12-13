@@ -924,6 +924,38 @@ def _format_sensory_somatic(
     return "- 五感与躯体体感：" + "；".join(parts)
 
 
+def _settled_offline_recovery_summary(v03_clock: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """Use a committed HOST_GAP receipt, never the read view's default report."""
+    if not isinstance(v03_clock, Mapping):
+        return None
+    clocks = v03_clock.get("clocks")
+    clocks = clocks if isinstance(clocks, Mapping) else v03_clock
+    world = clocks.get("world_clock")
+    if not isinstance(world, Mapping):
+        return None
+    receipts = world.get("gap_receipts")
+    if not isinstance(receipts, list):
+        return None
+    for receipt in reversed(receipts):
+        if not isinstance(receipt, Mapping) or receipt.get("kind") != "HOST_GAP":
+            continue
+        report = receipt.get("offline_recovery_report")
+        if receipt.get("host_gap_recorded") is not True or not isinstance(report, Mapping):
+            return None
+        if (
+            report.get("environmental_processes_settled") is not True
+            or report.get("character_activities_paused_at_breakpoint") is not True
+            or type(report.get("fabricated_offline_actions")) is not int
+            or report["fabricated_offline_actions"] != 0
+        ):
+            return None
+        summary = report.get("recovery_summary_cn")
+        if not isinstance(summary, str) or not summary.strip():
+            return None
+        return _one_line_clean(summary, 160)
+    return None
+
+
 def _format_v03_illness_economy_hands(
     *,
     v03_clock: Optional[Mapping[str, Any]],
@@ -932,6 +964,7 @@ def _format_v03_illness_economy_hands(
     stance_doc: Optional[Mapping[str, Any]],
     intimacy_doc: Optional[Mapping[str, Any]],
     tension_doc: Optional[Mapping[str, Any]],
+    copresence_physical: Optional[bool] = None,
 ) -> Optional[str]:
     bits: list[str] = []
 
@@ -1142,7 +1175,10 @@ def _format_v03_illness_economy_hands(
                 or bool(emb.get("in_room"))
                 or (bool(contact) and contact.upper() != "NONE")
             )
-            if present:
+            # The unified ordinary co-presence truth wins over stale embodied fields:
+            # when she is genuinely away / not yet re-confirmed, the partner is not
+            # in the same room even if an old contact block still says so.
+            if present and copresence_physical is not False:
                 bits.append(f"伴侣同屋在场({pres_mode or '同屋'}" + (f",接触:{contact}" if contact and contact.upper() != "NONE" else "") + ")")
         kitchen = v03_social.get("kitchen") if isinstance(v03_social.get("kitchen"), Mapping) else {}
         dishes = kitchen.get("cooked_dishes") if isinstance(kitchen.get("cooked_dishes"), list) else []
@@ -1155,6 +1191,20 @@ def _format_v03_illness_economy_hands(
         elif kitchen.get("active_cooking") or kitchen.get("recent_meal"):
             mtitle = _one_line(kitchen.get("active_cooking") or kitchen.get("recent_meal"), 22)
             bits.append(f"厨房动态:{mtitle}")
+        pending_cleanup = (
+            kitchen.get("pending_cleanup")
+            if isinstance(kitchen.get("pending_cleanup"), Mapping)
+            else {}
+        )
+        try:
+            cleanup_n = int(pending_cleanup.get("dirty_dishes") or 0)
+        except (TypeError, ValueError):
+            cleanup_n = 0
+        cleanup_note = _one_line(pending_cleanup.get("note_cn"), 60) if cleanup_n > 0 else ""
+        if cleanup_note:
+            # Ch.13 §三: leftover dishes are a physical fact she may deal with now or
+            # leave for later - never a failure score, never a reason she may not eat.
+            bits.append(f"待收拾:{cleanup_note}")
         npc_eco = v03_social.get("npc_ecology") if isinstance(v03_social.get("npc_ecology"), Mapping) else {}
         encounters = (
             npc_eco.get("active_facts")
@@ -1197,7 +1247,7 @@ def _format_v03_illness_economy_hands(
             if isinstance(cand, list) and cand:
                 host_gaps = cand
                 break
-    if host_gaps:
+    if host_gaps and not _settled_offline_recovery_summary(v03_clock):
         last_gap = host_gaps[-1] if isinstance(host_gaps[-1], Mapping) else {}
         if last_gap.get("honest_blank", True) is not False:
             bits.append("刚跨过一段离线诚实空白(HOST_GAP)：那段时间没有认知回填，也不假装一直在线")
@@ -1209,7 +1259,7 @@ def _format_v03_illness_economy_hands(
             else {}
         )
         cp_blk = desk_blk.get("copresence") if isinstance(desk_blk.get("copresence"), Mapping) else {}
-        if cp_blk.get("active") is True:
+        if cp_blk.get("active") is True and copresence_physical is not False:
             cp_mode = _one_line(cp_blk.get("mode"), 16)
             bits.append(
                 "正与伴侣在桌边共处一档"
@@ -1711,6 +1761,7 @@ def _format_desk_and_containment(
     blocked_ids: Optional[set[str]] = None,
     barrier: Optional[Mapping[str, Any]] = None,
     include_private: bool = True,
+    copresence_physical: Optional[bool] = None,
 ) -> Optional[str]:
     parts: list[str] = []
 
@@ -1782,15 +1833,64 @@ def _format_desk_and_containment(
         )
         cp = dt.get("copresence") if isinstance(dt.get("copresence"), Mapping) else {}
         cp_mode = str(cp.get("mode") or "off")
-        if cp_mode != "off":
-            end_dt = _parse_iso(cp.get("expected_end_at"))
-            if end_dt is None or now_dt < end_dt:
-                mode_zh = {
-                    "quiet_parallel": "安静并行各干各的",
-                    "focused_do_not_disturb": "专注勿扰",
-                    "break_chat": "桌边歇口气闲聊",
-                }.get(cp_mode, cp_mode)
-                parts.append(f"共在模式:{mode_zh}")
+        end_dt = _parse_iso(cp.get("expected_end_at"))
+        cp_not_expired = (end_dt is None or now_dt < end_dt)
+        if cp_mode != "off" and cp_not_expired and copresence_physical is not False:
+            mode_zh = {
+                "quiet_parallel": "安静并行各干各的",
+                "focused_do_not_disturb": "专注勿扰",
+                "break_chat": "桌边歇口气闲聊",
+            }.get(cp_mode, cp_mode)
+            parts.append(f"共在模式:{mode_zh}")
+
+        raw_cl = cp.get("colistening") if isinstance(cp.get("colistening"), Mapping) else {}
+        cl: Mapping[str, Any] = raw_cl
+        if raw_cl and ("effective_active" not in raw_cl or "source_available" not in raw_cl):
+            # Raw disk state fallback: re-project read-only via owner helper so expiry and
+            # crossmodal source sharing/identity are always enforced before context injection.
+            if day_root is not None:
+                try:
+                    from components.phone import colistening_segments as _cl_helper
+                except ImportError:
+                    _cl_helper = None
+                if _cl_helper is not None:
+                    eff_cp_mode = cp_mode if (cp_mode != "off" and cp_not_expired) else "off"
+                    cl, _ = _cl_helper.project_colistening_block(
+                        day_root,
+                        copresence_raw=cp,
+                        segments_raw=[],
+                        effective_cp_mode=eff_cp_mode,
+                        subject_view=bool(include_private),
+                    )
+                else:
+                    cl = {}
+            else:
+                cl = {}
+
+        cl_status = str(cl.get("status") or "").strip().upper()
+        cl_title = _one_line(cl.get("title_cn"), 20)
+        cl_source_ok = cl.get("source_available") is True
+        if (
+            cl_status == "PENDING"
+            and cl.get("awaiting_actor") == "subject"
+            and cl_source_ok
+            and cl_title
+        ):
+            inv_id = _one_line(cl.get("invitation_id"), 48)
+            parts.append(
+                f"伴侣邀请一起听「{cl_title}」(invitation_id={inv_id}·待自主决定:可用 stance_containment.respond_colistening accept/decline)"
+            )
+        elif (
+            cl_status == "ACTIVE"
+            and cl.get("effective_active") is True
+            and cl_source_ok
+            and cp_not_expired
+            and cl_title
+        ):
+            agr_id = _one_line(cl.get("agreement_id"), 48)
+            parts.append(
+                f"已同意共听「{cl_title}」(agreement_id={agr_id}·仅知晓共在约定与本地已播区间,不代表听懂音频)"
+            )
 
         pa = dt.get("primary_activity") if isinstance(dt.get("primary_activity"), Mapping) else {}
         if pa.get("status") == "ACTIVE" and pa.get("label"):
@@ -1862,7 +1962,11 @@ def _format_desk_and_containment(
 
     if not parts:
         return None
-    return "- 书桌共在与桌面收纳：" + "；".join(parts)
+    # While she is genuinely away (or home but not re-confirmed), the desk facts
+    # remain true but "共在" does not; keep the storage/desk inventory visible
+    # without claiming the two are sitting at it.
+    title = "桌面与收纳" if copresence_physical is False else "书桌共在与桌面收纳"
+    return f"- {title}：" + "；".join(parts)
 
 
 def _stance_lineage_cue(
@@ -3336,6 +3440,14 @@ def _format_v02_v03_epistemic_and_clock_micro(
     """Concise 1-sentence micro-summaries for subjective clock/dwell, SENT_PENDING_ACK!=READ, and PENDING_CLARIFICATION."""
     cues: list[str] = []
 
+    # A recovery receipt describes the environment, not remembered offline activity.
+    recovery_summary = _settled_offline_recovery_summary(v03_clock)
+    if recovery_summary:
+        cues.append(
+            "最近一次离线恢复（环境结算记录，不代表角色亲历或记得停机期间；活动停在断点）："
+            + recovery_summary
+        )
+
     # 1. Subjective time sense (流/滞/织) or life_dwell host-gap return breathing
     subj_lbl = ""
     if isinstance(v03_clock, Mapping):
@@ -3358,7 +3470,7 @@ def _format_v02_v03_epistemic_and_clock_micro(
             ).strip().upper()
             subj_lbl = _SUBJ_TIME_MAP.get(raw_dm, "")
         gaps = life_dwell.get("host_gaps")
-        if isinstance(gaps, list) and gaps:
+        if isinstance(gaps, list) and gaps and not recovery_summary:
             recent_return = True
     if subj_lbl and recent_return:
         cues.append(f"主观时间感「{subj_lbl}」，刚从离线间隙回到在线，呼吸自然衔接")
@@ -4031,10 +4143,6 @@ def _format_high_priority_interactive(
     return "- 即时互动与待回应照料：" + "；".join(cues)
 
 
-#: How long a resolved card-spot suggestion still counts as fresh counter news.
-_SHOPKEEPER_CARD_SPOT_FRESH_HOURS = 72
-
-
 def _short_festival_traces(items: Any) -> str:
     """Compact, honest label for the physical traces a market leaves behind."""
     labels: list[str] = []
@@ -4384,6 +4492,428 @@ def _read_scoped_preferences_for_active_scope_zero_write(
     return matched
 
 
+# Home ground is not an outing: standing at home/porch/yard stays silent so the
+# Wave 8 calm-silence gate is preserved.
+_V04_HOME_GROUND_PLACE_IDS = frozenset({"", "home", "porch", "yard"})
+
+
+def _v04_place_label(v04_nb: Optional[Mapping[str, Any]], place_id: Any) -> str:
+    """Read-only honest display label for one place id (never a whole places table).
+
+    Prefers ``v04_nb["places"][pid]["name"]`` (tail after ``·`` so a long
+    "步行街区 · 街角旧书店" reduces to "街角旧书店") and falls back to the raw
+    place id when the neighborhood doc carries no name.  Touches no disk.
+    """
+
+    pid = str(place_id or "").strip()
+    if not pid:
+        return ""
+    name: Any = None
+    try:
+        places = v04_nb.get("places") if isinstance(v04_nb, Mapping) else None
+        row = places.get(pid) if isinstance(places, Mapping) else None
+        if isinstance(row, Mapping):
+            name = row.get("name")
+    except Exception:  # noqa: BLE001 - a malformed doc must not raise into chat
+        name = None
+    label = _one_line(name, 24)
+    if not label:
+        return _one_line(pid, 18)
+    if "·" in label:
+        label = label.split("·")[-1].strip() or label
+    return _one_line(label, 18)
+
+
+def _v04_card_label(v04_nb: Optional[Mapping[str, Any]], card_id: str) -> str:
+    """Read-only human label for a craft card: its title, else the raw id."""
+    cid = _one_line(card_id, 16)
+    if not cid:
+        return ""
+    title: Any = None
+    try:
+        bench = v04_nb.get("craft_bench") if isinstance(v04_nb, Mapping) else None
+        # Projection spells it ``cards_by_id``; a raw state file keeps ``cards``.
+        cards = None
+        if isinstance(bench, Mapping):
+            for key in ("cards_by_id", "cards"):
+                if isinstance(bench.get(key), Mapping):
+                    cards = bench[key]
+                    break
+        row = cards.get(cid) if isinstance(cards, Mapping) else None
+        if isinstance(row, Mapping):
+            title = row.get("title")
+    except Exception:  # noqa: BLE001 - malformed doc must not raise into chat
+        title = None
+    return _one_line(title, 16) or cid
+
+
+def _v04_bookstore_counter_open(
+    v04_nb: Optional[Mapping[str, Any]], now_dt: Optional[datetime] = None
+) -> bool:
+    """Read-only: is the bookstore open (counter attended) at ``now_dt``?
+
+    Prefers the neighborhood doc's own ``places.bookstore.is_open_now``; a raw
+    state file carries only the declared ``open_window`` (``"10:00-19:00"``), read
+    the same way the owner does -- hours of the instant as given.  Missing or
+    unparsable data stays open, because the caller already proved the body is
+    standing there and this only screens against a shut counter.
+    """
+    try:
+        places = v04_nb.get("places") if isinstance(v04_nb, Mapping) else None
+        row = places.get("bookstore") if isinstance(places, Mapping) else None
+        if not isinstance(row, Mapping):
+            return True
+        if "is_open_now" in row:
+            return bool(row.get("is_open_now"))
+        window = str(row.get("open_window") or "").strip()
+        if not window or now_dt is None or "-" not in window:
+            return True
+        start_raw, end_raw = window.split("-", 1)
+        start_h, start_m = (int(x) for x in start_raw.strip().split(":"))
+        end_h, end_m = (int(x) for x in end_raw.strip().split(":"))
+        cur = now_dt.hour * 60 + now_dt.minute
+        return start_h * 60 + start_m <= cur < end_h * 60 + end_m
+    except Exception:  # noqa: BLE001 - malformed doc must not raise into chat
+        return True
+
+
+def _v04_subject_at_shop_counter(v04_nb: Optional[Mapping[str, Any]]) -> bool:
+    """Read-only: is the subject physically standing at the bookstore counter?
+
+    Ch.26 §七 / Ch.42 §五: a resolved card-spot suggestion is a *world* fact; the
+    role only learns it first-hand -- seeing the display or hearing the shopkeeper
+    at the counter.  Reading it from a distance would hand her an outcome she
+    never witnessed, so every such line is gated on the real
+    ``journey.current_place_id``.  Absent/ambiguous journey data stays closed.
+    """
+    try:
+        journey = v04_nb.get("journey") if isinstance(v04_nb, Mapping) else None
+        if not isinstance(journey, Mapping):
+            return False
+        place = str(journey.get("current_place_id") or "").strip().lower()
+        state = str(journey.get("state") or "").strip().lower()
+    except Exception:  # noqa: BLE001 - malformed doc must never raise into chat
+        return False
+    if place != "bookstore":
+        return False
+    return state in ("", "at_place", "arrived")
+
+
+def _v04_plant_rows(v04_nb: Optional[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The pot mappings the v0.4 context formatter may read (deduplicated by identity)."""
+
+    rows: list[Mapping[str, Any]] = []
+    seen: set[int] = set()
+
+    def _add(raw: Any) -> None:
+        if isinstance(raw, Mapping):
+            if id(raw) not in seen:
+                seen.add(id(raw))
+                rows.append(raw)
+        elif isinstance(raw, list):
+            for item in raw:
+                _add(item)
+
+    if not isinstance(v04_nb, Mapping):
+        return rows
+    _add(v04_nb.get("plant_lifecycle"))
+    _add(v04_nb.get("potted_plant"))
+    # A raw disk state has no ``courtyard`` wrapper; the formatter then reads the
+    # top-level mapping, so the visibility pass must see the same rows.
+    plants_top = v04_nb.get("plants")
+    if isinstance(plants_top, Mapping):
+        for item in plants_top.values():
+            _add(item)
+    else:
+        _add(plants_top)
+    cy = v04_nb.get("courtyard")
+    if isinstance(cy, Mapping):
+        _add(cy.get("plant_lifecycle"))
+        _add(cy.get("potted_plant"))
+        plants = cy.get("plants")
+        if isinstance(plants, Mapping):
+            for item in plants.values():
+                _add(item)
+        else:
+            _add(plants)
+    return rows
+
+
+def _v04_plant_observable_from_here(
+    v04_nb: Optional[Mapping[str, Any]],
+    *,
+    day_root: Optional[Path] = None,
+    now_iso: Optional[str] = None,
+) -> bool:
+    """Whether the home pot is in front of her right now -- zero-write.
+
+    Reuses the owner's own visibility rule instead of inventing a second one:
+
+    * when a *subject-view* projection already carries ``observable_from_here``
+      (phone service up) that flag is authoritative; a partner-view projection is
+      rebuilt here because its flag is the partner's, not hers;
+    * on the phone-down disk fallback, re-project the same root through the
+      owner's ``project_v04_neighborhood(..., has_subject_capability=True)`` so the
+      canonical world-location remap and the household care ring are both applied
+      exactly as the owner applies them;
+    * only if that projection is unavailable does the in-memory
+      ``household_care_scope`` (the field the owner itself uses to null the pot)
+      speak, and unreadable/undecidable data stays **not observable** (unknown),
+      never asserted as a current fact just because the world knows it.
+    """
+
+    if not isinstance(v04_nb, Mapping):
+        return False
+    rows = _v04_plant_rows(v04_nb)
+    # A partner/operator projection carries the *partner's* full view, not hers;
+    # its flag must not be trusted for the embodied turn context.
+    perspective = str(v04_nb.get("perspective") or "").strip().lower()
+    subject_perspective = perspective in ("", "her_private", "subject")
+    explicit = [row.get("observable_from_here") for row in rows if "observable_from_here" in row]
+    if explicit and subject_perspective:
+        return all(flag is not False for flag in explicit)
+    try:
+        from components.world.scripts import v04_neighborhood_living as _v04_owner
+    except Exception:  # noqa: BLE001 - never raise into chat; unknown stays invisible
+        return False
+    if day_root is not None:
+        try:
+            projected = _v04_owner.project_v04_neighborhood(
+                Path(day_root),
+                has_subject_capability=True,
+                now_iso=now_iso,
+            )
+            data = projected.get("data") if isinstance(projected, Mapping) else None
+            plant = data.get("potted_plant") if isinstance(data, Mapping) else None
+            if isinstance(plant, Mapping) and "observable_from_here" in plant:
+                return bool(plant.get("observable_from_here"))
+        except Exception:  # noqa: BLE001 - fall through to the in-memory rule
+            pass
+    try:
+        return bool(_v04_owner.household_care_scope(v04_nb).get("reachable"))
+    except Exception:  # noqa: BLE001 - never raise into chat; unknown stays invisible
+        return False
+
+
+def _occlude_v04_plant_observation(
+    v04_nb: Optional[Mapping[str, Any]],
+    *,
+    day_root: Optional[Path] = None,
+    now_iso: Optional[str] = None,
+) -> Optional[Mapping[str, Any]]:
+    """In-memory-only: drop the away plant's live state from *her* context.
+
+    The world truth stays untouched on disk (the same pot still wilts in the
+    yard), and partner/operator views, public notices and every other place fact
+    are left alone.  Only the mapping handed to the chat formatter is reduced:
+    hydration, stage, seasonal state, leaf count, new-leaf/water milestones and
+    just-watered receipts are cleared, and ``observable_from_here`` is set False.
+    Back in the household ring the next read returns the real observation again.
+    """
+
+    if not isinstance(v04_nb, Mapping):
+        return v04_nb
+    if _v04_plant_observable_from_here(v04_nb, day_root=day_root, now_iso=now_iso):
+        return v04_nb
+    for row in _v04_plant_rows(v04_nb):
+        if not isinstance(row, dict):
+            continue
+        row.update(
+            {
+                "observable_from_here": False,
+                "hydration": None,
+                "stage": None,
+                "seasonal_state": None,
+                "leaf_count": None,
+                "new_leaf_note_cn": "",
+                "recovery_note_cn": "",
+                "public_care_note_cn": "",
+                "last_new_leaf_at": None,
+                "last_watered_at": None,
+                "last_water_receipt": {},
+            }
+        )
+    return v04_nb
+
+
+def _v04_cloth_rows(v04_nb: Optional[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Every cloth mapping the v0.4 context formatter may read (dedup by identity)."""
+
+    rows: list[Mapping[str, Any]] = []
+    seen: set[int] = set()
+
+    def _add(raw: Any) -> None:
+        if isinstance(raw, Mapping):
+            items = raw.get("items")
+            if isinstance(items, list):
+                for item in items:
+                    _add(item)
+                return
+            if id(raw) not in seen:
+                seen.add(id(raw))
+                rows.append(raw)
+        elif isinstance(raw, list):
+            for item in raw:
+                _add(item)
+
+    if not isinstance(v04_nb, Mapping):
+        return rows
+    # A raw disk state has no ``courtyard`` wrapper; the formatter reads the
+    # top-level mapping first, so the visibility pass must see the same rows.
+    _add(v04_nb.get("drying_items"))
+    cy = v04_nb.get("courtyard")
+    if isinstance(cy, Mapping):
+        for key in ("drying_rack", "drying_cloths", "drying_items"):
+            _add(cy.get(key))
+    return rows
+
+
+def _v04_cloth_observable_from_here(
+    v04_nb: Optional[Mapping[str, Any]],
+    *,
+    day_root: Optional[Path] = None,
+    now_iso: Optional[str] = None,
+) -> bool:
+    """Whether the home drying cloth is in front of her right now -- zero-write.
+
+    Same rule as the pot (Ch.41 §五 / Ch.43 §四): a subject projection's own
+    ``observable_from_here`` is authoritative; otherwise the owner's
+    ``household_care_scope`` over the journey anchor speaks, and undecidable data
+    stays **not observable** rather than asserting the world's live moisture.
+    A cloth carried in ``hand_bag`` travels with her and is never occluded.
+    """
+
+    if not isinstance(v04_nb, Mapping):
+        return False
+    rows = _v04_cloth_rows(v04_nb)
+    if rows and all(
+        str(row.get("support_id") or row.get("spot_id") or "").strip().lower()
+        == "hand_bag"
+        for row in rows
+    ):
+        return True
+    perspective = str(v04_nb.get("perspective") or "").strip().lower()
+    subject_perspective = perspective in ("", "her_private", "subject")
+    explicit = [
+        row.get("observable_from_here")
+        for row in rows
+        if "observable_from_here" in row
+    ]
+    if explicit and subject_perspective:
+        return all(flag is not False for flag in explicit)
+    try:
+        from components.world.scripts import v04_neighborhood_living as _v04_owner
+    except Exception:  # noqa: BLE001 - never raise into chat; unknown stays invisible
+        return False
+    if day_root is not None:
+        try:
+            projected = _v04_owner.project_v04_neighborhood(
+                Path(day_root),
+                has_subject_capability=True,
+                now_iso=now_iso,
+            )
+            data = projected.get("data") if isinstance(projected, Mapping) else None
+            if isinstance(data, Mapping):
+                flags = [
+                    row.get("observable_from_here")
+                    for row in _v04_cloth_rows(data)
+                    if "observable_from_here" in row
+                ]
+                if flags:
+                    return all(flag is not False for flag in flags)
+        except Exception:  # noqa: BLE001 - fall through to the in-memory rule
+            pass
+    try:
+        return bool(_v04_owner.household_care_scope(v04_nb).get("reachable"))
+    except Exception:  # noqa: BLE001 - never raise into chat; unknown stays invisible
+        return False
+
+
+def _occlude_v04_cloth_observation(
+    v04_nb: Optional[Mapping[str, Any]],
+    *,
+    day_root: Optional[Path] = None,
+    now_iso: Optional[str] = None,
+) -> Optional[Mapping[str, Any]]:
+    """In-memory-only: drop an away home cloth's live state from *her* context.
+
+    The world truth stays untouched on disk, and a cloth in ``hand_bag`` keeps
+    travelling with her.  Back in the household ring the next read returns the
+    real observation; with no readable journey fact nothing is guessed and the
+    legacy shape keeps its old semantics.
+    """
+
+    if not isinstance(v04_nb, Mapping):
+        return v04_nb
+    if _v04_cloth_observable_from_here(v04_nb, day_root=day_root, now_iso=now_iso):
+        return v04_nb
+    for row in _v04_cloth_rows(v04_nb):
+        if not isinstance(row, dict):
+            continue
+        if (
+            str(row.get("support_id") or row.get("spot_id") or "").strip().lower()
+            == "hand_bag"
+        ):
+            continue
+        row.update(
+            {
+                "observable_from_here": False,
+                "state": None,
+                "status": None,
+                "moisture": None,
+                "moisture_band": None,
+                "hourly_moisture_rate": None,
+                "sleeping_dry": None,
+                "dried_at": None,
+            }
+        )
+    return v04_nb
+
+
+def _v04_admin_world_edit_bits(v04_ep: Optional[Mapping[str, Any]]) -> list[str]:
+    """Project recent v0.4 admin world edits as attributed, bounded world facts.
+
+    ``recorded_by`` keeps the author of each stored edit.  A partner-authored row
+    is explicitly a world change made without the subject's prior consent
+    (``subject_prior_consent_fabricated`` is false), never her agreement or a
+    stance.  ``subject_opinion_cn`` is only surfaced when that same row is
+    attributed to the subject, which is the only side the v0.4 owner lets write
+    it.  Two rows at most keep the ordinary context line bounded.
+    """
+    if not isinstance(v04_ep, Mapping):
+        return []
+    rows = v04_ep.get("admin_world_edits")
+    if not isinstance(rows, list):
+        return []
+    bits: list[str] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        summary = _one_line_clean(row.get("change_summary_cn"), 30)
+        if not summary:
+            continue
+        author = str(row.get("recorded_by") or "").strip().lower()
+        if author == "partner":
+            caveat = (
+                "事先没有你的同意"
+                if row.get("subject_prior_consent_fabricated") is False
+                else "不等于你同意"
+            )
+            bits.append(f"伴侣改了世界:「{summary}」({caveat})")
+        elif author == "subject":
+            line = f"你自己改了世界:「{summary}」"
+            opinion = _one_line_clean(row.get("subject_opinion_cn"), 30)
+            if opinion:
+                line += f",你当时说:「{opinion}」"
+            bits.append(line)
+        else:
+            who = _one_line_clean(author, 12) or "记录人不明"
+            bits.append(f"世界被改动(记录人:{who}):「{summary}」")
+        if len(bits) >= 2:
+            break
+    return bits
+
+
 def _format_v04_neighborhood_and_elastic(
     *,
     v04_nb: Optional[Mapping[str, Any]],
@@ -4401,8 +4931,10 @@ def _format_v04_neighborhood_and_elastic(
 
     Ch.26: the living shopkeeper only ever surfaces *non-default* salience -- an
     unverified secondhand rumor (attributed, never a confirmed roadblock) or a
-    recently resolved card-spot suggestion.  A quiet ``current_task`` rotation by
-    itself emits nothing, so calm rooms keep the Wave 8 zero-char silence gate.
+    recently resolved card-spot suggestion, and the latter *only while she is
+    standing at that counter* (a world fact she learns first-hand, never from a
+    distance).  A quiet ``current_task`` rotation by itself emits nothing, so
+    calm rooms keep the Wave 8 zero-char silence gate.
 
     Ch.50 §五: one recently paired page of *mutually shared* annotations renders
     side by side -- never a comprehension/affinity score.  Ch.52 §五: a kept
@@ -4413,6 +4945,11 @@ def _format_v04_neighborhood_and_elastic(
     """
 
     bits: list[str] = []
+
+    # Ch.45 §五: a recent admin/world edit is an attributed world fact, not the
+    # subject's consent.  It leads the v0.4 line so ordinary context keeps it
+    # under the bit cap; a quiet state contributes zero chars.
+    bits.extend(_v04_admin_world_edit_bits(v04_ep))
 
     if isinstance(v04_nb, Mapping):
         # 1. Environment (and legacy weather_and_ground / weather)
@@ -4486,6 +5023,9 @@ def _format_v04_neighborhood_and_elastic(
             or jny.get("to"),
             16,
         )
+        # A raw place id (e.g. ``bookstore``) must not leak into chat wording; the
+        # existing phrasing stays, only the target's name is made human-readable.
+        target_place = _v04_place_label(v04_nb, target_place) or target_place
         paused_node = _one_line(oc.get("paused_at_node") or jny.get("paused_at_node"), 16)
         turning_back = bool(oc.get("is_turning_back") or jny.get("is_turning_back"))
         halt_reason = _one_line(oc.get("halt_reason") or jny.get("halt_reason"), 20)
@@ -4500,6 +5040,14 @@ def _format_v04_neighborhood_and_elastic(
             bits.append(f"路线受阻:{halt_reason or blocked_route}")
         elif target_place and (j_st in ("in_transit", "active", "walking", "en_route", "moving") or oc.get("target_place_id")):
             bits.append(f"在途往:{target_place}")
+        elif j_st in ("arrived", "at_place"):
+            # Already there (or standing somewhere away from home): say where, from
+            # ``current_place_id`` only -- never inferred from a clock or an ETA.
+            here_pid = str(jny.get("current_place_id") or "").strip()
+            if here_pid not in _V04_HOME_GROUND_PLACE_IDS:
+                here_lbl = _v04_place_label(v04_nb, here_pid)
+                if here_lbl:
+                    bits.append(f"身在:{here_lbl}")
 
         # 2.5 Ch.41 §五: missable street-corner seasonal market.  The market is
         #     never turned into a shared memory: an ended one surfaces as real
@@ -4554,6 +5102,10 @@ def _format_v04_neighborhood_and_elastic(
         if isinstance(cloths, list):
             for cl in cloths:
                 if isinstance(cl, Mapping):
+                    # A subject projection marks a cloth she cannot see from here;
+                    # the same flag is set by the fallback occlusion below.
+                    if cl.get("observable_from_here") is False:
+                        continue
                     c_st = str(cl.get("state") or cl.get("status") or "").strip().lower()
                     if c_st and c_st not in ("collected", "stored", "none"):
                         lbl = _one_line(cl.get("label") or cl.get("title") or "布巾", 12)
@@ -4580,6 +5132,10 @@ def _format_v04_neighborhood_and_elastic(
 
         plant_notes: list[str] = []
         for pl in plant_candidates:
+            # A subject projection marks a pot she cannot see from here; the same
+            # flag is set by the fallback occlusion above.  Never render it as now.
+            if pl.get("observable_from_here") is False:
+                continue
             hyd_raw = pl.get("hydration")
             stage_str = str(pl.get("stage") or "").strip().lower()
             hyd_str = str(hyd_raw if hyd_raw is not None else (pl.get("state") or pl.get("moisture") or "")).strip().lower()
@@ -4657,6 +5213,9 @@ def _format_v04_neighborhood_and_elastic(
         )
         if shop_life:
             shop_bits: list[str] = []
+            at_counter = _v04_subject_at_shop_counter(
+                v04_nb
+            ) and _v04_bookstore_counter_open(v04_nb, now_dt)
             for rumor in (shop_life.get("heard_rumors") or [])[-2:]:
                 if not isinstance(rumor, Mapping):
                     continue
@@ -4674,22 +5233,24 @@ def _format_v04_neighborhood_and_elastic(
             for sug in (shop_life.get("card_spot_suggestions") or [])[-2:]:
                 if not isinstance(sug, Mapping):
                     continue
+                card_id = _v04_card_label(v04_nb, str(sug.get("card_id") or ""))
+                if not card_id:
+                    continue
+                if not at_counter:
+                    # Away from the counter she only keeps what she was actually
+                    # told there (``ask_card_spot``); the world's newer decision
+                    # stays unknown to her until she asks again.
+                    learned = str(sug.get("subject_learned_status") or "").strip().lower()
+                    if learned not in ("adopted", "relocated"):
+                        continue
+                    learned_cn = "已摆" if learned == "adopted" else "店主另挪"
+                    shop_bits.append(f"书店卡片:{card_id}({learned_cn}·柜台问过)")
+                    continue
                 status = str(sug.get("status") or "").strip().lower()
                 if status not in ("adopted", "relocated"):
                     continue
-                resolved_dt = _parse_iso(sug.get("resolved_at"))
-                if now_dt is not None and resolved_dt is not None:
-                    try:
-                        stale = (now_dt - resolved_dt).total_seconds() > (
-                            _SHOPKEEPER_CARD_SPOT_FRESH_HOURS * 3600
-                        )
-                    except TypeError:  # naive/aware mismatch: never hide real news
-                        stale = False
-                    if stale:
-                        continue
-                card_id = _one_line(sug.get("card_id"), 16)
-                if not card_id:
-                    continue
+                # No freshness cutoff here: the display is physically in front of
+                # her, so coming back days later must still show what is there.
                 status_cn = "已摆" if status == "adopted" else "店主另挪"
                 shop_bits.append(f"书店卡片:{card_id}({status_cn})")
             # The task line is only a side note to real counter news, never a cue itself.
@@ -4888,7 +5449,7 @@ def _format_v04_neighborhood_and_elastic(
         exps = v04_ep.get("experiments")
         if isinstance(exps, list):
             for ex in exps:
-                if isinstance(ex, Mapping):
+                if isinstance(ex, Mapping) and "work_versions" not in ex:
                     ex_st = str(ex.get("status") or "").strip().lower()
                     if ex_st in ("proposed", "active", "trying", "running"):
                         ex_t = _one_line(ex.get("title") or ex.get("proposal"), 16)
@@ -4991,13 +5552,14 @@ def _format_v04_neighborhood_and_elastic(
                 row
                 for row in (v04_ep.get("experiments") or [])
                 if isinstance(row, Mapping)
+                and "work_versions" not in row
                 and str(row.get("status") or "") == "kept_both_unreplaced"
             ]
             if not divergence_rows:
                 ubd = v04_ep.get("unresolved_bound_divergences")
                 if isinstance(ubd, Mapping) and isinstance(ubd.get("rows"), list):
                     divergence_rows = [
-                        row for row in ubd["rows"] if isinstance(row, Mapping)
+                        row for row in ubd["rows"] if isinstance(row, Mapping) and "work_versions" not in row
                     ]
             for exp in divergence_rows:
                 work_ref = str(exp.get("target_work_ref") or "").strip()
@@ -5030,6 +5592,7 @@ def _format_v04_project_reentry_micro(
     blocked_ids: Optional[set[str]] = None,
     barrier: Optional[Mapping[str, Any]] = None,
     suppress_indoor_posture: bool = False,
+    npc_present: bool = False,
 ) -> Optional[str]:
     """Ch.45 §三/§六: room + body first, optional active project, scoped failures only.
 
@@ -5131,6 +5694,21 @@ def _format_v04_project_reentry_micro(
             f"手上项目:「{purpose}」" + (f"，想起就做一点：{next_step}" if next_step else "，做不做都行")
         )
 
+    if root is not None and not npc_present:
+        try:
+            from components.world.scripts import v08_universal_matter as matter_owner
+            pending = matter_owner.read_open_act_continuations_zero_write(root, actor_side="subject")
+            for row in pending:
+                if row.get("status") != "paused" or _entry_hits_forget_barrier(row, eff_blocked, barrier=barrier):
+                    continue
+                title = _one_line(row.get("intent_cn"), 28)
+                if title:
+                    bits.append(f"有一件事留在断点：「{title}」已做{row['steps_completed']}/{row['steps_total']}步；"
+                                "想继续可先用手机v08_living_traces查看剩余步骤并重新检查，也可以放下")
+                    break
+        except Exception:
+            pass  # An unreadable owner never becomes a claim about pending work.
+
     if root is not None:
         cooldowns = _read_json_readonly(root / "life" / "v02_v03_intent_cooldowns.json")
         if isinstance(cooldowns, Mapping) and isinstance(cooldowns.get("cooldowns"), Mapping):
@@ -5151,6 +5729,78 @@ def _format_v04_project_reentry_micro(
     if not bits:
         return None
     return "- 项目与回到当下：" + "；".join(bits[:5])
+
+
+def _format_situational_capability_micro(
+    *,
+    root: Optional[Path],
+    include_private: bool,
+    now_dt: datetime,
+    blocked_ids: Optional[set[str]] = None,
+    barrier: Optional[Mapping[str, Any]] = None,
+) -> Optional[str]:
+    """Ch.45: surface "what she can / can't do here" from the existing projection.
+
+    Only the projection's owner-backed ``can_do_here`` / ``cannot_do_here`` rows
+    reach the prompt.  Unknown stays unknown, the raw internal category code is
+    never printed, and hidden / private matter is withheld by the caller's policy
+    plus the same Forget barrier used elsewhere in this renderer.
+    """
+
+    if not include_private or root is None:
+        return None
+    if isinstance(barrier, Mapping) and barrier.get("fail_closed"):
+        return None
+    try:
+        from components.life.scripts.v02_v03_daily_loop_bridge import (
+            project_situational_capability_awareness_zero_write as _project,
+        )
+    except Exception:
+        try:
+            from v02_v03_daily_loop_bridge import (  # type: ignore[no-redef]
+                project_situational_capability_awareness_zero_write as _project,
+            )
+        except Exception:
+            return None
+    try:
+        aware = _project(
+            root,
+            now_iso=now_dt.isoformat(),
+            blocked_ids=set(blocked_ids or ()),
+            barrier=barrier if isinstance(barrier, Mapping) else None,
+        )
+    except Exception:
+        return None
+    if not isinstance(aware, Mapping) or aware.get("silent") is True:
+        return None
+
+    can_bits: list[str] = []
+    for row in aware.get("can_do_here") or ():
+        if not isinstance(row, Mapping):
+            continue
+        phrase = _one_line(row.get("capability_cn"), 40)
+        if phrase and phrase not in can_bits:
+            can_bits.append(phrase)
+    cannot_bits: list[str] = []
+    for row in aware.get("cannot_do_here") or ():
+        if not isinstance(row, Mapping):
+            continue
+        category = str(row.get("category") or "").strip()
+        phrase = _one_line(row.get("capability_cn"), 40)
+        # The projection falls back to a raw category code; never put that in the prompt.
+        if not phrase or not category or phrase == f"暂时做不了的：{category}":
+            continue
+        if phrase not in cannot_bits:
+            cannot_bits.append(phrase)
+
+    parts: list[str] = []
+    if can_bits:
+        parts.append("眼下做得到：" + "、".join(can_bits[:2]))
+    if cannot_bits:
+        parts.append("眼下做不到：" + "、".join(cannot_bits[:2]))
+    if not parts:
+        return None
+    return "- 此刻能做与做不到：" + "；".join(parts)
 
 
 def _read_v02_honest_signals_zero_write(
@@ -5653,6 +6303,22 @@ def _format_v02_deep_surfaces(
                     sat_domains.append(dom)
         if sat_domains:
             bits.append("近期看腻歇息:" + "、".join(sat_domains[:2]))
+
+        outcome_notes = []
+        for episode in agency_doc.get("choice_episodes") or []:
+            if not isinstance(episode, Mapping):
+                continue
+            outcome = episode.get("outcome")
+            if not isinstance(outcome, Mapping):
+                continue
+            if not include_private_ad and not (episode.get("shared") is True and outcome.get("shared") is True):
+                continue
+            label = {"positive": "满意", "mixed": "感受复杂", "negative": "不满意", "uncertain": "还不确定"}.get(outcome.get("assessment"), "还不确定")
+            outcome_notes.append(_one_line(episode.get("chosen"), 24) + "：" + label + "，" + _one_line(outcome.get("summary_cn"), 60))
+            if len(outcome_notes) == 2:
+                break
+        if outcome_notes:
+            bits.append("选择后的自述（非客观测量）:" + "；".join(outcome_notes))
 
         rule_titles: list[str] = []
         for rl in (agency_doc.get("second_order_rules") or []):
@@ -8732,12 +9398,96 @@ def _v08_matter_staging_corner_cue(
     return "暂放角放着%d件" % occupied
 
 
+def _v08_matter_general_use_cue(
+    matter_space: Optional[Mapping[str, Any]],
+    *,
+    include_private: bool,
+    incoming_text: str = "",
+) -> str:
+    """Zero-write summary of active declarative readable/device use states."""
+    if not isinstance(matter_space, Mapping):
+        return ""
+    raw_objs = matter_space.get("objects")
+    if not isinstance(raw_objs, list):
+        return ""
+    query = str(incoming_text or "").strip()
+    ordered_objs = sorted(
+        (obj for obj in raw_objs if isinstance(obj, Mapping)),
+        key=lambda obj: (
+            0
+            if (
+                query
+                and str(obj.get("label_cn") or obj.get("object_id") or "").strip()
+                and str(obj.get("label_cn") or obj.get("object_id") or "").strip() in query
+            )
+            else 1
+        ),
+    )
+    snippets: list[str] = []
+    for obj in ordered_objs:
+        if not include_private and str(obj.get("visibility") or "shared") == "private":
+            continue
+        up = obj.get("use_profile")
+        us = obj.get("use_state")
+        if not isinstance(up, Mapping) or not isinstance(us, Mapping):
+            continue
+        by_cap = us.get("by_capability")
+        if not isinstance(by_cap, Mapping):
+            continue
+        label = str(obj.get("label_cn") or obj.get("object_id") or "")[:18]
+        if not label:
+            continue
+        private_tag = (
+            "[未向伴侣公开·勿顺嘴说漏] "
+            if include_private and str(obj.get("visibility") or "shared") == "private"
+            else ""
+        )
+        for cap in up.get("capabilities") or ():
+            if not isinstance(cap, Mapping):
+                continue
+            cid = str(cap.get("capability_id") or "")
+            kind = str(cap.get("kind") or "")
+            st = by_cap.get(cid)
+            if not isinstance(st, Mapping):
+                continue
+            availability = cap.get("availability") or {}
+            if availability.get("available") is False:
+                snippets.append(f"{private_tag}{label}当前不能{cap.get('label_cn') or '使用这项用途'}：{str(availability.get('message_cn') or '')[:100]}")
+                if len(snippets) >= 4:
+                    return "；".join(snippets)
+            if kind == "readable":
+                if cap.get("requires_light") is True:
+                    light_text = {"dim": "此处光线偏暗，需先照明", "glare": "此处反光刺眼，需先调整光线",
+                                  "unknown": "此处照明尚不明确"}.get(obj.get("local_light"))
+                    if light_text:
+                        snippets.append(f"{private_tag}{label}：{light_text}")
+                cur_p = int(st.get("current_page") or 0)
+                tot_p = int(st.get("total_pages") or 0)
+                if cur_p >= 1 and tot_p >= 1:
+                    snippets.append(f"{private_tag}{label}读到第{cur_p}/{tot_p}页")
+            elif kind == "device":
+                if st.get("timer_status") == "running":
+                    snippets.append(f"{private_tag}{label}定时运行，到{str(st.get('mode_deadline_at') or '')[11:16]}自动回到{st.get('timer_next_mode') or '停用档'}（设备变化，不代表做完活动）")
+                elif st.get("last_auto_transition_at"):
+                    snippets.append(f"{private_tag}{label}已到时自动回到{st.get('last_auto_transition_to') or '停用档'}，没有据此补写主体行为")
+                cur_m = str(st.get("current_mode") or "").strip()
+                use_cnt = int(st.get("use_count") or 0)
+                res_left = st.get("resource_left")
+                if cur_m and (use_cnt > 0 or res_left is not None):
+                    res_part = f"余{res_left}" if res_left is not None else ""
+                    snippets.append(f"{private_tag}{label}处于{cur_m}" + (f"({res_part})" if res_part else ""))
+            if len(snippets) >= 4:
+                return "；".join(snippets)
+    return "；".join(snippets)
+
+
 def _format_v08_living_traces_micro(
     doc: Optional[Mapping[str, Any]],
     *,
     include_private: bool,
     now_dt: Optional[datetime] = None,
     matter_space: Optional[Mapping[str, Any]] = None,
+    incoming_text: str = "",
 ) -> str:
     """One bounded line about the room's current traces and saved routines.
 
@@ -8842,6 +9592,11 @@ def _format_v08_living_traces_micro(
     )
     if staging_corner_cue:
         parts.append(staging_corner_cue)
+    general_use_cue = _v08_matter_general_use_cue(
+        space, include_private=include_private, incoming_text=incoming_text
+    )
+    if general_use_cue:
+        parts.append(general_use_cue)
     if routines:
         parts.append("顺手小套路：" + "、".join(
             str(row.get("title_cn") or "")[:20] for row in routines[:2] if row.get("title_cn")
@@ -9617,6 +10372,43 @@ _V09_DAILY_LIVING_WEATHER_CUE_WORDS: frozenset[str] = frozenset({
     "带伞",
 })
 
+#: 伴侣问到「现在穿什么 / 带了什么」时，把天气建议与真实外衣事实一起提到前面。
+_V09_OUTING_WEATHER_CUE_WORDS: tuple[str, ...] = (
+    "穿搭",
+    "穿着",
+    "穿上",
+    "外衣",
+    "外套",
+    "带伞",
+    "带上",
+    "随身",
+    "出门",
+    "下雨",
+    "天气",
+)
+
+#: 伴侣真的在问「你带了什么」时才去读物件空间的真实随身事实；不问就不读。
+_V08_CARRIED_THINGS_CUE_WORDS: tuple[str, ...] = (
+    "带了什么",
+    "带了啥",
+    "带些什么",
+    "带了哪些",
+    "带了什么东西",
+    "带上什么",
+    "带上了什么",
+    "身上带",
+    "随身带",
+    "随身拿",
+    "手上拿",
+    "手里拿",
+    "手上是",
+    "手里是",
+    "包里",
+    "口袋里",
+    "装了什么",
+    "装了啥",
+)
+
 _V09_VENUE_LABEL_ZH: dict[str, str] = {
     "bookstore": "旧书铺",
     "old_bookshop": "旧书铺",
@@ -10047,6 +10839,247 @@ def _v09_daily_living_tiny_hint(doc: Mapping[str, Any]) -> str:
     return hint
 
 
+_GARMENT_DRYNESS_CN = {"wet": "淋湿", "damp": "微潮", "dry": "干爽"}
+
+
+def _actual_outerwear_fact(
+    *,
+    gw_http: Optional[Mapping[str, Any]],
+    somatic_disk: Optional[Mapping[str, Any]],
+) -> Optional[dict[str, str]]:
+    """The one somatic owner's actual outerwear, or ``None`` when never declared.
+
+    ``wear`` and ``hang`` are mutually exclusive in that owner; this helper never
+    promotes a hung garment to "worn" and never invents a full outfit.
+    """
+
+    candidates: list[Mapping[str, Any]] = []
+    if isinstance(gw_http, Mapping):
+        garment = gw_http.get("garment")
+        if isinstance(garment, Mapping) and garment.get("status") == "available":
+            candidates.append(garment)
+    if isinstance(somatic_disk, Mapping):
+        garment = somatic_disk.get("garment")
+        if isinstance(garment, Mapping):
+            candidates.append(garment)
+    for garment in candidates:
+        state = str(garment.get("state") or "")
+        if state not in ("wear", "hang"):
+            continue
+        label = _one_line_clean(garment.get("label") or garment.get("garment_id"), 20)
+        if not label:
+            continue
+        return {
+            "state": state,
+            "label": label,
+            "dryness": str(garment.get("dryness") or "unknown"),
+        }
+    return None
+
+
+def _wardrobe_preference_fact(wardrobe_doc: Optional[Mapping[str, Any]]) -> str:
+    """Explicit wardrobe selection (a preference only, never a worn claim)."""
+
+    if not isinstance(wardrobe_doc, Mapping):
+        return ""
+    selection = (
+        wardrobe_doc.get("selection")
+        if isinstance(wardrobe_doc.get("selection"), Mapping)
+        else wardrobe_doc
+    )
+    if not isinstance(selection, Mapping):
+        return ""
+    bits: list[str] = []
+    for slot, label_cn in (
+        ("homewear", "家居"),
+        ("outdoor", "外出"),
+        ("hairband", "发带"),
+        ("hairclip", "发夹"),
+    ):
+        row = selection.get(slot)
+        style = ""
+        if isinstance(row, Mapping):
+            style = _one_line_clean(row.get("style"), 16)
+        elif isinstance(selection.get(f"{slot}_style"), str):
+            style = _one_line_clean(selection.get(f"{slot}_style"), 16)
+        if style:
+            bits.append(f"{label_cn}{style}")
+    return "、".join(bits[:3])
+
+
+def _format_v09_outing_weather_line(
+    doc: Optional[Mapping[str, Any]],
+    *,
+    gw_http: Optional[Mapping[str, Any]] = None,
+    somatic_disk: Optional[Mapping[str, Any]] = None,
+    wardrobe_doc: Optional[Mapping[str, Any]] = None,
+) -> str:
+    """Weather advice next to the real outerwear fact, never conflated (calm -> ``""``).
+
+    The v0.9 projection only says what the weather *suggests* to wear or carry.
+    What is actually on the body or hung at home belongs to the one somatic
+    outerwear owner.  An umbrella reminder is advice, not proof of a held umbrella.
+    """
+
+    if not isinstance(doc, Mapping) or not doc.get("state_exists"):
+        return ""
+    weather = doc.get("weather_outfit")
+    if not isinstance(weather, Mapping):
+        return ""
+
+    weather_cn = _one_line_clean(weather.get("weather_cn"), 18)
+    band_cn = _one_line_clean(weather.get("temperature_band_cn"), 18)
+    outfit_cn = _one_line_clean(weather.get("outfit_cn"), 24)
+    carry: list[str] = []
+    raw_carry = weather.get("carry_items_cn")
+    if isinstance(raw_carry, (list, tuple)):
+        for item in raw_carry[:6]:
+            cleaned = _one_line_clean(item, 14)
+            if cleaned and cleaned not in carry:
+                carry.append(cleaned)
+    umbrella = bool(weather.get("umbrella_needed"))
+    source = str(weather.get("source") or "")
+    head = weather_cn or ("季节参考" if source == "default_seasonal" else "")
+    if not (head or outfit_cn or carry or umbrella):
+        return ""
+
+    bits: list[str] = []
+
+    garment = _actual_outerwear_fact(gw_http=gw_http, somatic_disk=somatic_disk)
+    if garment is not None:
+        action = "穿着" if garment["state"] == "wear" else "挂起晾着"
+        dryness = _GARMENT_DRYNESS_CN.get(garment["dryness"], "")
+        seg = f"实际外衣：{action}{dryness}「{garment['label']}」（外衣层，非全身）"
+        if garment["state"] == "hang":
+            seg += "，不在身上"
+        bits.append(seg)
+    else:
+        seg = "实际外衣：暂无穿戴记录，不作全身穿着推断"
+        preference = _wardrobe_preference_fact(wardrobe_doc)
+        if preference:
+            seg += f"；搭配偏好：{preference}（只是偏好，不是已穿）"
+        bits.append(seg)
+
+    advice = "天气宜穿"
+    if head:
+        advice += f"（{head}" + (f"·{band_cn}" if band_cn else "") + "）"
+    if outfit_cn:
+        advice += outfit_cn
+    if carry:
+        advice += "；可带" + "、".join(carry[:4])
+    advice += "（天气建议，不代表已穿或已带"
+    if umbrella:
+        advice += "；提醒带伞不等于手上有伞"
+    advice += "）"
+    bits.append(advice)
+
+    return ("- 出门穿着参考：" + "；".join(bits))[:420]
+
+
+def _format_v08_carried_things_line(
+    space: Optional[Mapping[str, Any]],
+    *,
+    incoming_text: str,
+) -> str:
+    """The real things on her body / in her carrier, only when the partner asks.
+
+    Reads one already partner-safe ``read_matter_space_view`` projection: private
+    objects and private zones are absent by construction, so nothing here can
+    leak an unshared label, another holder's hand, or the object owner's full
+    internal row.  A thing in hand is named directly; a carried container is
+    named, but a shut one never has its contents enumerated.  When no readable
+    carried row exists this stays silent -- it never claims "empty-handed" from
+    an unread or partly hidden view.
+    """
+
+    if not isinstance(space, Mapping):
+        return ""
+    if not _incoming_touches(incoming_text, _V08_CARRIED_THINGS_CUE_WORDS):
+        return ""
+
+    rows: dict[str, Mapping[str, Any]] = {}
+    for raw in space.get("objects") or ():
+        if isinstance(raw, Mapping):
+            oid = str(raw.get("object_id") or "")
+            if oid:
+                rows[oid] = raw
+    if not rows:
+        return ""
+
+    def _parent_is_object(row: Mapping[str, Any]) -> bool:
+        return str(row.get("parent_id") or "") in rows
+
+    def _shut_above(row: Mapping[str, Any]) -> bool:
+        for cid in row.get("carrier_chain") or ():
+            carrier = rows.get(str(cid))
+            # A chain id filtered out of the view (private/blocked) is never
+            # assumed open: stay silent rather than peek past a missing carrier.
+            if carrier is None:
+                return True
+            if str(carrier.get("open_state") or "open") != "open":
+                return True
+        return False
+
+    hand: list[str] = []
+    carried_loose: list[str] = []
+    carriers: list[tuple[str, bool, str, list[str]]] = []
+
+    for row in rows.values():
+        if row.get("active") is False:
+            continue
+        holder = str(row.get("held_by") or "")
+        if holder and holder != "subject":
+            continue  # someone else's hand is never hers to report
+        held = holder == "subject"
+        on_journey = bool(row.get("carried_on_journey"))
+        if not (held or on_journey):
+            continue
+        if _shut_above(row):
+            continue  # never peek through a shut carrier
+        label = _one_line_clean(row.get("label_cn"), 18)
+        if not label:
+            continue
+        if int(row.get("capacity_slots") or 0) > 0:
+            if _parent_is_object(row) and not held:
+                continue  # a nested carrier shows inside its outer carrier
+            open_state = str(row.get("open_state") or "open")
+            child_labels: list[str] = []
+            if open_state == "open":
+                for cid in row.get("children_ids") or ():
+                    child = rows.get(str(cid))
+                    if not isinstance(child, Mapping):
+                        continue
+                    if str(child.get("held_by") or ""):
+                        continue  # in a hand, not inside the carrier
+                    if _shut_above(child):
+                        continue
+                    child_label = _one_line_clean(child.get("label_cn"), 16)
+                    if child_label and child_label not in child_labels:
+                        child_labels.append(child_label)
+            carriers.append((label, held, open_state, child_labels))
+        elif held:
+            hand.append(label)
+        elif not _parent_is_object(row):
+            carried_loose.append(label)
+
+    parts: list[str] = []
+    for label, in_hand, open_state, child_labels in carriers[:2]:
+        action = "手上拿着" if in_hand else "随身带着"
+        if open_state != "open":
+            detail = "关着，里面没展开"
+        else:
+            # No "empty" claim: unshared contents simply stay unmentioned.
+            detail = ("里面：" + "、".join(child_labels[:3])) if child_labels else ""
+        parts.append(f"{action}「{label}」（{detail}）" if detail else f"{action}「{label}」")
+    for label in hand[:2]:
+        parts.append(f"手上拿着「{label}」")
+    for label in carried_loose[:2]:
+        parts.append(f"随身带着「{label}」")
+    if not parts:
+        return ""
+    return _truncate_section("- 随身实况：" + "；".join(parts), 240)
+
+
 def _format_v09_living_agency_micro(
     doc: Optional[Mapping[str, Any]],
     *,
@@ -10220,8 +11253,12 @@ _MIDDLE_SECTION_ORDER = (
     "epistemic_micro_line",
     "desires_line",
     "v03_line",
+    "relationship_evidence_line",
+    "shared_keepsakes_line",
     "v04_line",
+    "ordinary_copresence_line",
     "v04_project_line",
+    "situational_capability_line",
     "v02_deep_line",
     "v02_skill_drift_ecology_line",
     "v02_world_lineage_line",
@@ -10231,6 +11268,8 @@ _MIDDLE_SECTION_ORDER = (
     "v08_body_line",
     "v09_agency_world_line",
     "v09_daily_living_line",
+    "v09_outing_weather_line",
+    "v08_carried_things_line",
     "v05_town_spark_line",
     "desk_line",
     "sensory_line",
@@ -10268,6 +11307,16 @@ _V02_SKILL_ECOLOGY_CUE_WORDS = (
     "节奏", "状态", "延续", "生态", "兴趣", "读到", "阅读", "书", "作品",
     "习惯", "最近在", "practice", "skill", "craft", "habit", "progress",
     "reading", "rhythm",
+)
+_RELATIONSHIP_EVIDENCE_CUE_WORDS = (
+    "建议", "修改", "草稿", "意见", "材料", "笔记", "创作", "反馈", "评价",
+    "看法", "信任", "依据", "怎么看", "信得过", "靠谱", "共读", "手作",
+    "照顾", "生病", "托付", "跑腿", "陪伴", "feedback", "draft", "material",
+    "trust", "opinion",
+)
+_SHARED_KEEPSAKES_CUE_WORDS = (
+    "纪念", "礼物", "信物", "送", "马克杯", "摆件", "物件", "小物",
+    "意义", "一起留", "留着", "撤回", "解除", "keepsake", "gift", "meaning",
 )
 
 
@@ -10310,6 +11359,10 @@ def _situation_boost(name: str, text: str, clean_incoming: str) -> int:
         ):
             return 0
         return 2
+    if name == "v09_outing_weather_line":
+        return 2 if _incoming_touches(clean_incoming, _V09_OUTING_WEATHER_CUE_WORDS) else 0
+    if name == "v08_carried_things_line":
+        return 3 if _incoming_touches(clean_incoming, _V08_CARRIED_THINGS_CUE_WORDS) else 0
     if name == "v03_enc_line":
         return 2 if _incoming_touches(clean_incoming, _V08_ENC_CUE_WORDS) else 0
     if name == "sensory_line":
@@ -10328,6 +11381,14 @@ def _situation_boost(name: str, text: str, clean_incoming: str) -> int:
         ):
             return 2
         return 0
+    if name == "relationship_evidence_line":
+        if _incoming_touches(clean_incoming, _RELATIONSHIP_EVIDENCE_CUE_WORDS):
+            return 3
+        return 1
+    if name == "shared_keepsakes_line":
+        if _incoming_touches(clean_incoming, _SHARED_KEEPSAKES_CUE_WORDS):
+            return 3
+        return 1
     if name in ("autonomy_line", "interactive_line"):
         return 2 if _incoming_touches(clean_incoming, _V03_CH39_44_CUE_WORDS) else 0
     if name == "v04_line" and "局部偏好(仅限" in text:
@@ -10553,6 +11614,8 @@ def _format_compact_current_situation(
             or jny.get("to"),
             18,
         )
+        # Human-readable target name; a bare place id never leaks into chat wording.
+        target = _v04_place_label(v04_nb, target) or target
         paused_node = _one_line(oc.get("paused_at_node") or jny.get("paused_at_node"), 18)
         here = _one_line(jny.get("current_place_id") or jny.get("from_place"), 18)
         if bool(oc.get("is_turning_back") or jny.get("is_turning_back")):
@@ -10567,6 +11630,14 @@ def _format_compact_current_situation(
             "moving",
         ):
             bits.append(f"正在往{target}去，路上还没到")
+        elif state_txt in ("arrived", "at_place"):
+            # Already arrived (or standing away from home): the only honest source is
+            # ``journey.current_place_id`` -- never the clock, never ``expected_arrival_at``.
+            here_pid = str(jny.get("current_place_id") or "").strip()
+            if here_pid not in _V04_HOME_GROUND_PLACE_IDS:
+                here_lbl = _v04_place_label(v04_nb, here_pid)
+                if here_lbl:
+                    bits.append(f"在{here_lbl}")
         elif target and oc.get("target_place_id"):
             bits.append(f"正要去{target}")
 
@@ -10760,6 +11831,231 @@ def _format_v03_epistemic_encounters_micro(
     if not parts:
         return ""
     return _truncate_section("- 有限视野与街坊听说：" + "；".join(parts[:3]), 140)
+
+
+def _format_relationship_evidence_micro(
+    v03_social: Optional[Mapping[str, Any]],
+    *,
+    day_root: Optional[Path] = None,
+    include_private: bool = True,
+) -> str:
+    """Bounded later-use summary for Ch.01 verified domain trust claims.
+
+    Re-verifies structured claims live against ``v03_encounters.json`` whenever
+    ``day_root`` is known so stale disk snapshots or withdrawn materials never leak.
+    """
+
+    if not isinstance(v03_social, Mapping):
+        return ""
+    ra = v03_social.get("relationship_anchors")
+    if not isinstance(ra, Mapping):
+        return ""
+    partner = ra.get("partner")
+    if not isinstance(partner, Mapping):
+        return ""
+    raw_claims = partner.get("trust_claims")
+    if not isinstance(raw_claims, Mapping) or not raw_claims:
+        return ""
+
+    claims_to_read: Mapping[str, Any] = raw_claims
+    if day_root is not None:
+        try:
+            from components.world.scripts import v03_relationship_evidence as _rel_ev
+
+            already_projected = any(
+                isinstance(c, Mapping) and "source_mode" in c
+                for c in raw_claims.values()
+            )
+            if not already_projected:
+                live_claims, _, _ = _rel_ev.project_partner_trust_claims_live(
+                    day_root,
+                    partner,
+                    has_subject_capability=bool(include_private),
+                )
+                claims_to_read = live_claims
+            else:
+                # Re-verify projected SUPPORTED claims live against v03_encounters.json.
+                mats_by_id, src_state = _rel_ev.read_shared_materials_readonly(day_root)
+                verified_map: dict[str, Any] = {}
+                for dom, c in raw_claims.items():
+                    if not isinstance(c, Mapping):
+                        continue
+                    c_copy = dict(c)
+                    if c_copy.get("source_mode") == "verified_evidence" and c_copy.get("status") in ("SUPPORTED", "CONTESTED"):
+                        b_list = c_copy.get("basis") if isinstance(c_copy.get("basis"), list) else []
+                        all_ok = src_state == "ok" and bool(b_list) and all(
+                            isinstance(b, Mapping)
+                            and b.get("valid") is True
+                            and isinstance(mats_by_id.get(str(b.get("ref_id") or "")), Mapping)
+                            and str(mats_by_id[str(b.get("ref_id") or "")].get("status") or "").upper()
+                            in _rel_ev.BASIS_SUPPORTED_MATERIAL_STATUSES
+                            for b in b_list
+                        )
+                        if not all_ok:
+                            c_copy["status"] = "UNKNOWN"
+                            c_copy["stale_text_withheld"] = True
+                            c_copy["trust_stance"] = None
+                            c_copy["reason"] = None
+                    verified_map[dom] = c_copy
+                claims_to_read = verified_map
+        except Exception:
+            return ""
+
+    active_parts: list[str] = []
+    invalid_parts: list[str] = []
+    for dom, claim in claims_to_read.items():
+        if not isinstance(claim, Mapping):
+            continue
+        if claim.get("source_mode") != "verified_evidence":
+            continue
+        if not include_private and not bool(claim.get("shared_with_partner", True)):
+            continue
+        lbl = _one_line(claim.get("domain_label_cn") or dom, 16)
+        status = str(claim.get("status") or "UNKNOWN").upper()
+        if status == "SUPPORTED" and not claim.get("stale_text_withheld"):
+            basis_items = [
+                b for b in (claim.get("basis") or [])
+                if isinstance(b, Mapping) and b.get("valid") is True
+            ]
+            if not basis_items:
+                invalid_parts.append(f"{lbl}[UNKNOWN]: 原依据已失效，暂不作既成信任")
+                continue
+            stance = _one_line(claim.get("trust_stance"), 38)
+            scope = _one_line(claim.get("scope"), 28)
+            reason = _one_line(claim.get("reason"), 32)
+            basis_strs = []
+            for b in basis_items[:2]:
+                bt = _one_line(b.get("title_cn") or "", 16)
+                bid = _one_line(b.get("ref_id") or "", 20)
+                basis_strs.append(f"《{bt}》({bid})" if bt else bid)
+            active_parts.append(
+                f"{lbl}[SUPPORTED]: {stance}"
+                + (f"(适用:{scope})" if scope else "")
+                + (f"[依据:{'、'.join(basis_strs)}]" if basis_strs else "")
+                + (f"[来由:{reason}]" if reason else "")
+            )
+        elif status == "CONTESTED":
+            active_parts.append(f"{lbl}[CONTESTED]: 依据尚有争议，暂不作既成信任")
+        else:
+            invalid_parts.append(f"{lbl}[UNKNOWN]: 原依据已失效，暂不作既成信任")
+
+    parts = active_parts + invalid_parts
+    if not parts:
+        return ""
+    return _truncate_section("- 分领域关系依据：" + "；".join(parts[:3]), 240)
+
+
+def _format_shared_keepsakes_micro(
+    v03_social: Optional[Mapping[str, Any]],
+    *,
+    day_root: Optional[Path] = None,
+    include_private: bool = True,
+) -> str:
+    """Bounded later-use summary for Ch.01 verified shared keepsakes.
+
+    Always re-verifies against ``v03_ecology.json`` + ``v08_matter_space.json``
+    when ``day_root`` is known so invalidated, withdrawn, declined, or private
+    items never appear as mutually agreed meaning.
+    """
+
+    if not isinstance(v03_social, Mapping):
+        return ""
+    ra = v03_social.get("relationship_anchors")
+    if not isinstance(ra, Mapping):
+        return ""
+    partner = ra.get("partner")
+    if not isinstance(partner, Mapping):
+        return ""
+    raw_keepsakes = partner.get("shared_keepsakes")
+    if not isinstance(raw_keepsakes, list) or not raw_keepsakes:
+        return ""
+
+    keepsakes_to_read: list[Mapping[str, Any]] = [
+        k for k in raw_keepsakes if isinstance(k, Mapping)
+    ]
+    if day_root is not None:
+        try:
+            from components.world.scripts import v03_shared_keepsakes as _sk_mod
+
+            # Re-verify live using partner visibility so hidden/private items cannot leak as shared keepsakes.
+            already_projected = any("source_verified" in k for k in keepsakes_to_read)
+            if not already_projected:
+                keepsakes_to_read, _, _, _ = _sk_mod.project_shared_keepsakes_live(
+                    day_root,
+                    partner,
+                    has_subject_capability=False,
+                )
+            else:
+                reverified: list[dict[str, Any]] = []
+                for k in keepsakes_to_read:
+                    k_copy = dict(k)
+                    if not bool(k_copy.get("shared_with_partner", True)):
+                        continue
+                    gid = str(k_copy.get("gift_id") or "")
+                    oid = str(k_copy.get("object_id") or "")
+                    ok_live, reason_tag, src_live = _sk_mod._verify_gift_and_object_live(
+                        day_root,
+                        gift_id=gid,
+                        object_id=oid,
+                        actor_side="partner",
+                    )
+                    if not ok_live:
+                        k_copy["status"] = "INVALIDATED"
+                        k_copy["source_verified"] = False
+                        k_copy["stale_text_withheld"] = True
+                        k_copy["invalidation_reason"] = reason_tag
+                        k_copy["proposed_meaning"] = None
+                        k_copy["provenance"] = None
+                    elif isinstance(k_copy.get("provenance"), Mapping):
+                        k_copy["provenance"] = {
+                            **dict(k_copy["provenance"]),
+                            "label_cn": src_live["label_cn"],
+                            "current_zone_cn": src_live["current_zone_cn"],
+                            "gift_note": src_live["gift_note"],
+                        }
+                    reverified.append(k_copy)
+                keepsakes_to_read = reverified
+        except Exception:
+            return ""
+    else:
+        del include_private
+
+    active_parts: list[str] = []
+    neutral_parts: list[str] = []
+    for k in keepsakes_to_read:
+        if not bool(k.get("shared_with_partner", True)):
+            continue
+        status = str(k.get("status") or "INVALIDATED").upper()
+        if status == "DISSOLVED":
+            continue
+        if status == "INVALIDATED" or k.get("stale_text_withheld") or not k.get("source_verified"):
+            neutral_parts.append("一处纪念关联已失效(原小物或来由不可核验，旧意义已收起)")
+            continue
+        prov = k.get("provenance") if isinstance(k.get("provenance"), Mapping) else {}
+        label = _one_line(prov.get("label_cn") or "小物", 18)
+        zone = _one_line(prov.get("current_zone_cn") or "屋里", 12)
+        if status == "MUTUAL":
+            meaning = _one_line(k.get("proposed_meaning"), 42)
+            gift_note = _one_line(prov.get("gift_note"), 20)
+            origin_part = f"送出并收下实物(送礼方附言:{gift_note})" if gift_note else "送出并收下实物"
+            active_parts.append(
+                f"{label}[双方认可](放于:{zone}|来由:{origin_part}|共同意义(双方说法):{meaning})"
+            )
+        elif status == "PROPOSED":
+            who_cn = "TA" if str(k.get("proposed_by") or "") == "partner" else "你"
+            meaning = _one_line(k.get("proposed_meaning"), 36)
+            active_parts.append(
+                f"{label}[待确认](放于:{zone}|{who_cn}单方提议(个人说法):{meaning}，尚非双方共识)"
+            )
+        elif status == "WITHDRAWN":
+            neutral_parts.append(f"{label}[已撤回认可](放于:{zone}|已撤回共同意义，不作双方共识)")
+        elif status == "DECLINED":
+            neutral_parts.append(f"{label}[未认可](放于:{zone}|暂未达成共同意义，不作双方共识)")
+
+    parts = active_parts + neutral_parts
+    if not parts:
+        return ""
+    return _truncate_section("- 共同纪念物（已核验送收与实物；附言与意义属各方说法，不作独立活动事实、不自动加信任分或写记忆）：" + "；".join(parts[:3]), 280)
 
 
 _GLITCH_KIND_LABEL_CN: dict[str, str] = {
@@ -11814,6 +13110,17 @@ def render_lived_companion_context(
                 disk_docs["v03_embodied_social"] = _read_json_readonly(
                     phone_dir / "v03_embodied_social.json"
                 )
+            if private_artifacts_allowed and isinstance(disk_docs.get("v03_embodied_social"), Mapping):
+                try:
+                    from components.phone import v03_embodied_social_view as _es_view
+
+                    _es_c, _es_env = _es_view.read_v03_embodied_social_view(
+                        phone_dir.parent, has_subject_capability=True
+                    )
+                    if _es_c == 200 and isinstance(_es_env.get("data"), Mapping):
+                        disk_docs["v03_embodied_social"] = dict(_es_env["data"])
+                except Exception:
+                    pass
             if private_artifacts_allowed and disk_docs.get("v04_neighborhood") is None:
                 for nb_cand in (
                     phone_dir.parent / "world" / "v04_neighborhood_state.json",
@@ -12419,6 +13726,16 @@ def render_lived_companion_context(
         v03_eco_doc = _apply_barrier(v03_eco_doc)
         v03_soc_doc = _apply_barrier(v03_soc_doc)
         v04_nb_doc = _apply_barrier(v04_nb_doc)
+        # Ch.41 §五: every v0.4 chat line (including the phone-down disk fallback)
+        # reads the pot through her own local visibility, never from across the street.
+        v04_nb_doc = _occlude_v04_plant_observation(
+            v04_nb_doc, day_root=micro_day_root, now_iso=now_iso
+        )
+        # Ch.43 §四: the same local visibility for the drying cloth, including the
+        # phone-down disk fallback and the legacy ``courtyard.drying_rack`` shape.
+        v04_nb_doc = _occlude_v04_cloth_observation(
+            v04_nb_doc, day_root=micro_day_root, now_iso=now_iso
+        )
         v04_ep_doc = _apply_barrier(v04_ep_doc)
         desires_doc = _apply_barrier(http_docs.get("everyday_desires") or disk_docs.get("everyday_desires"))
         window_keepsakes_doc = _apply_barrier(http_docs.get("window_keepsakes") or disk_docs.get("window_keepsakes"))
@@ -12591,10 +13908,15 @@ def render_lived_companion_context(
             if micro_day_root is not None and not _barrier_obj.get("fail_closed")
             else None
         )
+        # ``active`` alone only means the bracket is still open; it is not proof
+        # that the two are in the same room.  Use the unified spatial locale so a
+        # real outing turns into online contact instead of a desk injection.
+        copresence_physical = _copresence_physical_flag(unified_copresence)
         if (
             isinstance(unified_copresence, Mapping)
             and unified_copresence.get("active") is True
             and channel_mode != "REMOTE_PHONE_MESSAGE"
+            and copresence_physical is not False
         ):
             merged_soc = dict(v03_soc_doc) if isinstance(v03_soc_doc, Mapping) else {}
             emb_m = (
@@ -12612,6 +13934,22 @@ def render_lived_companion_context(
             merged_soc["embodied_contact"] = emb_m
             merged_soc["in_room_with_partner"] = True
             v03_soc_doc = merged_soc
+
+        ordinary_copresence_line = (
+            _format_ordinary_copresence_line(
+                unified_copresence,
+                name=(
+                    display_name
+                    if display_name and display_name not in ("TA", "默认角色", "示例角色")
+                    else "TA"
+                ),
+                mode=str(unified_copresence.get("mode") or "")
+                if isinstance(unified_copresence, Mapping)
+                else "",
+            )
+            if copresence_physical is False
+            else ""
+        )
 
         npc_present, _npc_label_cn = _detect_npc_present_readonly(
             unified_copresence=unified_copresence,
@@ -12780,6 +14118,17 @@ def render_lived_companion_context(
             stance_doc=stance_doc,
             intimacy_doc=None if npc_present else safe_intimacy,
             tension_doc=tension_doc,
+            copresence_physical=copresence_physical,
+        )
+        relationship_evidence_line = _format_relationship_evidence_micro(
+            v03_soc_doc,
+            day_root=micro_day_root,
+            include_private=priv_with_cap,
+        )
+        shared_keepsakes_line = _format_shared_keepsakes_micro(
+            v03_soc_doc,
+            day_root=micro_day_root,
+            include_private=priv_with_cap,
         )
         v04_line = _format_v04_neighborhood_and_elastic(
             v04_nb=v04_nb_doc,
@@ -12801,6 +14150,14 @@ def render_lived_companion_context(
             blocked_ids=_barrier_ids,
             barrier=_barrier_obj,
             suppress_indoor_posture=suppress_indoor_posture,
+            npc_present=npc_present,
+        )
+        situational_capability_line = _format_situational_capability_micro(
+            root=micro_day_root,
+            include_private=priv_with_cap,
+            now_dt=now_dt,
+            blocked_ids=_barrier_ids,
+            barrier=_barrier_obj,
         )
         v02_deep_line = _format_v02_deep_surfaces(
             agency_doc=v02_ad_doc,
@@ -12856,7 +14213,29 @@ def render_lived_companion_context(
             include_private=v08_inc_priv,
             now_dt=now_dt,
             matter_space=v08_matter_space,
+            incoming_text=incoming_text,
         )
+        # Only when the partner genuinely asks what she has with her, and only from
+        # the matter owner's partner door: private rows are absent before filtering.
+        v08_carried_things_line = ""
+        if (
+            micro_day_root is not None
+            and _incoming_touches(clean_incoming, _V08_CARRIED_THINGS_CUE_WORDS)
+            and not micro_day_root.is_symlink()
+            and not (micro_day_root / "world").is_symlink()
+            and not (micro_day_root / "world" / "v08_matter_space.json").is_symlink()
+            and (micro_day_root / "world" / "v08_matter_space.json").is_file()
+        ):
+            v08_carried_things_line = _format_v08_carried_things_line(
+                _apply_barrier(
+                    _read_matter_space_projection_zero_write(
+                        micro_day_root,
+                        include_private=False,
+                        now_iso=now_iso,
+                    )
+                ),
+                incoming_text=clean_incoming,
+            )
         v03_enc_inc_priv = bool(
             private_artifacts_allowed
             and (not isinstance(v03_enc_doc, Mapping) or v03_enc_doc.get("perspective") != "partner")
@@ -12917,6 +14296,12 @@ def render_lived_companion_context(
             include_private=v09_inc_priv,
         )
         v09_daily_living_line = _format_v09_daily_living_line(v09_daily_living_doc)
+        v09_outing_weather_line = _format_v09_outing_weather_line(
+            v09_daily_living_doc,
+            gw_http=body_gw_doc,
+            somatic_disk=somatic_disk_doc,
+            wardrobe_doc=wardrobe_doc,
+        )
         desk_line = _format_desk_and_containment(
             desk_http=desk_http_doc,
             stance_doc=stance_doc,
@@ -12928,6 +14313,7 @@ def render_lived_companion_context(
             blocked_ids=_barrier_ids,
             barrier=_barrier_obj,
             include_private=priv_with_cap,
+            copresence_physical=copresence_physical,
         )
         sensory_line = _format_sensory_somatic(
             sensory_http=body_sensory_doc,
@@ -13074,8 +14460,12 @@ def render_lived_companion_context(
             ("epistemic_micro_line", epistemic_micro_line),
             ("desires_line", desires_line),
             ("v03_line", v03_line),
+            ("relationship_evidence_line", relationship_evidence_line),
+            ("shared_keepsakes_line", shared_keepsakes_line),
             ("v04_line", v04_line),
+            ("ordinary_copresence_line", ordinary_copresence_line),
             ("v04_project_line", v04_project_line),
+            ("situational_capability_line", situational_capability_line),
             ("v02_deep_line", v02_deep_line),
             ("v02_skill_drift_ecology_line", v02_skill_drift_ecology_line),
             ("v02_world_lineage_line", v02_world_lineage_line),
@@ -13087,6 +14477,8 @@ def render_lived_companion_context(
             ("v08_body_line", v08_body_line),
             ("v09_agency_world_line", v09_agency_world_line),
             ("v09_daily_living_line", v09_daily_living_line),
+            ("v09_outing_weather_line", v09_outing_weather_line),
+            ("v08_carried_things_line", v08_carried_things_line),
             ("desk_line", desk_line),
             ("sensory_line", sensory_line),
             ("anchor_line", anchor_line),
@@ -13741,6 +15133,62 @@ def _read_unified_copresence_zero_write(
         return None
 
 
+def _copresence_physical_flag(
+    unified_copresence: Optional[Mapping[str, Any]],
+) -> Optional[bool]:
+    """True/False from the unified ordinary co-presence truth; ``None`` when unknown.
+
+    The bridge must not infer "in room" from an active bracket alone: the same
+    bracket stays open while she really walks out.  ``remote_contact`` /
+    ``reunion_unconfirmed`` are the two explicit non-physical locales the unified
+    owner already verifies; anything else keeps the historical wording so legacy
+    v0.3 instances and failed synthesis are untouched.
+    """
+    if not isinstance(unified_copresence, Mapping):
+        return None
+    locale = str(unified_copresence.get("copresence_locale") or "").strip()
+    if locale in ("remote_contact", "reunion_unconfirmed"):
+        return False
+    if (
+        locale == "at_shared_scene"
+        or unified_copresence.get("physical_copresence") is True
+        or unified_copresence.get("in_room") is True
+    ):
+        return True
+    return None
+
+
+def _format_ordinary_copresence_line(
+    unified_copresence: Optional[Mapping[str, Any]],
+    *,
+    name: str,
+    mode: str,
+) -> str:
+    """Reuse the unified owner's remote / re-confirm wording for ordinary chat.
+
+    Returns ``""`` when the physical desk wording still applies (``at_shared_scene``
+    / ``apart``) or when the owner is unavailable.  Never invents a companion or
+    the user's whereabouts: it only repeats the same verified spatial fact the
+    phone co-presence view already shows.
+    """
+    if not isinstance(unified_copresence, Mapping):
+        return ""
+    try:
+        try:
+            from components.life.scripts import v03_copresence_unifier as _cp_unifier
+        except ImportError:
+            import v03_copresence_unifier as _cp_unifier  # type: ignore[no-redef]
+        presentation = _cp_unifier.describe_quiet_company_presentation(
+            name=name, mode=mode, unified=unified_copresence
+        )
+    except Exception:
+        return ""
+    if not isinstance(presentation, Mapping):
+        return ""
+    line = str(presentation.get("status_line") or "").strip()
+    return f"- 普通共处：{line}" if line else ""
+
+
 def _read_companionship_stroll_any_zero_write(
     day_root: Optional[Path],
 ) -> Optional[dict[str, Any]]:
@@ -14045,11 +15493,26 @@ def infer_active_scene_zero_write(
             return "outdoor_street"
 
     if channel_mode != "REMOTE_PHONE_MESSAGE":
-        if isinstance(unified_cp, Mapping) and (
-            unified_cp.get("active") is True or unified_cp.get("in_room_with_partner") is True
-        ):
-            return "in_room_copresence"
-        if isinstance(v03_social, Mapping):
+        unified_locale = (
+            str(unified_cp.get("copresence_locale") or "").strip()
+            if isinstance(unified_cp, Mapping)
+            else ""
+        )
+        if unified_locale == "remote_contact":
+            # The bracket is open but she is genuinely out (arrived away or in
+            # transit): the scene is the street, never the in-room desk.
+            return "outdoor_street"
+        unified_physical = bool(
+            isinstance(unified_cp, Mapping)
+            and (
+                unified_cp.get("physical_copresence") is True
+                or unified_cp.get("in_room") is True
+            )
+        )
+        if isinstance(unified_cp, Mapping) and unified_cp.get("active") is True:
+            if unified_physical:
+                return "in_room_copresence"
+        elif isinstance(v03_social, Mapping):
             emb = v03_social.get("embodied_contact") if isinstance(v03_social.get("embodied_contact"), Mapping) else {}
             pres = str(emb.get("partner_presence") or "").strip().lower()
             if pres not in ("", "absent", "none") or emb.get("in_room") is True or v03_social.get("in_room_with_partner") is True:

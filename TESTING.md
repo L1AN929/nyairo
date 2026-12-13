@@ -140,7 +140,7 @@ bash scripts/run_tests.sh -j 8 --file-timeout 900 --file-retries 0
 
 安装 git、uv、Node.js 与 ripgrep；本轮 Node.js 22.19.0、ripgrep 15.1.0。源码 ZIP 不包含 Git 元数据。上游 update 类测试需要 Git 仓库，本轮只在隔离验收目录创建测试用 Git 历史；复测也需准备独立 Git 夹具，不能在个人运行目录里模拟更新。
 
-2026-10-04 核对实际工作流后，GitHub 当前只有 Pages 网站构建与部署，运行时功能 CI 模板仍在 `ci/templates/`，尚未启用。网站发布成功不能代表组件、宿主、真实模型或平台测试通过。完整宿主、真实模型和真实平台需要分别验证；最终 ZIP 的冷安装与完整性按其实际哈希关联。
+v1.1.1 的 [GitHub Actions 工作流](.github/workflows/ci.yml) 在 Ubuntu 上运行选定的核心回归并校验清单。完整宿主套件需另行运行 `python scripts/test.py --full-hermes`。真实模型、平台实机与最终 ZIP 的冷安装结果分别记录。
 
 ## 测试依赖与运行环境（RC1-04）
 

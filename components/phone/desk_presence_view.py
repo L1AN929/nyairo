@@ -22,6 +22,7 @@ FutureItems 的明日条目）收成两个有限输出。它不拥有任何事�
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Mapping, Optional
 
 PRESENCE_SCHEMA = "phone.desk.presence.v1"
@@ -37,6 +38,10 @@ DOOR_SIGNS = (DOOR_AT_HOME_OPEN, DOOR_FOCUSED_WORK, DOOR_RESTING, DOOR_OUT_IN_TO
 DOOR_STATUS_OK = "ok"
 DOOR_STATUS_UNKNOWN = "unknown"
 DOOR_STATUS_UNAVAILABLE = "unavailable"
+
+#: 两个只读来源对「是不是在家」说法相反时，不挑一个当真相。
+DOOR_REASON_LOCATION_CONFLICT = "LOCATION_SOURCES_CONFLICT"
+DOOR_REASON_JOURNEY_LOCALE_UNKNOWN = "JOURNEY_LOCALE_UNKNOWN"
 
 #: 短笺留存状态（撤回/放弃留痕，不复活 DROPPED）。LOCAL_DELIVERED 不在这里：
 #: 已投递的分享只在原 inbox/分享面按既有引用呈现，桌面聚合不偷偷转发。
@@ -126,17 +131,68 @@ def falls_on_local_day(value: Any, *, local_day: str, offset: str) -> bool:
 # ---------------------------------------------------------------------------------------------
 
 
+def current_spatial(day_root: Optional[Path | str]) -> Optional[dict[str, Any]]:
+    """The solved v0.4 journey presence judgment, or ``None`` when it cannot be read.
+
+    This delegates to ``v03_copresence_unifier.read_subject_spatial_continuity_readonly``
+    instead of opening a second location owner: co-presence, chat and the door sign all
+    classify the same journey bytes, so they cannot disagree about which home she is at.
+    The result keeps its place ids/labels; ``classify_door`` deliberately never copies
+    them into the partner-facing evidence.
+    """
+
+    if day_root is None:
+        return None
+    try:
+        from v03_copresence_unifier import read_subject_spatial_continuity_readonly
+
+        answer = read_subject_spatial_continuity_readonly(Path(day_root))
+    except Exception:
+        return None
+    return dict(answer) if isinstance(answer, Mapping) else None
+
+
+def _foreground_predates_departure(canonical: Mapping[str, Any],
+                                   spatial: Optional[Mapping[str, Any]]) -> bool:
+    """True when the still-ACTIVE foreground was opened before the current trip began.
+
+    Coming home does not by itself prove the desk work resumed.  When the canonical
+    foreground activity was already running before she left, re-entering the house must
+    not turn it into "back at the desk working"; a new activity / a refreshed focus is
+    the only real evidence.  Missing timestamps fail open (keep the owner's ACTIVE fact).
+    """
+
+    if not isinstance(spatial, Mapping) or not spatial.get("state_available"):
+        return False
+    if str(spatial.get("character_locale") or "") != "home_ground":
+        return False
+    departed = _parse_iso(spatial.get("departed_at"))
+    activity = canonical.get("activity") if isinstance(canonical.get("activity"),
+                                                       Mapping) else None
+    started = _parse_iso((activity or {}).get("started_at"))
+    if departed is None or started is None:
+        return False
+    return started < departed
+
+
 def classify_door(*, location: Mapping[str, Any], world_ok: bool,
                   world_reason: str, canonical: Mapping[str, Any],
-                  body: Mapping[str, Any]) -> dict[str, Any]:
+                  body: Mapping[str, Any],
+                  spatial: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """四态判定。每一档都带实际依据；证据不齐就是 unknown/unavailable。
 
-    * 位置可信且 ``home=False`` -> OUT_IN_TOWN
+    * 真实 v0.4 journey 说 ``away``/``in_transit`` -> OUT_IN_TOWN，即使旧的 World
+      位置还停在家里（不会被一处旧位置说成「在家可聊」）。
+    * journey 说在家而 World 说在外 -> unknown + ``LOCATION_SOURCES_CONFLICT``，
+      两个来源说法相反时不挑一个当真相。
     * 在家且 owner 恢复会话 ``active`` + ``sleep_like`` -> RESTING
       （普通 ``rest`` 是醒着的休息，不单独算睡着；依据写在 evidence 里）
-    * 在家且有 ACTIVE 前台 Activity -> FOCUSED_WORK
-    * 在家、恢复会话可读且不在睡、前台没有 ACTIVE Activity -> AT_HOME_OPEN
+    * 在家且有 ACTIVE 前台 Activity -> FOCUSED_WORK；但这条 Activity 若开始于本次
+      出门之前，回家本身不算「又在写」，落到 AT_HOME_OPEN 并具名。
+    * 在家、恢复会话可读且不在睡、前台没有可算的 ACTIVE Activity -> AT_HOME_OPEN
     * 位置或 canonical 读不到 / Body 恢复事实读不到 -> 不默认开放
+    * 没有 v0.4 街区世界（``spatial`` 缺省或 ``state_available=False``）时保持旧的
+      World 四态语义，不把「没有街区」当成她出门。
     """
 
     evidence: dict[str, Any] = {
@@ -161,10 +217,31 @@ def classify_door(*, location: Mapping[str, Any], world_ok: bool,
             "interruptibility": None,
             "reason_code": canonical.get("reason_code") or None,
         },
+        "spatial": {
+            # The solved journey judgment only; place ids/labels are never copied here.
+            "available": False,
+            "character_locale": None,
+            "state_available": False,
+            "source_conflict": False,
+            "reason_code": None,
+            "source": None,
+        },
         "resting_basis": None,
         "ordinary_rest_is_not_sleep": True,
-        "source": "world.snapshot + canonical_life_state + body.recovery",
+        "source": "world.snapshot + canonical_life_state + body.recovery"
+                  " + v04_neighborhood.journey",
     }
+    spatial_available = bool(isinstance(spatial, Mapping) and spatial.get("state_available"))
+    locale = ""
+    if isinstance(spatial, Mapping):
+        locale = str(spatial.get("character_locale") or "") if spatial_available else ""
+        evidence["spatial"].update({
+            "available": spatial_available,
+            "character_locale": locale or None,
+            "state_available": spatial_available,
+            "reason_code": _text(spatial.get("reason_code"), 64) or None,
+            "source": _text(spatial.get("source"), 120) or None,
+        })
     recovery = body.get("recovery") if isinstance(body.get("recovery"), Mapping) else None
     if isinstance(recovery, Mapping):
         evidence["body"]["recovery_state"] = _text(recovery.get("state"), 24) or None
@@ -187,15 +264,56 @@ def classify_door(*, location: Mapping[str, Any], world_ok: bool,
             "evidence": evidence,
         }
 
-    if not world_ok or str(location.get("status") or "") != "available":
-        return answer(None, DOOR_STATUS_UNAVAILABLE,
-                      str(location.get("reason_code") or world_reason or "LOCATION_UNAVAILABLE"))
-    home = location.get("home")
-    if home is False:
-        return answer(DOOR_OUT_IN_TOWN, DOOR_STATUS_OK, None)
-    if home is not True:
-        # 老 World 没给 home 标记时，不猜「应该在家」。
-        return answer(None, DOOR_STATUS_UNKNOWN, "LOCATION_HOME_FLAG_MISSING")
+    location_available = bool(world_ok
+                              and str(location.get("status") or "") == "available")
+    world_home = location.get("home") if location_available else None
+
+    def redact_away_place() -> None:
+        """The partner door sign says "out", not which private place she is in."""
+
+        evidence["location"].update({
+            "place_id": None,
+            "area_id": None,
+            "name": None,
+            "place_redacted": True,
+        })
+
+    if spatial_available:
+        if locale in ("away", "in_transit"):
+            # The journey is the newer physical-presence fact.  A stale World "home"
+            # flag must not turn "at the bookstore" into "home and available".
+            if world_home is True:
+                evidence["spatial"]["source_conflict"] = True
+            redact_away_place()
+            return answer(DOOR_OUT_IN_TOWN, DOOR_STATUS_OK, None)
+        if locale != "home_ground":
+            # Journey present but its locale is not usable: stay unknown, do not fall
+            # back to a World location that may belong to another time.
+            return answer(None, DOOR_STATUS_UNKNOWN,
+                          str(spatial.get("reason_code") or DOOR_REASON_JOURNEY_LOCALE_UNKNOWN))
+        # home_ground: the journey says she is home.  A World "out" flag is a real
+        # source conflict; do not claim either side.
+        if not location_available:
+            return answer(None, DOOR_STATUS_UNAVAILABLE,
+                          str(location.get("reason_code") or world_reason
+                              or "LOCATION_UNAVAILABLE"))
+        if world_home is False:
+            evidence["spatial"]["source_conflict"] = True
+            return answer(None, DOOR_STATUS_UNKNOWN, DOOR_REASON_LOCATION_CONFLICT)
+    else:
+        # No v0.4 neighborhood world (or no journey yet): keep the original World
+        # semantics.  "No neighborhood" is not evidence that she left.
+        if not location_available:
+            return answer(None, DOOR_STATUS_UNAVAILABLE,
+                          str(location.get("reason_code") or world_reason
+                              or "LOCATION_UNAVAILABLE"))
+        if world_home is False:
+            redact_away_place()
+            return answer(DOOR_OUT_IN_TOWN, DOOR_STATUS_OK, None)
+        if world_home is not True:
+            # 老 World 没给 home 标记时，不猜「应该在家」。
+            return answer(None, DOOR_STATUS_UNKNOWN, "LOCATION_HOME_FLAG_MISSING")
+
     if not canonical.get("available"):
         return answer(None, DOOR_STATUS_UNAVAILABLE,
                       str(canonical.get("reason_code") or "CANONICAL_STATE_UNAVAILABLE"))
@@ -204,7 +322,13 @@ def classify_door(*, location: Mapping[str, Any], world_ok: bool,
         evidence["resting_basis"] = "OWNER_RECOVERY_ACTIVE_SLEEP_LIKE"
         return answer(DOOR_RESTING, DOOR_STATUS_OK, None)
     if isinstance(foreground, Mapping) and str(foreground.get("status") or "") == "ACTIVE":
-        return answer(DOOR_FOCUSED_WORK, DOOR_STATUS_OK, None)
+        if _foreground_predates_departure(canonical, spatial):
+            # She really left after this Activity started.  Re-entering the house does
+            # not prove she sat back down; a fresh focus must be recorded.
+            evidence["activity"]["focus_basis"] = "PRE_DEPARTURE_ACTIVITY_NOT_RECONFIRMED"
+        else:
+            evidence["activity"]["focus_basis"] = "ACTIVE_FOREGROUND"
+            return answer(DOOR_FOCUSED_WORK, DOOR_STATUS_OK, None)
     if evidence["body"]["recovery_state"] is None:
         # 恢复会话事实读不到：此刻可能正在睡，不能默认在家开放。
         return answer(None, DOOR_STATUS_UNAVAILABLE, "BODY_RECOVERY_UNAVAILABLE")
@@ -469,6 +593,7 @@ __all__ = [
     "RETAINED_SHARE_STATES",
     "classify_door",
     "communication_block",
+    "current_spatial",
     "falls_on_local_day",
     "foreground_work_identity",
     "next_business_day",

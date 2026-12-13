@@ -112,7 +112,22 @@ COMMITMENT_KINDS: tuple[str, ...] = (
     "BOOK_OR_ITEM_RESERVATION",
     "SCHEDULED_APPOINTMENT",
     "INDEPENDENT_NPC_PLAN",
+    # v0.4 §42/§45: she explicitly accepted one resident's concrete work request.
+    # Only this kind is created by an explicit acceptance; declining or merely
+    # offering an idea never produces a commitment.
+    "REQUESTED_WORK_DELIVERY",
+    # v1.2: a concrete time/place offered by the partner is *not* an appointment
+    # yet.  It stays here as a pending question and only an explicit character
+    # response promotes it into a real ``SCHEDULED_APPOINTMENT``.
+    "APPOINTMENT_PROPOSAL",
 )
+
+# An appointment proposal is a question, not a promise.  Time passing, a
+# read-only projection, a restart or a repeated tick never answers it.
+APPOINTMENT_PROPOSAL_KIND = "APPOINTMENT_PROPOSAL"
+PROPOSAL_OPEN_STATES: frozenset[str] = frozenset({"PROPOSED"})
+PROPOSAL_TERMINAL_STATES: frozenset[str] = frozenset({"ACCEPTED", "DECLINED"})
+PROPOSAL_RESPONSES: tuple[str, ...] = ("accept", "decline")
 
 INDEPENDENT_PLAN_EFFECT_KINDS: tuple[str, ...] = (
     "TEMPORARY_CLOSE",
@@ -158,8 +173,22 @@ PLAN_TERMINAL_STATES: frozenset[str] = frozenset({
     "CANCELLED_BY_WEATHER",
 })
 
+# v0.4 §42/§45: an accepted work request is either fulfilled by a resident
+# adopting the exact delivered version, or closed without display because the
+# resident rejected it.  A "held" decision changes nothing here: the commitment
+# stays ACCEPTED so a revised version may still be delivered.
+REQUESTED_WORK_OPEN_STATES: frozenset[str] = frozenset({"ACCEPTED"})
+REQUESTED_WORK_TERMINAL_STATES: frozenset[str] = frozenset({
+    "FULFILLED",
+    "CLOSED_UNFULFILLED",
+})
+
 TERMINAL_COMMITMENT_STATES: frozenset[str] = (
-    RESERVATION_TERMINAL_STATES | APPOINTMENT_TERMINAL_STATES | PLAN_TERMINAL_STATES
+    RESERVATION_TERMINAL_STATES
+    | APPOINTMENT_TERMINAL_STATES
+    | PLAN_TERMINAL_STATES
+    | REQUESTED_WORK_TERMINAL_STATES
+    | PROPOSAL_TERMINAL_STATES
 )
 
 RAIN_AND_SEVERE_WEATHERS: frozenset[str] = frozenset({
@@ -2222,6 +2251,48 @@ def create_commitment(
             "indoor_fallback_venue_id": indoor_fallback or None,
         }
 
+    elif kind == "APPOINTMENT_PROPOSAL":
+        # Same concrete time/place fields as a real appointment, but the record
+        # is explicitly *pending*: no due clock, no ACTIVE_WINDOW, no trip.
+        ws_raw = payload.get("window_start_at") or payload.get("start_at")
+        ws_dt = _parse_dt(ws_raw)
+        if ws_dt is None:
+            raise WorldCommitmentsError(
+                400, "INVALID_FIELDS", "window_start_at is required for APPOINTMENT_PROPOSAL"
+            )
+        if ws_dt < now_dt:
+            raise WorldCommitmentsError(
+                400,
+                "RETROACTIVE_FABRICATION_FORBIDDEN",
+                f"Backdated window_start_at is forbidden: {_format_iso(ws_dt)} < {now_str}",
+            )
+        we_raw = payload.get("window_end_at") or payload.get("end_at")
+        if we_raw is not None:
+            we_dt = _parse_dt(we_raw)
+            if we_dt is None or we_dt <= ws_dt:
+                raise WorldCommitmentsError(400, "INVALID_FIELDS", "window_end_at must be after window_start_at")
+        else:
+            we_dt = ws_dt + timedelta(minutes=DEFAULT_APPOINTMENT_DURATION_MINUTES)
+
+        indoor_fallback = _clean_text_field(
+            payload.get("indoor_fallback_venue_id"),
+            field_name="indoor_fallback_venue_id",
+            max_len=64,
+        )
+        kind_fields = {
+            "state": "PROPOSED",
+            "window_start_at": _format_iso(ws_dt),
+            "window_end_at": _format_iso(we_dt),
+            # A pending question has no due time: no heartbeat wake, no
+            # automatic ACTIVE_WINDOW and no MISSED transition.
+            "next_due_at": None,
+            "weather_sensitive": bool(payload.get("weather_sensitive", False)),
+            "indoor_fallback_venue_id": indoor_fallback or None,
+            "proposal_response": None,
+            "responded_at": None,
+            "appointment_commitment_id": None,
+        }
+
     elif kind == "INDEPENDENT_NPC_PLAN":
         effect_kind = str(payload.get("effect_kind") or "").strip().upper()
         if effect_kind not in INDEPENDENT_PLAN_EFFECT_KINDS:
@@ -2267,6 +2338,42 @@ def create_commitment(
             "catalog_item_spec": copy.deepcopy(dict(spec_raw)) if isinstance(spec_raw, Mapping) else None,
         }
         requested_by = "npc"
+
+    elif kind == "REQUESTED_WORK_DELIVERY":
+        # Ch.42 §02 / Ch.45: the resident described one concrete work, and she
+        # explicitly said yes.  There is no due clock and no auto-advance: a
+        # resident acceptance is not a deadline.  ``next_due_at`` stays None so
+        # the zero-idle-spin heartbeat never wakes for this kind.
+        if not str(payload.get("requested_by") or "").strip():
+            requested_by = "npc"
+        spec_cn = _clean_text_field(
+            payload.get("request_spec_cn"), field_name="request_spec_cn", min_len=0, max_len=400
+        )
+        accept_note_cn = _clean_text_field(
+            payload.get("accept_note_cn"), field_name="accept_note_cn", min_len=0, max_len=200
+        )
+        due_iso: Optional[str] = None
+        due_raw = payload.get("due_at") or payload.get("delivery_due_at")
+        if due_raw is not None:
+            due_dt = _parse_dt(due_raw)
+            if due_dt is None:
+                raise WorldCommitmentsError(400, "INVALID_FIELDS", f"Invalid due_at: {due_raw!r}")
+            if due_dt < now_dt:
+                raise WorldCommitmentsError(
+                    400,
+                    "RETROACTIVE_FABRICATION_FORBIDDEN",
+                    f"Backdated due_at is forbidden: {_format_iso(due_dt)} < {now_str}",
+                )
+            due_iso = _format_iso(due_dt)
+        kind_fields = {
+            "state": "ACCEPTED",
+            "accepted_at": now_str,
+            "due_at": due_iso,
+            "next_due_at": None,
+            "request_spec_cn": spec_cn,
+            "accept_note_cn": accept_note_cn,
+            "weather_sensitive": False,
+        }
 
     resolved_root = _resolve_day_root(day_root)
     state_path = resolved_root.joinpath(*STATE_REL_PATH)
@@ -2340,6 +2447,8 @@ def create_commitment(
             "BOOK_OR_ITEM_RESERVATION": "rsv",
             "SCHEDULED_APPOINTMENT": "apt",
             "INDEPENDENT_NPC_PLAN": "pln",
+            "REQUESTED_WORK_DELIVERY": "rwd",
+            "APPOINTMENT_PROPOSAL": "prp",
         }[kind]
         commitment_id = explicit_cid or f"cmt_{kind_prefix}_{seq:04d}_{secrets.token_hex(3)}"
         if commitment_id in state["commitments"]:
@@ -2391,6 +2500,361 @@ def create_commitment(
             "llm_calls": 0,
         }
 
+        if eff_op_key:
+            _tx.stamp_receipt(
+                state,
+                eff_op_key,
+                result,
+                revision=state["revision"],
+                dict_key="operation_receipts",
+                payload_hash=payload_hash,
+                committed_at=now_str,
+            )
+            _tx.trim_receipts_by_op_seq(
+                state,
+                dict_key="operation_receipts",
+                max_keep=MAX_OPERATION_RECEIPTS,
+            )
+            state["op_seq"] = int(state.get("next_op_seq") or 0)
+
+        _atomic_write_json_0600(day_root, resolved_root, state_path, state)
+        return result
+
+
+def update_requested_work_commitment(
+    day_root: Path | str,
+    *,
+    commitment_id: str,
+    outcome: str,
+    operation_key: Optional[str] = None,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Settle one accepted requested-work commitment without touching its request body.
+
+    ``outcome`` is the resident's real decision on the exact delivered version:
+    ``adopted`` -> ``FULFILLED``, ``rejected`` -> ``CLOSED_UNFULFILLED``.
+    A "held" decision never reaches here: the work is still pending review and
+    the commitment stays ``ACCEPTED``.  The same operation key replays the same
+    answer; a different key on an already-terminal commitment is a named
+    conflict instead of a second state change.
+    """
+    normalized = str(outcome or "").strip().lower()
+    if normalized not in ("adopted", "rejected"):
+        raise WorldCommitmentsError(
+            400, "INVALID_FIELDS", f"Unsupported requested-work outcome {outcome!r}"
+        )
+    target_state = "FULFILLED" if normalized == "adopted" else "CLOSED_UNFULFILLED"
+    cid = _clean_text_field(commitment_id, field_name="commitment_id", min_len=1, max_len=96)
+    eff_op_key = _validate_operation_key(operation_key)
+    now_dt, now_str = _resolve_now(now_iso)
+
+    resolved_root = _resolve_day_root(day_root)
+    state_path = resolved_root.joinpath(*STATE_REL_PATH)
+    _assert_no_symlink_chain(day_root, resolved_root, state_path)
+    payload_hash = _tx.payload_fingerprint({
+        "op": "update_requested_work_commitment",
+        "commitment_id": cid,
+        "outcome": normalized,
+    })
+
+    with _tx.state_file_lock(state_path):
+        _assert_no_symlink_chain(day_root, resolved_root, state_path)
+        existing_doc = _read_json_readonly(state_path)
+        if existing_doc is None:
+            raise WorldCommitmentsError(404, "COMMITMENT_NOT_FOUND", f"Unknown commitment {cid!r}")
+        state = _ensure_state_hydrated(existing_doc, resolved_root, now_str)
+
+        if eff_op_key:
+            reconcile_kind, hit = _tx.reconcile_evicted_or_active_op(
+                resolved_root,
+                state,
+                eff_op_key,
+                dict_key="operation_receipts",
+                payload_hash=payload_hash,
+            )
+            if reconcile_kind == "conflict":
+                raise WorldCommitmentsError(409, "OPERATION_KEY_CONFLICT", f"operation_key conflict: {eff_op_key}")
+            if reconcile_kind == "expired":
+                raise WorldCommitmentsError(409, "RETRY_WINDOW_EXPIRED", f"operation_key expired: {eff_op_key}")
+            if reconcile_kind in ("hit_full", "hit_evicted") and isinstance(hit, Mapping):
+                replay = copy.deepcopy(dict(hit))
+                replay["ok"] = True
+                replay["already_applied"] = True
+                replay["status"] = "already_applied"
+                replay["command_status"] = "DUPLICATE"
+                replay["llm_calls"] = 0
+                return replay
+
+        commitments = state.get("commitments")
+        row = commitments.get(cid) if isinstance(commitments, Mapping) else None
+        if not isinstance(row, Mapping):
+            raise WorldCommitmentsError(404, "COMMITMENT_NOT_FOUND", f"Unknown commitment {cid!r}")
+        if str(row.get("kind") or "") != "REQUESTED_WORK_DELIVERY":
+            raise WorldCommitmentsError(
+                409, "COMMITMENT_KIND_MISMATCH", f"Commitment {cid!r} is not a requested-work commitment"
+            )
+
+        if str(row.get("state") or "") == target_state:
+            return {
+                "ok": True,
+                "status": "already_applied",
+                "command_status": "DUPLICATE",
+                "already_applied": True,
+                "commitment_id": cid,
+                "from_state": str(row.get("state") or ""),
+                "to_state": target_state,
+                "revision": int(state.get("revision") or 0),
+                "llm_calls": 0,
+            }
+        if _is_commitment_terminal(row):
+            raise WorldCommitmentsError(
+                409,
+                "COMMITMENT_ALREADY_TERMINAL",
+                f"Commitment {cid!r} is already {row.get('state')!r}",
+            )
+
+        from_state = str(row.get("state") or "")
+        row["state"] = target_state
+        row["updated_at"] = now_str
+        row["settled_at"] = now_str
+        row["next_due_at"] = None
+        row["resident_outcome"] = normalized
+        _append_history(
+            row,
+            at_iso=now_str,
+            from_state=from_state,
+            to_state=target_state,
+            note_cn=(
+                "居民采用了交付的那一版作品。"
+                if normalized == "adopted"
+                else "居民这次没有采用交付的版本，作品不再进入陈列。"
+            ),
+        )
+        _recompute_min_next_due_at(state)
+        state["revision"] = int(state.get("revision") or 0) + 1
+        state["updated_at"] = now_str
+
+        result: dict[str, Any] = {
+            "ok": True,
+            "status": "applied",
+            "command_status": "APPLIED",
+            "already_applied": False,
+            "commitment_id": cid,
+            "from_state": from_state,
+            "to_state": target_state,
+            "revision": state["revision"],
+            "llm_calls": 0,
+        }
+        if eff_op_key:
+            _tx.stamp_receipt(
+                state,
+                eff_op_key,
+                result,
+                revision=state["revision"],
+                dict_key="operation_receipts",
+                payload_hash=payload_hash,
+                committed_at=now_str,
+            )
+            _tx.trim_receipts_by_op_seq(
+                state,
+                dict_key="operation_receipts",
+                max_keep=MAX_OPERATION_RECEIPTS,
+            )
+            state["op_seq"] = int(state.get("next_op_seq") or 0)
+
+        _atomic_write_json_0600(day_root, resolved_root, state_path, state)
+        return result
+
+
+def respond_to_appointment_proposal(
+    day_root: Path | str,
+    *,
+    commitment_id: str,
+    response: str,
+    operation_key: Optional[str] = None,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Answer one pending appointment proposal with an explicit character decision.
+
+    ``response`` is the structured life decision (``"accept"`` | ``"decline"``),
+    never ordinary chat text.  ``accept`` promotes the proposal's own time,
+    place and identity into one formal ``SCHEDULED_APPOINTMENT`` inside the same
+    persisted owner; ``decline`` only records the refusal.  Reading, time
+    passing, restarts and repeated ticks never call this function, and the same
+    proposal can never produce a second appointment.
+    """
+    normalized = str(response or "").strip().lower()
+    if normalized not in PROPOSAL_RESPONSES:
+        raise WorldCommitmentsError(
+            400, "INVALID_FIELDS", f"Unsupported appointment proposal response {response!r}"
+        )
+    target_state = "ACCEPTED" if normalized == "accept" else "DECLINED"
+    cid = _clean_text_field(commitment_id, field_name="commitment_id", min_len=1, max_len=96)
+    eff_op_key = _validate_operation_key(operation_key)
+    _now_dt, now_str = _resolve_now(now_iso)
+
+    resolved_root = _resolve_day_root(day_root)
+    state_path = resolved_root.joinpath(*STATE_REL_PATH)
+    _assert_no_symlink_chain(day_root, resolved_root, state_path)
+    payload_hash = _tx.payload_fingerprint({
+        "op": "respond_to_appointment_proposal",
+        "commitment_id": cid,
+        "response": normalized,
+    })
+
+    with _tx.state_file_lock(state_path):
+        _assert_no_symlink_chain(day_root, resolved_root, state_path)
+        existing_doc = _read_json_readonly(state_path)
+        if existing_doc is None:
+            raise WorldCommitmentsError(404, "COMMITMENT_NOT_FOUND", f"Unknown commitment {cid!r}")
+        state = _ensure_state_hydrated(existing_doc, resolved_root, now_str)
+
+        if eff_op_key:
+            reconcile_kind, hit = _tx.reconcile_evicted_or_active_op(
+                resolved_root,
+                state,
+                eff_op_key,
+                dict_key="operation_receipts",
+                payload_hash=payload_hash,
+            )
+            if reconcile_kind == "conflict":
+                raise WorldCommitmentsError(409, "OPERATION_KEY_CONFLICT", f"operation_key conflict: {eff_op_key}")
+            if reconcile_kind == "expired":
+                raise WorldCommitmentsError(409, "RETRY_WINDOW_EXPIRED", f"operation_key expired: {eff_op_key}")
+            if reconcile_kind in ("hit_full", "hit_evicted") and isinstance(hit, Mapping):
+                replay = copy.deepcopy(dict(hit))
+                replay["ok"] = True
+                replay["already_applied"] = True
+                replay["status"] = "already_applied"
+                replay["command_status"] = "DUPLICATE"
+                replay["llm_calls"] = 0
+                return replay
+
+        commitments = state.get("commitments")
+        row = commitments.get(cid) if isinstance(commitments, Mapping) else None
+        if not isinstance(row, Mapping):
+            raise WorldCommitmentsError(404, "COMMITMENT_NOT_FOUND", f"Unknown commitment {cid!r}")
+        if str(row.get("kind") or "") != "APPOINTMENT_PROPOSAL":
+            raise WorldCommitmentsError(
+                409, "COMMITMENT_KIND_MISMATCH", f"Commitment {cid!r} is not an appointment proposal"
+            )
+
+        current_state = str(row.get("state") or "")
+        appointment_pointer = str(row.get("appointment_commitment_id") or "").strip() or None
+        if current_state == target_state:
+            existing_appt = (
+                commitments.get(appointment_pointer)
+                if appointment_pointer and isinstance(commitments, Mapping)
+                else None
+            )
+            return {
+                "ok": True,
+                "status": "already_applied",
+                "command_status": "DUPLICATE",
+                "already_applied": True,
+                "commitment_id": cid,
+                "proposal_id": cid,
+                "response": normalized,
+                "from_state": current_state,
+                "to_state": target_state,
+                "appointment_commitment_id": appointment_pointer,
+                "appointment": copy.deepcopy(dict(existing_appt)) if isinstance(existing_appt, Mapping) else None,
+                "revision": int(state.get("revision") or 0),
+                "llm_calls": 0,
+            }
+        if current_state in PROPOSAL_TERMINAL_STATES:
+            raise WorldCommitmentsError(
+                409,
+                "PROPOSAL_ALREADY_ANSWERED",
+                f"Appointment proposal {cid!r} was already answered as {current_state}",
+            )
+        if current_state not in PROPOSAL_OPEN_STATES:
+            raise WorldCommitmentsError(
+                409,
+                "PROPOSAL_NOT_PENDING",
+                f"Appointment proposal {cid!r} is {current_state!r}, not awaiting a response",
+            )
+
+        appointment: Optional[dict[str, Any]] = None
+        if normalized == "accept":
+            seq = int(state.get("next_commitment_seq") or 0) + 1
+            state["next_commitment_seq"] = seq
+            appointment_id = f"cmt_apt_{seq:04d}_{secrets.token_hex(3)}"
+            while appointment_id in commitments:
+                appointment_id = f"cmt_apt_{seq:04d}_{secrets.token_hex(3)}"
+            appointment = {
+                "commitment_id": appointment_id,
+                "kind": "SCHEDULED_APPOINTMENT",
+                "npc_id": str(row.get("npc_id") or ""),
+                "npc_display_name": str(row.get("npc_display_name") or ""),
+                "npc_role_slot": str(row.get("npc_role_slot") or ""),
+                "venue_id": str(row.get("venue_id") or ""),
+                "title_cn": str(row.get("title_cn") or ""),
+                "requested_by": str(row.get("requested_by") or "partner"),
+                "created_by_side": "subject",
+                "created_at": now_str,
+                "updated_at": now_str,
+                "source_ref": row.get("source_ref"),
+                "item_id": None,
+                "origin_proposal_commitment_id": cid,
+                "state": "SCHEDULED",
+                "window_start_at": row.get("window_start_at"),
+                "window_end_at": row.get("window_end_at"),
+                "next_due_at": row.get("window_start_at"),
+                "weather_sensitive": bool(row.get("weather_sensitive")),
+                "indoor_fallback_venue_id": row.get("indoor_fallback_venue_id"),
+                "history": [
+                    {
+                        "at": now_str,
+                        "from_state": "",
+                        "to_state": "SCHEDULED",
+                        "note_cn": f"接受了约见提议「{str(row.get('title_cn') or '')}」，正式约定成立。",
+                    }
+                ],
+            }
+            commitments[appointment_id] = appointment
+
+        row["state"] = target_state
+        row["proposal_response"] = normalized
+        row["responded_at"] = now_str
+        row["updated_at"] = now_str
+        row["next_due_at"] = None
+        if appointment is not None:
+            row["appointment_commitment_id"] = appointment["commitment_id"]
+        _append_history(
+            row,
+            at_iso=now_str,
+            from_state=current_state,
+            to_state=target_state,
+            note_cn=(
+                f"接受了约见提议「{str(row.get('title_cn') or '')}」，转入正式约定。"
+                if normalized == "accept"
+                else f"婉拒了约见提议「{str(row.get('title_cn') or '')}」。"
+            ),
+        )
+
+        _prune_commitments_ring(state)
+        _recompute_min_next_due_at(state)
+        state["revision"] = int(state.get("revision") or 0) + 1
+        state["updated_at"] = now_str
+
+        result: dict[str, Any] = {
+            "ok": True,
+            "status": "applied",
+            "command_status": "APPLIED",
+            "already_applied": False,
+            "commitment_id": cid,
+            "proposal_id": cid,
+            "response": normalized,
+            "from_state": current_state,
+            "to_state": target_state,
+            "appointment_commitment_id": (
+                str(appointment["commitment_id"]) if appointment is not None else None
+            ),
+            "appointment": copy.deepcopy(appointment),
+            "revision": state["revision"],
+            "llm_calls": 0,
+        }
         if eff_op_key:
             _tx.stamp_receipt(
                 state,
@@ -3243,9 +3707,259 @@ def read_world_commitments_zero_write(
     }
 
 
+# ---------------------------------------------------------------------------
+# In-Person Appointment Grounding (movement/contact authority bridge)
+# ---------------------------------------------------------------------------
+#
+# A commitment record is not a meeting.  An ordinary character may only settle a
+# ``SCHEDULED_APPOINTMENT`` after the *same instance's* movement authority puts
+# them at a place the explicit cross-map binding assigns to that venue.  The
+# helpers below read the subject's raw current world place from the v0.5 living
+# town projection (which itself folds in the canonical ``world_state.json``),
+# and compare it against ``instance_paths.CANONICAL_LOCATION_BRIDGE``.  Only
+# explicit bridge rows count: a same-named venue in another world (``coffee_house``
+# and the like) is *not* silently accepted through the normalisation heuristic.
+
+IN_PERSON_APPOINTMENT_ACTION = "fulfill_appointment"
+
+
+def _venue_explicit_world_binding(venue_id: str) -> Optional[dict[str, Any]]:
+    """Return the explicit canonical-world slice binding for a commitment venue.
+
+    Returns ``None`` when the venue has no formal row in
+    ``instance_paths.CANONICAL_LOCATION_BRIDGE``; callers must record that as a
+    gap rather than inventing a binding from a same-sounding name.
+    """
+    canon = _canonical_venue(venue_id)
+    entry = _instance_paths.CANONICAL_LOCATION_BRIDGE.get(canon)
+    if not isinstance(entry, Mapping):
+        return None
+    return {
+        "canonical_venue_id": canon,
+        "world_place_id": canon,
+        "v04_place_id": str(entry.get("v04_place_id") or ""),
+        "v05_spot_id": str(entry.get("v05_spot_id") or ""),
+        "is_outdoor": bool(entry.get("is_outdoor")),
+    }
+
+
+def _read_subject_world_place_zero_write(
+    resolved_root: Path,
+    *,
+    now_str: str,
+) -> dict[str, Any]:
+    """Zero-write read of where the subject really is, plus its explicit slot.
+
+    The v0.5 living town projection is the movement authority used by the daily
+    living routine; it already resolves ``data/world/world_state.json`` into a
+    raw world place id.  If that projection is unavailable we fall back to the
+    canonical world-state reader.  The returned ``explicit_v05_spot_id`` is
+    populated only from an explicit bridge row, never from the token heuristic.
+    """
+    raw_place = ""
+    source = ""
+    try:
+        from components.world.scripts import v05_living_town_engine as _lt
+    except Exception:  # pragma: no cover - flat script import fallback
+        try:
+            import v05_living_town_engine as _lt  # type: ignore[no-redef]
+        except Exception:
+            _lt = None  # type: ignore[assignment]
+    if _lt is not None:
+        try:
+            snap = _lt.read_living_town_snapshot(resolved_root, now_iso=now_str)
+            if not bool(snap.get("barrier_fail_closed")) and not bool(snap.get("forget_barrier_fail_closed")):
+                presence = snap.get("ta_presence") if isinstance(snap.get("ta_presence"), Mapping) else {}
+                cand = str(presence.get("world_place_id") or "").strip().lower()
+                if cand:
+                    raw_place = cand
+                    source = "v05_living_town"
+        except Exception:
+            pass
+    if not raw_place:
+        try:
+            loc = _instance_paths.read_canonical_world_location_zero_write(resolved_root)
+        except Exception:
+            loc = {}
+        if bool(loc.get("found")):
+            raw_place = str(loc.get("world_place_id") or "").strip().lower()
+            source = "canonical_world_state"
+
+    explicit_spot: Optional[str] = None
+    if raw_place:
+        entry = _instance_paths.CANONICAL_LOCATION_BRIDGE.get(raw_place)
+        if not isinstance(entry, Mapping):
+            entry = _instance_paths.CANONICAL_LOCATION_BRIDGE.get(_canonical_venue(raw_place))
+        if isinstance(entry, Mapping):
+            explicit_spot = str(entry.get("v05_spot_id") or "").strip() or None
+    return {
+        "world_place_id": raw_place or None,
+        "source": source or None,
+        "explicit_v05_spot_id": explicit_spot,
+    }
+
+
+def _subject_at_bound_venue_zero_write(
+    resolved_root: Path,
+    binding: Optional[Mapping[str, Any]],
+    *,
+    now_str: str,
+) -> tuple[bool, dict[str, Any]]:
+    current = _read_subject_world_place_zero_write(resolved_root, now_str=now_str)
+    bound_spot = str(binding.get("v05_spot_id") or "") if isinstance(binding, Mapping) else ""
+    at_venue = bool(
+        binding is not None
+        and bound_spot
+        and bound_spot != "home"
+        and current.get("explicit_v05_spot_id") == bound_spot
+    )
+    return at_venue, current
+
+
+def read_appointment_trips_zero_write(
+    day_root: Path | str,
+    *,
+    actor_side: str = "subject",
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """List active appointments as facts an ordinary character can act on.
+
+    Zero writes / zero LLM calls.  Each row states whether the venue has an
+    *explicit* cross-map binding, whether the subject is already there, and
+    whether it is currently a departable trip.  This is a fact projection, not
+    an action grant: the character still has to decide and the next command
+    still has to settle through the real server-side contact path.
+    """
+    side = _normalize_actor_side(actor_side)
+    _now_dt, now_str = _resolve_now(now_iso)
+    resolved_root = _resolve_day_root(day_root)
+    view = read_world_commitments_zero_write(resolved_root, actor_side=side, now_iso=now_str)
+    if bool(view.get("forget_barrier_fail_closed")):
+        return {
+            "ok": True,
+            "schema": SCHEMA,
+            "observed_at": now_str,
+            "actor_side": side,
+            "current_world_place_id": None,
+            "current_location_source": None,
+            "trips": [],
+            "forget_barrier_active": True,
+            "forget_barrier_fail_closed": True,
+            "zero_write": True,
+            "llm_calls": 0,
+        }
+
+    rows = view.get("active_commitments") if isinstance(view.get("active_commitments"), list) else []
+    trips: list[dict[str, Any]] = []
+    current_seen: Optional[dict[str, Any]] = None
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        if str(row.get("kind") or "") != "SCHEDULED_APPOINTMENT":
+            continue
+        if str(row.get("state") or "") not in APPOINTMENT_OPEN_STATES:
+            continue
+        cid = str(row.get("commitment_id") or "").strip()
+        if not cid:
+            continue
+        binding = _venue_explicit_world_binding(str(row.get("venue_id") or ""))
+        at_venue, current = _subject_at_bound_venue_zero_write(resolved_root, binding, now_str=now_str)
+        current_seen = current_seen or current
+        trips.append({
+            "commitment_id": cid,
+            "title_cn": str(row.get("title_cn") or ""),
+            "state": str(row.get("state") or ""),
+            "venue_id": str(row.get("venue_id") or ""),
+            "window_start_at": row.get("window_start_at"),
+            "window_end_at": row.get("window_end_at"),
+            "bound_venue": copy.deepcopy(dict(binding)) if binding is not None else None,
+            "at_bound_venue": at_venue,
+            "requires_outing": bool(binding is not None and not at_venue),
+            "can_depart_trip": bool(binding is not None and not at_venue),
+            "unbound_reason": None if binding is not None else "NO_EXPLICIT_WORLD_BINDING",
+        })
+
+    return {
+        "ok": True,
+        "schema": SCHEMA,
+        "observed_at": now_str,
+        "actor_side": side,
+        "current_world_place_id": (current_seen or {}).get("world_place_id"),
+        "current_location_source": (current_seen or {}).get("source"),
+        "current_explicit_v05_spot_id": (current_seen or {}).get("explicit_v05_spot_id"),
+        "trips": trips,
+        "forget_barrier_active": bool(view.get("forget_barrier_active")),
+        "forget_barrier_fail_closed": False,
+        "zero_write": True,
+        "llm_calls": 0,
+    }
+
+
+def contact_npc_or_venue_in_person(
+    day_root: Path | str,
+    *,
+    commitment_id: str,
+    actor_side: str = "subject",
+    operation_key: Optional[str] = None,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Settle an appointment only when the subject is really at its bound venue.
+
+    The venue is resolved from the persisted commitment itself (callers cannot
+    hand in a "matching venue"), and the current place is read from the
+    instance's movement authority.  A refusal happens before any write.  When
+    the check passes the existing ``contact_npc_or_venue`` path performs the
+    real server-side settlement, so idempotency receipts and epistemic updates
+    stay in one place.
+    """
+    side = _normalize_actor_side(actor_side)
+    clean_cid = _clean_text_field(commitment_id, field_name="commitment_id", min_len=1, max_len=96)
+    _now_dt, now_str = _resolve_now(now_iso)
+    resolved_root = _resolve_day_root(day_root)
+
+    view = read_world_commitments_zero_write(resolved_root, actor_side=side, now_iso=now_str)
+    if bool(view.get("forget_barrier_fail_closed")):
+        raise WorldCommitmentsError(503, "FORGET_BARRIER_FAIL_CLOSED", "Unified forget barrier failed closed")
+    target: Optional[Mapping[str, Any]] = None
+    for row in view.get("commitments") or ():
+        if isinstance(row, Mapping) and str(row.get("commitment_id") or "") == clean_cid:
+            target = row
+            break
+    if target is None:
+        raise WorldCommitmentsError(404, "COMMITMENT_NOT_FOUND", "No matching appointment found")
+    if str(target.get("kind") or "") != "SCHEDULED_APPOINTMENT":
+        raise WorldCommitmentsError(400, "INVALID_FIELDS", "in-person contact only settles SCHEDULED_APPOINTMENT")
+    venue_id = str(target.get("venue_id") or "").strip()
+    binding = _venue_explicit_world_binding(venue_id)
+    if binding is None:
+        raise WorldCommitmentsError(
+            409,
+            "APPOINTMENT_VENUE_UNBOUND",
+            f"约定地点 {venue_id or '<空>'} 没有正式的跨图绑定，不能凭同名认作同一处",
+        )
+    at_venue, _current = _subject_at_bound_venue_zero_write(resolved_root, binding, now_str=now_str)
+    if not at_venue:
+        raise WorldCommitmentsError(
+            409,
+            "NOT_AT_APPOINTMENT_VENUE",
+            f"人不在约定地点（需要 {binding['v05_spot_id']}）",
+        )
+    return contact_npc_or_venue(
+        day_root,
+        venue_id=venue_id,
+        npc_id=str(target.get("npc_id") or "").strip() or None,
+        contact_action=IN_PERSON_APPOINTMENT_ACTION,
+        commitment_id=clean_cid,
+        actor_side=side,
+        operation_key=operation_key,
+        now_iso=now_str,
+    )
+
+
 __all__ = [
     "APPOINTMENT_OPEN_STATES",
     "APPOINTMENT_TERMINAL_STATES",
+    "APPOINTMENT_PROPOSAL_KIND",
     "CANONICAL_ROLE_SLOTS",
     "COMMITMENT_KINDS",
     "CONTACT_ACTIONS",
@@ -3257,9 +3971,14 @@ __all__ = [
     "MAX_VENUE_NOTICES",
     "PLAN_OPEN_STATES",
     "PLAN_TERMINAL_STATES",
+    "PROPOSAL_OPEN_STATES",
+    "PROPOSAL_RESPONSES",
+    "PROPOSAL_TERMINAL_STATES",
     "RAIN_AND_SEVERE_WEATHERS",
     "RESERVATION_OPEN_STATES",
     "RESERVATION_TERMINAL_STATES",
+    "REQUESTED_WORK_OPEN_STATES",
+    "REQUESTED_WORK_TERMINAL_STATES",
     "SCHEMA",
     "STATE_REL_PATH",
     "STATE_SCHEMA",
@@ -3269,10 +3988,14 @@ __all__ = [
     "check_heartbeat_needed_zero_write",
     "commitments_state_path",
     "contact_npc_or_venue",
+    "contact_npc_or_venue_in_person",
+    "read_appointment_trips_zero_write",
     "create_commitment",
     "derive_npc_presence_zero_write",
     "notify_world_condition_changed",
     "read_world_commitments_zero_write",
     "resolve_instance_npc_roster_zero_write",
     "resolve_npc_by_id_or_alias_zero_write",
+    "respond_to_appointment_proposal",
+    "update_requested_work_commitment",
 ]

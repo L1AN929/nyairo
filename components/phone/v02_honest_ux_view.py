@@ -338,6 +338,248 @@ def _matter_object_shared(obj: Mapping[str, Any]) -> bool:
     return _item_is_shared(obj)
 
 
+_READABLE_KIND = "readable"
+_BOOKMARK_RELATION = "tucked_in"
+
+
+def _readable_capability_id(obj: Mapping[str, Any]) -> Optional[str]:
+    """The row's own declared readable capability id, or ``None``."""
+
+    profile = obj.get("use_profile")
+    if not isinstance(profile, Mapping):
+        return None
+    for cap in profile.get("capabilities") or ():
+        if not isinstance(cap, Mapping):
+            continue
+        if str(cap.get("kind") or "").strip().lower() != _READABLE_KIND:
+            continue
+        cid = str(cap.get("capability_id") or "").strip()
+        if cid:
+            return cid
+    return None
+
+
+def _readable_current_page(
+    obj: Mapping[str, Any], capability_id: str
+) -> Optional[int]:
+    """The page she has really reached, read from the row's own use state."""
+
+    state = obj.get("use_state")
+    if not isinstance(state, Mapping):
+        return None
+    by_cap = state.get("by_capability")
+    if not isinstance(by_cap, Mapping):
+        return None
+    row = by_cap.get(capability_id)
+    if not isinstance(row, Mapping):
+        return None
+    page = row.get("current_page")
+    if isinstance(page, bool) or not isinstance(page, int) or page < 1:
+        return None
+    return int(page)
+
+
+def _row_is_closed_carrier(row: Mapping[str, Any]) -> bool:
+    """Whether a carrier row is physically shut (``sealed`` counts as closed)."""
+
+    profile = row.get("matter_profile")
+    raw = row.get("open_state")
+    if raw is None and isinstance(profile, Mapping):
+        raw = profile.get("open_state")
+    state = str(raw or "open").strip().lower()
+    if state not in ("open", "closed"):
+        state = "open"
+    if bool(row.get("sealed")) and not bool(row.get("unsealed_for_subject")):
+        state = "closed"
+    return state == "closed"
+
+
+def _closed_carrier_ancestor(
+    row: Mapping[str, Any], rows: Mapping[str, Mapping[str, Any]]
+) -> bool:
+    """A book shut inside a closed bag/cabinet is not a visible surface."""
+
+    seen: set[str] = set()
+    current = row
+    for _ in range(24):
+        parent_id = str(
+            current.get("parent_id")
+            or current.get("container_id")
+            or current.get("inside_id")
+            or ""
+        ).strip()
+        if not parent_id or parent_id in seen:
+            break
+        seen.add(parent_id)
+        parent = rows.get(parent_id)
+        if not isinstance(parent, Mapping):
+            break
+        if _row_is_closed_carrier(parent):
+            return True
+        current = parent
+    return False
+
+
+def _tucked_markers(
+    book_row: Mapping[str, Any],
+    rows: Mapping[str, Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Every real page marker tucked between this book's pages, deterministically."""
+
+    book_id = str(book_row.get("object_id") or "")
+    if not book_id:
+        return []
+    markers: list[dict[str, Any]] = []
+    for row in rows.values():
+        if str(row.get("parent_id") or "") != book_id:
+            continue
+        if str(row.get("placement_relation") or "") != _BOOKMARK_RELATION:
+            continue
+        if row.get("active", True) is False or row.get("_subject_hidden"):
+            continue
+        if row.get("held_by"):
+            continue
+        page = row.get("anchor_page")
+        if isinstance(page, bool) or not isinstance(page, int) or page < 1:
+            continue
+        markers.append(dict(row))
+    markers.sort(key=lambda r: (int(r["anchor_page"]), str(r.get("object_id") or "")))
+    return markers
+
+
+def _primary_marker(
+    markers: Sequence[Mapping[str, Any]], current_page: Optional[int]
+) -> Optional[dict[str, Any]]:
+    """The marker at her reading place, else nearest behind it, else earliest.
+
+    This mirrors the owner's own report ordering; it only chooses which
+    physical marker to describe and never turns a page.
+    """
+
+    if not markers:
+        return None
+    if current_page is None:
+        return dict(markers[0])
+    at_place = [m for m in markers if int(m["anchor_page"]) == current_page]
+    if at_place:
+        return dict(at_place[0])
+    behind = [m for m in markers if int(m["anchor_page"]) < current_page]
+    if behind:
+        return dict(behind[-1])
+    return dict(markers[0])
+
+
+def _bookmark_read_entry(
+    book_row: Mapping[str, Any],
+    *,
+    capability_id: str,
+    anchor_page: Optional[int],
+    current_page: Optional[int],
+    has_subject_capability: bool,
+    reachable: bool,
+    page_visible: bool,
+) -> dict[str, Any]:
+    """A pointer to the existing ``USE_OBJECT`` entry, never an execution.
+
+    The page is always one she has already obtained.  A marker ahead of her
+    reading place never makes the entry turn to that unread page; the entry
+    stays at the real breakpoint.  A partner view may see the physical marker
+    page but cannot navigate as her from this projection.
+    """
+
+    entry: dict[str, Any] = {
+        "kind": "existing_use_object",
+        "object_id": str(book_row.get("object_id") or ""),
+        "capability_id": capability_id,
+        "page": None,
+        "page_scope": "already_obtained",
+        "can_navigate": False,
+        "requires_subject_capability": True,
+        "executes_from_view": False,
+        "auto_advance": False,
+        "reason_code": None,
+    }
+    if not has_subject_capability:
+        entry["page"] = anchor_page if page_visible else None
+        entry["reason_code"] = "SUBJECT_ONLY_READ_ENTRY"
+        return entry
+    if not reachable:
+        entry["page"] = current_page
+        entry["reason_code"] = "BOOK_NOT_REACHABLE_CLOSED_CARRIER"
+        return entry
+    if current_page is None:
+        entry["reason_code"] = "NO_ACQUIRED_PAGE"
+        return entry
+    if anchor_page is not None and anchor_page <= current_page:
+        entry["page"] = anchor_page
+        entry["bookmark_ahead_of_reading"] = False
+    else:
+        entry["page"] = current_page
+        entry["bookmark_ahead_of_reading"] = True
+    entry["can_navigate"] = True
+    return entry
+
+
+def _physical_bookmark_surface(
+    book_row: Mapping[str, Any],
+    matter_rows_by_id: Mapping[str, Mapping[str, Any]],
+    *,
+    has_subject_capability: bool,
+) -> Optional[dict[str, Any]]:
+    """The real page marker tucked into this readable book, or ``None``.
+
+    The relation comes from the same live matter rows the display already
+    reads, so removing the marker or moving it to another book changes the
+    next projection.  The partner surface reports only what can be seen:
+    a shared marker with its page, a private marker only as "one is tucked
+    in", and no marker at all when the book is shut inside a closed carrier.
+    """
+
+    capability_id = _readable_capability_id(book_row)
+    if not capability_id:
+        return None
+    markers = _tucked_markers(book_row, matter_rows_by_id)
+    if not markers:
+        return None
+    current_page = _readable_current_page(book_row, capability_id)
+    marker = _primary_marker(markers, current_page)
+    if marker is None:
+        return None
+    hidden_in_closed_carrier = _closed_carrier_ancestor(book_row, matter_rows_by_id)
+    if not has_subject_capability and hidden_in_closed_carrier:
+        return None
+    marker_shared = _matter_object_shared(marker)
+    detail_visible = has_subject_capability or marker_shared
+    anchor_page = int(marker["anchor_page"]) if detail_visible else None
+    surface: dict[str, Any] = {
+        "present": True,
+        "marker_count": len(markers),
+        "bookmark_object_id": (
+            str(marker.get("object_id") or "") if detail_visible else None
+        ),
+        "bookmark_label_cn": (
+            str(marker.get("label_cn"))
+            if detail_visible and marker.get("label_cn")
+            else None
+        ),
+        "anchor_page": anchor_page,
+        "page_visible": detail_visible,
+        "detail_withheld": not detail_visible,
+        "reason_code": None if detail_visible else "BOOKMARK_DETAIL_PRIVATE",
+        "source": "v08_matter_space.tucked_in",
+    }
+    surface["read_entry"] = _bookmark_read_entry(
+        book_row,
+        capability_id=capability_id,
+        anchor_page=anchor_page,
+        current_page=current_page,
+        has_subject_capability=has_subject_capability,
+        reachable=not hidden_in_closed_carrier,
+        page_visible=detail_visible,
+    )
+    return surface
+
+
 def _read_matter_space_objects_zero_write(
     day_root: Path | str,
     *,
@@ -1020,6 +1262,8 @@ def _build_chatless_traces_zero_write(
         oid = str(obj.get("object_id") or "")
         if oid:
             matter_rows_by_id[oid] = dict(obj)
+    for obj in matter_objs:
+        oid = str(obj.get("object_id") or "")
         if obj.get("active", True) is False:
             continue
         if _is_barrier_blocked(obj, blocked_ids, barrier=barrier):
@@ -1039,6 +1283,8 @@ def _build_chatless_traces_zero_write(
                 or oid
             ),
             "zone_id": str(obj.get("effective_zone_id") or obj.get("zone_id") or obj.get("parent_id") or ""),
+            "place_id": str(obj.get("effective_place_id") or ""),
+            "carried_on_journey": bool(obj.get("carried_on_journey")),
             "shared": is_sh,
         })
 
@@ -1244,6 +1490,74 @@ def _build_chatless_traces_zero_write(
             "title_cn": str(item.get("label") or item.get("label_cn") or oid),
             "zone_id": str(item.get("zone") or item.get("zone_id") or ""),
             "shared": is_sh,
+        })
+
+    # Attach the physical page marker to whichever display row carries the
+    # book (a v08 trace, a matter row or a legacy room-layout row).  The
+    # relation is derived once from the live matter rows, so it cannot go
+    # stale when the marker is taken out or moved to another book.
+    for display_row in objects:
+        oid = str(display_row.get("object_id") or "")
+        book_row = matter_rows_by_id.get(oid)
+        if not oid or not isinstance(book_row, Mapping):
+            continue
+        if "physical_bookmark" in display_row:
+            continue
+        if book_row.get("active", True) is False:
+            continue
+        if not has_subject_capability and not _matter_object_shared(book_row):
+            continue
+        surface = _physical_bookmark_surface(
+            book_row,
+            matter_rows_by_id,
+            has_subject_capability=has_subject_capability,
+        )
+        if surface is not None:
+            display_row["physical_bookmark"] = surface
+
+    # The same authority can still surface a here-book that carries a real
+    # tucked marker even when no other list happens to carry its identity.
+    # It is built only from the already-filtered live matter row: active,
+    # permitted for this viewer, with a real placement.  No library-wide join,
+    # no closed/away/private object, and no invented row.
+    for book_id, book_row in matter_rows_by_id.items():
+        if book_id in seen_object_ids:
+            continue
+        if book_row.get("active", True) is False:
+            continue
+        if _is_barrier_blocked(book_row, blocked_ids, barrier=barrier):
+            continue
+        if not has_subject_capability and not _matter_object_shared(book_row):
+            continue
+        zone_id = str(
+            book_row.get("effective_zone_id")
+            or book_row.get("zone_id")
+            or book_row.get("parent_id")
+            or ""
+        )
+        if not zone_id:
+            continue
+        surface = _physical_bookmark_surface(
+            book_row,
+            matter_rows_by_id,
+            has_subject_capability=has_subject_capability,
+        )
+        if surface is None:
+            continue
+        seen_object_ids.add(book_id)
+        objects.append({
+            "object_id": book_id,
+            "title_cn": str(
+                book_row.get("label_cn")
+                or book_row.get("title_cn")
+                or book_row.get("derived_role_cn")
+                or book_id
+            ),
+            "zone_id": zone_id,
+            "place_id": str(book_row.get("effective_place_id") or ""),
+            "carried_on_journey": bool(book_row.get("carried_on_journey")),
+            "shared": _matter_object_shared(book_row),
+            "physical_bookmark": surface,
         })
 
     return {

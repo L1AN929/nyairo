@@ -83,7 +83,20 @@ Status: 机制 / 真实 owner / 手机 HTTP / 同实例重开 = 已实现并实�
 
 1. **手机界面（`components/phone/web/app.js`）未接新路由**：后端四条 GET + 一条 POST 已可用并有 HTTP 证据，但界面上的"版本列表 → 点开某一版 → 看差异 → 以这一版为来源另开一件"这一屏**没有写**。原因：本会话写入预算耗尽；不把后端 HTTP 测试当作浏览器实测。
 2. **浏览器实测（Edge/CDP）未跑**：没有 DOM 交互截图/点击证据，因此本条按"未实测"计，不声明任何界面绿。
-3. **正常 Life 循环里的旧正文进入真实写作上下文（sentinel 进 actual model writing context）未实现**：候选/AG1/AG2/写作 seam 未被改，`artifact_continuation_source` 未接历史片段；因此"她从旧稿里读到一句并带进新一段"的闭环**只是机制侧可讲，证据侧没有**。这是下一段第一优先级。
+3. **正常 Life 循环里的旧正文进入真实写作上下文 —— 已由后两段补上（本文件原写作时尚未接）**：
+   - 2026-11-07 段把**紧邻上一版**接进普通链路：`AutonomousLifeCycle._earlier_versions_context()`
+     经 `PrivateProjectService.continuation_excerpt()` 读 head 的直接父版本，放进
+     `ModelContinuationWriter` 请求的 `earlier_versions`；证据是
+     `tests/test_v04_work_revisit_writer_chain.py`（owner 真读 → 实际请求体带 sentinel）与
+     `tests/test_v04_work_revisit_runtime.py`（真 assembly/runner + 正式 AG1/AG2/AR0，两 PID 同根重启）。
+   - 2026-12-12 段补上"**挑**"那一层：一件作品有 ≥3 个不可变版本时，普通 Life 候选里多出一条
+     "用那个**不相邻**旧版本继续这件"的合法选择（`ArtifactContinuationSource` 的 revisit 条目），
+     决策选中它之后，`selected_version_excerpt()` 才按名读那一版，正文以独立键 `selected_version`
+     进实际写作请求（与自动的 `earlier_versions` 并列，身份是 owner 的 artifact/version id），
+     写入仍是同一条 CAS append（新版本 parent = 当时的 head）。
+     证据：上面两个测试文件本轮加严后的 11 项全绿，收集阶段零写（版本数/head/Activity 不变）。
+   - 仍然**没有**的部分：真实产品模型 calls = 0；测试里的选择是受控选择器（deterministic stub）或
+     直接注入的 project service，不构成"她自己偏爱某一版"的模型证据；手机界面屏仍未写。
 4. 旧 Decision 不重放 / PAUSED 占位 / fresh RESUME / quiet 零调用等语义**未被本段触碰**（没有改动主循环），所以既没回退也没新证据。
 5. 真实产品模型 calls **0**：本段没发任何 `127.0.0.1:3425/v1/workbuddy-wg/cn:deepseek-v4.1-flash` 请求；固定路由与新一轮共同额度留待父级核验后另开。
 
@@ -172,6 +185,12 @@ host-operator 或 service-principal（`life_supply.py` 的 `OP_CALLERS`），随
 
 ### 仍未完成（与 §7 合并阅读）
 
-手机界面屏（app.js）未接新路由；真实 Edge/CDP 点击未跑；正常 Life 循环（候选→AG1→AG2→AR0）把旧版正文
-送进 actual writer request 未实现；同实例 **Life runtime** 重启（不是 PhoneService 对象重建）未做；
-owner 读+写复合边界未扩。真实产品模型 calls 仍为 0。
+手机界面屏（app.js）未接新路由；真实 Edge/CDP 点击未跑；同实例 **Life runtime** 重启（不是 PhoneService 对象重建）
+当时未做；owner 读+写复合边界未扩。真实产品模型 calls 仍为 0。
+
+**2026-12-12 更正**：上面"正常 Life 循环（候选→AG1→AG2→AR0）把旧版正文送进 actual writer request 未实现"
+与"Life runtime 重启未做"两条**已过期**。自动上一版（`earlier_versions`）与同实例两 PID 重启由 2026-11-07 段
+接上，`tests/test_v04_work_revisit_runtime.py` 实测；"她主动挑一个**不相邻**旧版本并让它进今天的写作"由
+2026-12-12 段接上（`selected_version`，见 §7 第 3 条与
+`.agents/notes/implemented/feature/2026-12-12-daily-selected-nonadjacent-work-version.md`）。仍未做：
+手机界面屏、真实浏览器点击、真实产品模型 calls（仍为 0）。

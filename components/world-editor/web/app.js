@@ -1,6 +1,9 @@
 import {emptySpace,localPoint,snap5,spaceCopy,spacePaste,removeSpace,translateSpace,spaceSvg,assetUri,objectArt,mapTone} from '/space.mjs';
 import {DraftHistory, RecoveryStore, fingerprint, editableShape} from '/editor-state.mjs';
 import {ref,entries,center,drop,translate,resize,boxSelect,copySelection,paste,arrange} from '/layout.mjs';
+import {createTrialComparison,createTrialUsePlan,useTrialsHTML} from '/trial-comparison.mjs';
+import {createObjectProvenance} from '/object-provenance.mjs';
+import {mountObjectUseProfile} from '/object-use-profile.mjs';
 const $ = id => document.getElementById(id);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clone = x => structuredClone(x);
@@ -43,6 +46,8 @@ let recoveryClient=crypto.randomUUID(),recoverySequence=0,recoveryPending=Promis
 let importKind='world', toastTimer;
 let history, savedPackage, savedFingerprint, recovery, recoveryBase, pendingBackups=[], recoveryConflict=false;
 let backupTimer, backupStatus='无需恢复副本', backupUnavailable=false, dragMode=false, dragging=null;
+let trialComparison,trialUsePlan,singleTrialSequence=0;
+let objectProvenance;
 
 function toast(message, error=false) {
   clearTimeout(toastTimer); $('toast').hidden=false; $('toast').textContent=message;
@@ -65,6 +70,8 @@ async function confirm(title, message) {
 }
 function source() { return mode==='trial' && trial ? trial.package : draft; }
 function changed() {
+  trialComparison?.invalidate();
+  objectProvenance?.invalidate();
   selectionClean();rulePreview=null;$('rule-results').textContent='内容已修改，请重新预览规则。';
   dirty=fingerprint(draft)!==savedFingerprint;edits++;
   if(!dirty&&!recoveryConflict)recoveryBase={revision:draftRevision,fingerprint:savedFingerprint};
@@ -117,7 +124,7 @@ async function restoreDraft(){
   const b=pendingBackups.find(b=>b.key===$('backup-select').value);if(!b)return;
   if(dirty&&!await confirm('恢复未保存副本？','将打开所选副本。当前编辑内容已留有浏览器恢复副本；需要时也可先取消并导出。'))return;
   if(dirty)await preserveDraft();
-  flushBackup();draft=upgradeEditable(b.package);history=new DraftHistory(draft);mode='edit';selection=new Set();
+  flushBackup();trialComparison?.reset();trialUsePlan?.reset();draft=upgradeEditable(b.package);history=new DraftHistory(draft);mode='edit';selection=new Set();
   recoveryBase={revision:b.baseRevision,fingerprint:b.baseFingerprint};
   recoveryConflict=b.baseRevision!==draftRevision||b.baseFingerprint!==savedFingerprint;
   pendingBackups=[];selected={type:'room',id:draft.initial.room_id};changed();renderAll();flushBackup();
@@ -126,6 +133,7 @@ async function restoreDraft(){
 async function returnSaved(){
   if(!await confirm('回到已保存的草稿？','请先导出需要保留的修改。将重新打开服务器上已保存的草稿。'))return;
   const result=await api('/api/bootstrap');
+  trialComparison?.reset();trialUsePlan?.reset();
   draft=clone(result.draft.package);draftRevision=result.draft.revision;savedPackage=clone(draft);savedFingerprint=fingerprint(draft);
   history=new DraftHistory(draft);mode='edit';recoveryConflict=false;pendingBackups=[];selected={type:'room',id:draft.initial.room_id};changed();renderAll();flushBackup();
 }
@@ -138,6 +146,8 @@ function historyStep(direction){
   changed();renderAll();
 }
 function renderHeader(){
+  trialUsePlan?.sync();
+  trialComparison?.sync();
   const p=source();if(!p)return;const edit=mode==='edit';
   document.body.classList.toggle('preview-mode',mode==='preview');
   $('world-title').textContent=p.meta.name||'未命名世界';$('world-description').textContent=p.meta.description||'添加区域、摆放物件，再亲自试运行。';
@@ -188,7 +198,7 @@ async function newWorld(){
   if(!await confirm('创建空白世界？','将替换编辑草稿，已有试运行保留；本次替换可撤销。未保存内容会另存恢复副本。'))return;
   if(dirty)await preserveDraft();
   const id='room-'+crypto.randomUUID().slice(0,12);const p={format:'nyairo.world-package.v3',requires:'nyairo.editor-runtime.v3',assets:{},meta:{id:'world-'+crypto.randomUUID().slice(0,12),name:'新的世界',author:'创作者',version:'0.1.0',description:'',license:'CC0-1.0',cover:'generated-floorplan'},scene:{background:'#f8f9fc',grid:true,decorations:true},rooms:[{id,name:'第一个区域',description:'',kind:'room',x:150,y:140,w:520,h:340,hours:null,visual:themeVisual(),space:emptySpace(true)}],connections:[],objects:[],initial:{room_id:id,time:'2026-10-11T09:00',resident_name:'测试居民'}};
-  view={x:0,y:0,zoom:1};placing=null;connectFrom=null;tool='select';applyPackage(p,new Set([ref('room',id)]));$('guide-panel').open=true;
+  trialComparison?.reset();trialUsePlan?.reset();view={x:0,y:0,zoom:1};placing=null;connectFrom=null;tool='select';applyPackage(p,new Set([ref('room',id)]));$('guide-panel').open=true;
 }
 function renderBatch(){
   const es=entries(draft,selectionKeys());if(es.length<2)return;
@@ -213,7 +223,9 @@ function trialHourValue(){
 }
 async function runIsolatedTrialHour(){
   const weather=$('trial-hour-weather').value,windowState=$('trial-hour-window').value,season=$('trial-hour-season')?.value||'autumn',hour=trialHourValue();
-  const result=await api('/api/nyairo/trial-hour',{package:draft,weather,window_state:windowState,season,hour});
+  const plan=trialUsePlan.value(),ticket=++singleTrialSequence,key=fingerprint({draft,plan,weather,windowState,season,hour});
+  const result=await api('/api/nyairo/trial-hour',{package:draft,weather,window_state:windowState,season,hour,use_plan:plan});
+  if(ticket!==singleTrialSequence||key!==fingerprint({draft,plan:trialUsePlan.value(),weather:$('trial-hour-weather').value,windowState:$('trial-hour-window').value,season:$('trial-hour-season').value,hour:trialHourValue()})){toast('方案或试用安排已变化，请重新试住。');return;}
   $('feedback-panel').open=true;
   const micro=result.microzone_summary||{},note=result.paper_note_state||{};
   const steps=Array.isArray(result.trial_steps_cn)?result.trial_steps_cn.filter(step=>step!=null&&String(step).trim()):[];
@@ -227,7 +239,7 @@ async function runIsolatedTrialHour(){
   const threeLines=String(result.three_line_summary_cn||'').trim();
   const threeLinesHtml=threeLines?`<pre class="trial-hour-summary">${esc(threeLines)}</pre>`:'';
   const meta=`天气：${trialWeatherNames[weather]||'晴天光线'} · 窗户：${trialWindowNames[windowState]||'关着窗'} · 从 ${String(hour).padStart(2,'0')}:00 开始`;
-  $('rule-results').innerHTML=`<div class="trial-hour-box"><h3>隔离试住一小时</h3><p class="trial-hour-meta">${esc(meta)}</p><p class="trial-hour-meta">季节：${esc(seasonName)}${seasonHint?` · ${esc(seasonHint)}`:''}</p>${threeLinesHtml}${steps.length?`<ol class="trial-hour-steps">${steps.map(step=>`<li>${esc(step)}</li>`).join('')}</ol>`:'<p class="field-hint">这次试住没有记录到可读的步骤。</p>'}<div class="trial-hour-grid"><div><small>窗边光线与气流</small><span>${esc(spot)}</span></div><div><small>卡片字迹</small><span>${esc(noteSummary)}</span></div></div><p class="trial-hour-safe">此次试住在完全隔离的临时目录完成，未触碰任何真实生活存档。</p></div>`;
+  $('rule-results').innerHTML=`<div class="trial-hour-box"><h3>隔离试住一小时</h3><p class="trial-hour-meta">${esc(meta)}</p><p class="trial-hour-meta">季节：${esc(seasonName)}${seasonHint?` · ${esc(seasonHint)}`:''}</p>${threeLinesHtml}${steps.length?`<ol class="trial-hour-steps">${steps.map(step=>`<li>${esc(step)}</li>`).join('')}</ol>`:'<p class="field-hint">这次试住没有记录到可读的步骤。</p>'}<div class="trial-hour-grid"><div><small>窗边光线与气流</small><span>${esc(spot)}</span></div><div><small>卡片字迹</small><span>${esc(noteSummary)}</span></div></div>${useTrialsHTML(result.use_trials)}<p class="trial-hour-safe">此次试住在完全隔离的临时目录完成，未触碰任何真实生活存档。</p></div>`;
 }
 function verbLabel(v,o){return ['read','rest'].includes(v)?`${verbs[v]} ${o.behavior[v].minutes} 分钟`:verbs[v];}
 
@@ -470,6 +482,7 @@ function renderConnectionInspector(){
 }
 
 function renderInspector() {
+  objectProvenance?.invalidate();
   const p=source(); if(!p)return;
   if(spatialSelection)return renderSpatialInspector();
   if(mode==='trial')return renderTrialInspector();
@@ -532,6 +545,8 @@ function renderInspector() {
   } else {
     if(!Array.isArray(item.affordance_traits))item.affordance_traits=defaultAffordanceTraits(item.kind,item.portable,item.capacity);
     if(!item.matter_profile||typeof item.matter_profile!=='object'||Array.isArray(item.matter_profile))item.matter_profile=defaultMatterProfile(item.kind,item.portable,item.capacity,item.name);
+    html+='<section id="object-provenance" class="object-provenance"></section>';
+    html+='<details class="object-use-profile"><summary>配置通用用途</summary><div id="object-use-profile"></div></details>';
     html+=`<div class="notice-box">${kinds[item.kind]} · 只有已启用的用途才能在试运行中执行。</div>`;
     html+=choices('所在区域','room_id',item.room_id,p.rooms.map(r=>[r.id,r.name]));
     html+='<div class="field-pair">'+field('横向位置 %','x',item.x,'number','min="5" max="95"')+field('纵向位置 %','y',item.y,'number','min="15" max="90"')+'</div><div class="inspector-section">物件用途</div>';
@@ -542,6 +557,8 @@ function renderInspector() {
     html+='<button id="delete-item" class="danger">删除物件</button>';
     $('inspector').innerHTML=html;bindFields(item,key=>{if(key==='asset_id'&&!item.asset_id)item.asset_id=null;if(item.kind==='cup'&&['servings','initial_status'].includes(key)){if(key==='servings')item.initial_status=item.servings>0?'water':'empty';else item.servings=item.initial_status==='empty'?0:Math.max(1,item.servings);touch({group:`object:${item.id}:${key}`});if(key==='initial_status')renderInspector();} });bindVisualControls(item);bindAffordanceControls(item);bindMatterControls(item);$('near-toggle').onchange=e=>{item.interaction.near=e.target.checked;touch();};
     $('inspector').querySelectorAll('[data-verb]').forEach(el=>el.onchange=()=>{item.actions=Array.from($('inspector').querySelectorAll('[data-verb]:checked')).map(c=>c.dataset.verb);if(item.actions.includes('pick_up')||item.actions.includes('place'))item.portable=true;touch();renderInspector();});
+    objectProvenance?.mount($('object-provenance'),item);
+    mountObjectUseProfile($('object-use-profile'),item,{api,source,changed:()=>touch(),render:renderInspector,fingerprint});
     if($('portable-toggle'))$('portable-toggle').onchange=e=>{item.portable=e.target.checked;if(!item.portable)item.actions=item.actions.filter(v=>!['pick_up','place'].includes(v));touch();renderInspector();};
   }
   $('delete-item').onclick=()=>run(deleteSelected);
@@ -696,7 +713,7 @@ async function importFile(file) {
   if(importKind==='world') {
     const result=await api('/api/validate',{package:value});
     if(!await confirm('导入这个世界？',`将编辑草稿替换为“${result.package.meta.name}”。现有试运行和其中的经历会保留。${dirty?'\n当前有未保存修改，请先取消并导出或保存。':''}`))return;
-    draft=result.package;selected={type:'room',id:draft.initial.room_id};touch();renderAll();
+    trialComparison?.reset();trialUsePlan?.reset();draft=result.package;selected={type:'room',id:draft.initial.room_id};touch();renderAll();
     toast('世界已导入为编辑草稿，请点击保存。'+(result.warnings.length?'\n'+result.warnings.join('\n'):''));
   } else {
     if(!await confirm('恢复试运行存档？','会创建一个独立试运行，不覆盖草稿或已有试运行。恢复时回到存档记录的世界时间。'))return;
@@ -715,7 +732,7 @@ bind('import-save-btn',()=>{importKind='save';$('file-input').value='';$('file-i
 $('file-input').onchange=e=>{if(e.target.files[0])run(()=>importFile(e.target.files[0]));};
 bind('edit-mode',()=>switchMode('edit'));bind('preview-mode',()=>switchMode('preview'));bind('trial-mode',()=>switchMode('trial'));
 bind('add-room',addRoom);bind('world-settings',()=>select('world',null));
-bind('load-example',async()=>{if(!await confirm('载入书店示例？','会替换当前编辑草稿。若需要保留，请先导出世界包；已有试运行会保留。'))return;draft=await api('/api/example');selected={type:'room',id:draft.initial.room_id};touch();renderAll();});
+bind('load-example',async()=>{if(!await confirm('载入书店示例？','会替换当前编辑草稿。若需要保留，请先导出世界包；已有试运行会保留。'))return;const example=await api('/api/example');trialComparison?.reset();trialUsePlan?.reset();draft=example;selected={type:'room',id:draft.initial.room_id};touch();renderAll();});
 bind('validate-btn',async()=>{$('feedback-panel').open=true;try{const result=await api('/api/validate',{package:source()});$('check-results').className='';$('check-results').textContent=result.warnings.length?'可以加载；请检查：'+result.warnings.join(' · '):'检查通过：区域、连接、视觉、行为参数与起始设置有效。';}catch(e){$('check-results').className='error';$('check-results').textContent=e.message;throw e;}});
 bind('new-trial-btn',newTrial);bind('stand-btn',()=>execute({action:'stand'}));bind('wait-btn',()=>execute({action:'wait',minutes:Number($('wait-minutes').value)}));
 bind('export-save-btn',async()=>{if(!trial)return;const info=await api('/api/exports',{kind:'save',trial_id:trial.id});downloadFile(info);toast('试运行存档已保存到本机数据目录：\n'+info.local_file+'\n同时已请求浏览器下载。包含居民状态和最近 200 条事件。');});
@@ -864,9 +881,33 @@ if($('editor-theme-btn'))$('editor-theme-btn').addEventListener('click',()=>{
   if(ready)renderMap();
 });
 
+trialUsePlan=createTrialUsePlan({host:$('trial-use-plan'),getDraft:()=>draft,changed:()=>{singleTrialSequence++;trialComparison?.invalidate();$('rule-results').replaceChildren();}});
+trialComparison=createTrialComparison({
+  root:$('trial-comparison-panel'),
+  getDraft:()=>draft,
+  canEdit:()=>ready&&mode==='edit'&&!dragging&&!spatialGesture,
+  worldKey:()=>`${activeWorldDir}|${draft?.meta?.id||''}`,
+  conditions:()=>{
+    const value=$('rule-time').value.trim();
+    if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(value))throw new Error('测试时间请填写 00:00–23:59，例如 09:00');
+    return {weather:$('trial-hour-weather').value,window_state:$('trial-hour-window').value,
+      season:$('trial-hour-season').value,hour:Number(value.slice(0,2)),use_plan:trialUsePlan.value()};
+  },
+  request:payload=>api('/api/nyairo/trial-hour',payload),
+  restore:next=>{
+    history?.endGroup();spatialSelection=null;assetFocus=null;placing=null;connectFrom=null;
+    applyPackage(next,new Set([ref('room',next.initial.room_id)]));
+  },
+  confirm, notify:toast,
+});
+for(const id of ['rule-time','trial-hour-weather','trial-hour-window','trial-hour-season']){
+  $(id).addEventListener('input',()=>trialComparison.invalidate());
+  $(id).addEventListener('change',()=>trialComparison.invalidate());
+}
+
 for(const el of document.querySelectorAll('button'))el.disabled=true;
 run(async()=>{
-  const result=await api('/api/bootstrap');activeWorldDir=String(result.active_world_dir||'').trim();if(activeWorldDir&&$('export-nyairo-btn'))$('export-nyairo-btn').textContent='保存到小镇副本并试住';themes=result.themes;actionSpecs=result.actions;drawing=result.assets;draft=ensureMatterProfiles(ensureAffordanceTraits(result.draft.package));draftRevision=result.draft.revision;trialList=result.trials;selected.id=draft.initial.room_id;selection=new Set([ref('room',selected.id)]);
+  const result=await api('/api/bootstrap');objectProvenance=createObjectProvenance({api,binding:result.provenance_binding,worldId:()=>source()?.meta?.id});activeWorldDir=String(result.active_world_dir||'').trim();if(activeWorldDir&&$('export-nyairo-btn'))$('export-nyairo-btn').textContent='保存到小镇副本并试住';themes=result.themes;actionSpecs=result.actions;drawing=result.assets;draft=ensureMatterProfiles(ensureAffordanceTraits(result.draft.package));draftRevision=result.draft.revision;trialList=result.trials;selected.id=draft.initial.room_id;selection=new Set([ref('room',selected.id)]);
   savedPackage=clone(draft);savedFingerprint=fingerprint(draft);recoveryBase={revision:draftRevision,fingerprint:savedFingerprint};history=new DraftHistory(draft);
   try {
     // A new document gets its own key: a refresh/duplicated tab must never

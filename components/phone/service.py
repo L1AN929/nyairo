@@ -267,6 +267,33 @@ def rejected(reason_code: str, **data: Any) -> dict[str, Any]:
     return envelope(False, STATUS_REJECTED, data, reason_code)
 
 
+def _sound_card_excerpt(card: Mapping[str, Any]) -> str:
+    """Bounded text of one text sound card: real sources, her impression, and no audio.
+
+    The three things a reader must be able to tell apart: what was actually audible
+    at the place, what is only her own impression, and that no sound was recorded.
+    """
+
+    title = str(card.get("title") or "").strip()
+    place = str(card.get("place_label") or card.get("place_id") or "").strip()
+    heard = [
+        str(item).strip() for item in (card.get("heard_sources") or [])
+        if str(item).strip() and str(item).strip() != "quiet_ambient_room"
+    ]
+    parts = [f"文字声景卡《{title}》" if title else "文字声景卡"]
+    if place:
+        parts.append(f"地点：{place}")
+    if card.get("quiet_fallback") or not heard:
+        parts.append("当时没有可分辨的声源，只留下安静的房间")
+    else:
+        parts.append("实际听到：" + "；".join(heard[:8]))
+    impression = card.get("impression_note")
+    if isinstance(impression, str) and impression.strip():
+        parts.append("她自己的印象：" + " ".join(impression.split()))
+    parts.append("没有录音：这张卡只有文字，没有这段声音的音频")
+    return " ｜ ".join(parts)[:400]
+
+
 def today_moment(value: Any) -> Optional[datetime]:
     """把一条记录里的时间戳读成 ``+08:00`` 的时刻；读不懂就是 ``None``，从不猜。
 
@@ -2124,9 +2151,19 @@ class PhoneService:
 
         doc, reason = self._canonical_activity_doc()
         canonical = self._desk_foreground(doc, reason)
+        # The real v0.4 journey is the single physical-presence authority when this
+        # profile has a nested Life day root; without one the view keeps its World-only
+        # semantics.  Read-only, same helper the co-presence/chat surfaces already use.
+        spatial = None
+        try:
+            from . import life as phone_life
+
+            spatial = desk.current_spatial(phone_life.nested_life_dir(self.root))
+        except Exception:
+            spatial = None
         door = desk.classify_door(location=location, world_ok=world_ok,
                                   world_reason=str(world_result.get("reason_code") or ""),
-                                  canonical=canonical, body=body)
+                                  canonical=canonical, body=body, spatial=spatial)
         comm = desk.communication_block(door=door, canonical=canonical)
 
         try:
@@ -3506,6 +3543,79 @@ class PhoneService:
                     "delivered_at": receipt.get("delivered_at") or share.get("updated_at")}
         return {"ok": False, "reason_code": view.VERSION_NOT_DELIVERED}
 
+    def personal_project_work_source(self, *, artifact_id: str, version_id: str,
+                                     subject_view: bool = False) -> dict[str, Any]:
+        """One existing work version, with the original owner's disclosure boundary."""
+        from life_sharing_service import is_share_title
+
+        project_doc = self.project(artifact_id)
+        project = project_doc.get("project") or {}
+        if (not project_doc.get("ok") or project.get("artifact_type") != "project"
+                or project.get("lifecycle") != "ACTIVE" or is_share_title(project.get("title"))):
+            return unavailable("WORK_SOURCE_UNAVAILABLE")
+        doc = self.project_version(artifact_id, version_id)
+        version = doc.get("version") or {}
+        if (not doc.get("ok") or doc.get("artifact_id") != artifact_id
+                or version.get("version_id") != version_id or version.get("lifecycle") != "ACTIVE"
+                or doc.get("content_withheld") or version.get("derived_text_withheld")):
+            return unavailable("WORK_SOURCE_UNAVAILABLE")
+        if subject_view:
+            text, share_id = version.get("content"), None
+        else:
+            shared = self._pocket_delivered_share_for_version(artifact_id, version_id)
+            if not shared.get("ok"):
+                return unavailable("WORK_VERSION_NOT_DELIVERED")
+            text, share_id = shared.get("text"), shared.get("share_id")
+        if not isinstance(text, str):
+            return unavailable("WORK_SOURCE_UNAVAILABLE")
+        return dict(ok=True, artifact_id=artifact_id, version_id=version_id,
+                    version_number=version.get("version_number"), excerpt=text[:400],
+                    share_id=share_id, view="subject" if subject_view else "partner")
+
+    def personal_project_sound_card_source(self, *, card_id: str,
+                                           subject_view: bool = False) -> dict[str, Any]:
+        """One of her own text sound cards, re-read from ``phone/sensory_cards.json``.
+
+        The card owner keeps the disclosure boundary: her own view always reads the
+        card, a partner view only reads a card the subject shared with the card tool.
+        A card that was withdrawn or deleted simply cannot answer, so an old project
+        page degrades to withheld instead of reviving a copy.
+        """
+
+        from . import sensory_character_view as sensory
+
+        state, reason = sensory.read_sensory_cards_state(self.root)
+        if reason:
+            return unavailable("SOUND_CARD_UNAVAILABLE")
+        card = next(
+            (row for row in (state.get("sound_cards") or [])
+             if isinstance(row, Mapping) and row.get("card_id") == card_id),
+            None,
+        )
+        if card is None:
+            return unavailable("SOUND_CARD_UNAVAILABLE")
+        if not subject_view and card.get("shared") is not True:
+            # A project page is not a disclosure route for a private card.
+            return unavailable("SOUND_CARD_NOT_SHARED")
+        return dict(
+            ok=True, card_id=card_id,
+            view="subject" if subject_view else "partner",
+            excerpt=_sound_card_excerpt(card),
+            recorded_at=card.get("recorded_at"),
+            heard_sources=list(card.get("heard_sources") or []),
+            impression_note=card.get("impression_note"),
+            quiet_fallback=bool(card.get("quiet_fallback")),
+            has_audio_recording=False,
+            share_id=None if subject_view else card_id,
+        )
+
+    def personal_project_source(self, **ref: Any) -> dict[str, Any]:
+        """Composed personal-project source resolver: work version or her own sound card."""
+
+        if "card_id" in ref:
+            return self.personal_project_sound_card_source(**ref)
+        return self.personal_project_work_source(**ref)
+
     def pocket_work_revisit(self, *, artifact_id: str, left_version_id: str,
                             right_version_id: str, subject_view: bool = False
                             ) -> dict[str, Any]:
@@ -3891,6 +4001,121 @@ class PhoneService:
                 "revision": written.get("revision"),
                 "updated_at": written.get("updated_at"),
                 "recipe_id": target_id, "recipe": updated})
+
+    def _recipe_cooking_receipt(self, dish_object_id: str) -> dict[str, Any]:
+        """Read one real cooked-dish row from v08 matter; never cooks, never debits.
+
+        The caller submits only the dish object id.  A missing object, a non-food object
+        or an unfinished/raw object is a named refusal -- a note can never be attached to
+        something she did not really cook.
+        """
+
+        try:
+            import v08_universal_matter as matter
+        except Exception:
+            return {"status": "unavailable", "reason_code": "MATTER_READER_UNAVAILABLE"}
+        try:
+            state = matter._read_state_zero_write(self.root)
+        except Exception:
+            return {"status": "unavailable", "reason_code": "MATTER_STATE_UNAVAILABLE"}
+        objects = state.get("matter_objects") if isinstance(state, Mapping) else None
+        if not isinstance(objects, Mapping):
+            return {"status": "unavailable", "reason_code": "MATTER_STATE_UNAVAILABLE"}
+        target = str(dish_object_id or "").strip()
+        obj = objects.get(target)
+        if not isinstance(obj, Mapping):
+            return {"status": "unavailable", "reason_code": "RECEIPT_NOT_FOUND"}
+        if str(obj.get("item_kind") or "") != "prepared_food" \
+                or str(obj.get("cook_state") or "") != "cooked":
+            return {"status": "unavailable", "reason_code": "RECEIPT_NOT_COOKED"}
+        ingredients = [
+            str(entry) for entry in (obj.get("made_from_object_ids") or [])
+            if isinstance(entry, str) and entry.strip()
+        ]
+        if not ingredients:
+            return {"status": "unavailable", "reason_code": "RECEIPT_NOT_COOKED"}
+        return {
+            "status": "available",
+            "reason_code": None,
+            "dish_object_id": target,
+            "dish_label_cn": obj.get("label_cn") or obj.get("name_cn"),
+            "made_from_object_ids": ingredients,
+            "cook_state": "cooked",
+            "cooked_at": obj.get("placed_at") or obj.get("state_clock_iso"),
+            "source": "v08_universal_matter",
+            "consumption_claimed": False,
+            "tasted_claimed": False,
+        }
+
+    def home_recipe_record_adjustment(self, *, recipe_id: str, adjustment_cn: Any,
+                                      receipt_object_id: str, actor_is_her: bool
+                                      ) -> dict[str, Any]:
+        """``POST /api/phone/home/recipes`` ``record_adjustment``: her own card only.
+
+        The receipt is read from the owner here, read-only.  The partner's suggestion path
+        is a separate action and can never land in ``adjustment``.
+        """
+
+        from . import home_hearth_view as view
+
+        if not actor_is_her:
+            return rejected("RECIPE_AUTHOR_FORBIDDEN")
+        receipt = self._recipe_cooking_receipt(receipt_object_id)
+        if receipt.get("status") != "available":
+            return rejected(str(receipt.get("reason_code") or "RECEIPT_UNAVAILABLE"))
+        with _tx.state_file_lock(view.recipes_path(self.root)):
+            state, state_reason = view.read_recipes_state(self.root)
+            if state_reason:
+                return rejected(state_reason)
+            now_iso = self._home_now_iso(self._home_clock())
+            new_state, changed, adjustment, error = view.record_recipe_adjustment(
+                state, recipe_id=recipe_id, text=adjustment_cn,
+                receipt=receipt, now_iso=now_iso)
+            if error:
+                return rejected(error)
+            if not changed:
+                return envelope(True, STATUS_ALREADY, {
+                    "action": "record_adjustment", "changed": False,
+                    "revision": state.get("revision"),
+                    "updated_at": state.get("updated_at"),
+                    "recipe_id": recipe_id, "adjustment": adjustment})
+            written = view.write_recipes_state(self.root, new_state)
+            return envelope(True, STATUS_OK, {
+                "action": "record_adjustment", "changed": True,
+                "revision": written.get("revision"),
+                "updated_at": written.get("updated_at"),
+                "recipe_id": recipe_id, "adjustment": adjustment})
+
+    def home_recipe_suggest_adjustment(self, *, recipe_id: str, suggestion_cn: Any,
+                                       author_side: str) -> dict[str, Any]:
+        """``POST /api/phone/home/recipes`` ``suggest_adjustment``: advice, not an edit."""
+
+        from . import home_hearth_view as view
+
+        with _tx.state_file_lock(view.recipes_path(self.root)):
+            state, state_reason = view.read_recipes_state(self.root)
+            if state_reason:
+                return rejected(state_reason)
+            now_iso = self._home_now_iso(self._home_clock())
+            new_state, changed, suggestion, error = view.suggest_recipe_adjustment(
+                state, recipe_id=recipe_id, text=suggestion_cn,
+                author_side=author_side, now_iso=now_iso)
+            if error:
+                return rejected(error)
+            if not changed:
+                return envelope(True, STATUS_ALREADY, {
+                    "action": "suggest_adjustment", "changed": False,
+                    "revision": state.get("revision"),
+                    "updated_at": state.get("updated_at"),
+                    "recipe_id": recipe_id, "partner_suggestion": suggestion,
+                    "suggestion_only": True})
+            written = view.write_recipes_state(self.root, new_state)
+            return envelope(True, STATUS_OK, {
+                "action": "suggest_adjustment", "changed": True,
+                "revision": written.get("revision"),
+                "updated_at": written.get("updated_at"),
+                "recipe_id": recipe_id, "partner_suggestion": suggestion,
+                "suggestion_only": True})
 
     def _arrangements_summary(self, subject_view: bool) -> dict[str, Any]:
         """Safe arrangement facts only: counts/status/day by default, titles with her capability."""
@@ -6340,8 +6565,10 @@ class PhoneService:
 
         from . import v04_elastic_play_view as view
 
-        return PhoneService._read_slice_view(self, 
-            view.read_v04_elastic_play_view, subject_view=subject_view
+        return PhoneService._read_slice_view(self,
+            lambda *args, **kw: view.read_v04_elastic_play_view(*args, **kw,
+                work_source_resolver=self.pocket_work_revisit,
+                project_source_resolver=self.personal_project_source), subject_view=subject_view
         )
 
     def v04_elastic_play_action(
@@ -6354,8 +6581,10 @@ class PhoneService:
 
         from . import v04_elastic_play_view as view
 
-        return PhoneService._mutate_slice_view(self, 
-            view.mutate_v04_elastic_play_view, payload, subject_view=subject_view
+        return PhoneService._mutate_slice_view(self,
+            lambda *args, **kw: view.mutate_v04_elastic_play_view(*args, **kw,
+                work_source_resolver=self.pocket_work_revisit,
+                project_source_resolver=self.personal_project_source), payload, subject_view=subject_view
         )
 
     def v02_agency_depth(self, *, subject_view: bool = False) -> tuple[int, dict[str, Any]]:
@@ -6678,7 +6907,8 @@ class PhoneService:
         from . import v08_living_traces_view as view
 
         return PhoneService._mutate_slice_view(self, 
-            view.mutate_v08_living_traces_view, payload, subject_view=subject_view
+            lambda *args, **kw: view.mutate_v08_living_traces_view(*args, **kw,
+                work_source_resolver=self.personal_project_work_source), payload, subject_view=subject_view
         )
 
     def v08_composable_body(self, *, subject_view: bool = False) -> tuple[int, dict[str, Any]]:

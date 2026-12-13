@@ -83,6 +83,14 @@ except ImportError:  # pragma: no cover - flat import fallback
     except ImportError:
         _rlf = None  # type: ignore[assignment]
 
+try:  # package import
+    from ..world.scripts import v08_microzone_ecology as _microzone  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - flat import fallback
+    try:
+        import v08_microzone_ecology as _microzone  # type: ignore[no-redef]
+    except ImportError:
+        _microzone = None  # type: ignore[assignment]
+
 STATE_SCHEMA_VERSION = 1
 STATE_DIRNAME = "phone"
 STATE_FILENAME = "somatic_comfort.json"
@@ -196,6 +204,11 @@ AMBIENT_IS_TEMPLATE = "AMBIENT_IS_TEMPLATE_NOT_WETNESS_EVIDENCE"
 NO_POSTURE_DURATION = "NO_POSTURE_DURATION_EVIDENCE"
 LOCATION_UNREADABLE = "LOCAL_POSITION_UNREADABLE"
 LOCATION_UNSTABLE = "LOCAL_POSITION_UNSTABLE"
+
+#: Micro-zone authority copied onto a *read* snapshot only (never persisted): the
+#: phone keeps her own ``local_position`` declaration, while the projection needs
+#: to know whether that declaration still describes where she actually is.
+EFFECTIVE_SPOT_KEY = "_effective_microzone_spot_id"
 
 
 def _one_line(value: Any, limit: int) -> str:
@@ -459,8 +472,41 @@ def _validate_state(raw: Any) -> dict[str, Any]:
     }
 
 
+def _effective_microzone_spot_zero_write(root: Path | str) -> Optional[str]:
+    """The micro-zone's own current spot, read-only; unknown stays ``None``.
+
+    Only an explicit, valid ``active_spot_id`` inside an existing
+    ``world/v08_microzone_state.json`` counts.  A missing file, an unreadable
+    file, or a file without a valid spot is *not* evidence about her position,
+    so the caller keeps the previous declaration-based semantics instead of
+    inventing a room spot.
+    """
+
+    if _microzone is None:
+        return None
+    try:
+        path = _microzone.state_path(root)
+        if not path.is_file() or path.is_symlink():
+            return None
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - an unreadable micro-zone is simply unknown
+        return None
+    if not isinstance(document, Mapping):
+        return None
+    spot = document.get("active_spot_id")
+    if isinstance(spot, str) and spot.strip() in _microzone.SPOT_IDS:
+        return spot.strip()
+    return None
+
+
 def read_state(root: Path | str) -> tuple[dict[str, Any], Optional[str]]:
-    """Read the one local file.  Missing = empty; corrupt = fail closed, never guessed."""
+    """Read the one local file.  Missing = empty; corrupt = fail closed, never guessed.
+
+    A successful read also carries the micro-zone's authoritative current spot in
+    ``EFFECTIVE_SPOT_KEY`` so pure projections can tell a still-valid window-side
+    declaration from a stale one.  That marker is derived on every read and is
+    stripped by ``_validate_state`` before any write, so it is never persisted.
+    """
 
     path = state_path(root)
     if path.is_symlink():
@@ -472,9 +518,13 @@ def read_state(root: Path | str) -> tuple[dict[str, Any], Optional[str]]:
     except (OSError, ValueError):
         return empty_state(), "SOMATIC_STATE_UNREADABLE"
     try:
-        return _validate_state(raw), None
+        state = _validate_state(raw)
     except ValueError:
         return empty_state(), "SOMATIC_STATE_INVALID"
+    spot = _effective_microzone_spot_zero_write(root)
+    if spot is not None:
+        state[EFFECTIVE_SPOT_KEY] = spot
+    return state, None
 
 
 def write_state(root: Path | str, state: Mapping[str, Any]) -> dict[str, Any]:
@@ -1493,6 +1543,7 @@ def somatic_block(*, world_result: Mapping[str, Any], body_view: Mapping[str, An
     garment = derive_garment(state, now_iso)
     position = state.get("local_position") or {}
     match = _local_position_match(state, world)
+    effective_spot = state.get(EFFECTIVE_SPOT_KEY)
     region = _region(world, position, match)
     window_state = (state.get("window") or {}).get("state")
     care = derive_care(state, now_iso=now_iso, place_id=world.get("place_id"),
@@ -1514,13 +1565,18 @@ def somatic_block(*, world_result: Mapping[str, Any], body_view: Mapping[str, An
                             source_refs=["local:window:closed"],
                             simulation=True,
                             reason_code="WINDOW_CLOSED_NO_THERMAL_SOURCE")
-    elif match is not True or position.get("zone") != "window_side":
-        # Being in a bedroom is not evidence of standing by its window.
+    elif (match is not True or position.get("zone") != "window_side"
+          or (effective_spot is not None and effective_spot != "window_side")):
+        # Being in a bedroom is not evidence of standing by its window; and once the
+        # micro-zone's own current spot says she is elsewhere, a stale phone-side
+        # window declaration is no longer evidence of a current window-side chill.
+        # The phone declaration itself stays untouched on disk.
         thermal = _modality("thermal", status="unknown", quality=None, salience="none",
                             region=region,
                             source_refs=["local:window:%s" % window_state],
                             simulation=True,
-                            reason_code="NO_WINDOW_PROXIMITY_EVIDENCE")
+                            reason_code="NO_WINDOW_PROXIMITY_EVIDENCE",
+                            effective_spot_id=effective_spot)
     else:
         thermal = _modality(
             "thermal", status="available", quality="cool",

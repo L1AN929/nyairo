@@ -158,9 +158,19 @@ PLACES_BY_ID: dict[str, dict[str, Any]] = {
     row["place_id"]: copy.deepcopy(row) for row in PLACES_BLUEPRINT
 }
 
-CLOTH_SUPPORTS: dict[str, dict[str, str]] = {
+#: Physical support definitions.  ``capacity`` is optional: absent means the
+#: support has no declared physical bound (existing worlds keep unlimited
+#: behaviour).  A declared positive integer is the maximum number of distinct
+#: drying items that may occupy that support at the same time; the owner
+#: enforces it on every placement, not per object id or label.
+CLOTH_SUPPORTS: dict[str, dict[str, Any]] = {
     "home_rack": {"place_id": "home", "shelter": "indoor", "label": "室内晾衣架"},
-    "porch_hook": {"place_id": "porch", "shelter": "sheltered", "label": "门廊檐下挂钩"},
+    "porch_hook": {
+        "place_id": "porch",
+        "shelter": "sheltered",
+        "label": "门廊檐下挂钩",
+        "capacity": 1,
+    },
     "yard_line": {"place_id": "yard", "shelter": "open_air", "label": "小院露天晾晒绳"},
     "hand_bag": {"place_id": "carried", "shelter": "enclosed_bag", "label": "随身帆布袋内"},
 }
@@ -203,6 +213,31 @@ PLANT_STAGES: tuple[str, ...] = (
     "paused",
     "wilting_recoverable",
 )
+
+# ---------------------------------------------------------------------------
+# Ch.41 §五 / Ch.39 §二: 家与院是同一处够得到的范围；浇花要么真浇到，要么明说够不到
+# ---------------------------------------------------------------------------
+#: 住处圈层：``home`` 与 ``doorstep`` 两个 ring 同属"家里这一处"（家 / 有檐门廊 / 露天
+#: 小院）。这是世界数据里已有的约定——三处之间每段步行各 1 分钟、日常候选从不要求出门、
+#: 晾晒收布巾也一直按"门廊一步之遥"处理。所以浇花不额外要求绕路；人在街区里才够不到。
+HOUSEHOLD_CARE_RINGS: frozenset[str] = frozenset({"home", "doorstep"})
+
+#: 声明式供水。默认世界只声明一项 **服务**（家里的自来水）：回执写明用了哪项服务，
+#: 不伪造库存扣减。要换成有限水量时，在世界状态 ``water_supplies`` 里声明同名项并给
+#: ``supply_kind="finite"`` + ``remaining_units``；结算只按实际交付量扣，同一
+#: ``operation_key`` 重放不会再浇一次、也不会再扣一次。
+WATER_SUPPLY_CATALOG: dict[str, dict[str, Any]] = {
+    "home_tap": {
+        "source_id": "home_tap",
+        "label_cn": "家里的自来水",
+        "supply_kind": "service",
+        "rings": ("home", "doorstep"),
+        "max_per_action": 100.0,
+        "note_cn": "接一壶自来水浇下去就够，不用另外背水",
+    },
+}
+DEFAULT_WATER_SOURCE_ID = "home_tap"
+PLANT_WATER_DEFAULT_AMOUNT = 45.0
 
 # ---------------------------------------------------------------------------
 # Ch.41 §四/§五: Season daylight ecology, tolerant-plant milestones & seasonal market
@@ -366,6 +401,9 @@ SHARED_SHELF_STARTER_ITEMS: tuple[dict[str, Any], ...] = (
         "item_id": "paper_ruler",
         "name": "钢边裁纸尺",
         "category": "craft_tool",
+        # What this real tool can honestly check: the world pack's declared
+        # size category.  It is a capability, not a measurement engine.
+        "measure_kinds": ["fit_size_class"],
     },
     {
         "item_id": "craft_clips",
@@ -398,6 +436,34 @@ MAX_SHOPKEEPER_MEMORIES = 12
 MAX_SHOPKEEPER_AMBIENT_CHANGES = 8
 SHOPKEEPER_PRIVILEGE_BOUNDARY = "public_counter_only"
 CARD_SPOT_AUTO_DECIDE_HOURS = 24
+
+# ---------------------------------------------------------------------------
+# v0.4 §42/§45: resident-requested work delivery
+# ---------------------------------------------------------------------------
+#
+# The bookstore resident's concrete request is data, not a script: any number of
+# entries may be declared in the active world package's ``objects.json`` under
+# ``resident_requests``.  Only an explicit acceptance creates a commitment (the
+# existing commitments owner holds it).  Delivering a work stores an immutable
+# artifact version reference; the resident's adoption is what publishes that
+# exact reference in the existing bookstore display.  No draft or work body is
+# ever copied into the world state.
+RESIDENT_REQUEST_CONFIG_KEY = "resident_requests"
+RESIDENT_REQUEST_RESPONSES: tuple[str, ...] = ("accept", "idea_only", "decline")
+RESIDENT_REQUEST_OPEN_STATUSES: tuple[str, ...] = ("open", "idea_offered")
+RESIDENT_REQUEST_DELIVERY_DECISIONS: tuple[str, ...] = ("adopt", "hold", "reject")
+MAX_RESIDENT_REQUESTS = 16
+MAX_REQUEST_DELIVERIES = 8
+#: A request/delivery row never stores these keys.  They are rejected loudly if
+#: a caller tries to smuggle a draft or a work body into the world owner.
+RESIDENT_REQUEST_PRIVATE_TEXT_KEYS: tuple[str, ...] = (
+    "content",
+    "text",
+    "body",
+    "draft_text",
+    "inscribed_text",
+    "private_text",
+)
 DEFAULT_RUMOR_CLAIM_CN = "听说往河边那条近道最近好像在修路"
 CARD_SPOT_ADOPTED_REASON_CN = "他按你当时指的位置摆在了靠窗那一格"
 CARD_SPOT_RELOCATED_REASON_CN = "原先挑的位置刚好挡住摄影集书脊，他顺手挪到了柜台斜架上"
@@ -405,6 +471,25 @@ SHOPKEEPER_DEFAULT_AMBIENT_CHANGES: tuple[str, ...] = (
     "靠窗新摆了一张能晒到午后太阳的旧木凳",
     "摄影画册挪到了顺手的低一层书架",
 )
+#: What the public counter may hand over for free.  This is a bounded shop
+#: ledger, not a second inventory: one declared material at a time, one sheet
+#: per hand-over, finite remaining units, and no purchase path.  A world pack
+#: that has nothing to give simply keeps this list empty.
+COUNTER_GIVEAWAY_STARTERS: tuple[dict[str, Any], ...] = (
+    {
+        "material_id": "trimmed_paper_offcuts",
+        "label_cn": "裁余的边角纸",
+        "item_kind": "paper",
+        "paper_like": True,
+        "remaining_units": 2,
+        "given_units": 0,
+        "last_given_at": None,
+        "last_given_to": None,
+        "last_instance_id": None,
+        "given_log": [],
+    },
+)
+MAX_COUNTER_GIVEAWAY_LOG = 16
 
 # Ch.42 & Ch.46 §三 Batch E: Second Independent Neighborhood Resident (Cafe Roaster)
 CAFE_RESIDENT_ID = "saeki_aoi"
@@ -467,11 +552,21 @@ class V04NeighborhoodError(ValueError):
 # Pure Deterministic Time, Hash & Sanitization Helpers
 # ---------------------------------------------------------------------------
 
+#: Private marker :func:`parse_iso_moment` attaches to *timezone-less* input, i.e. digits that
+#: are a wall-clock reading rather than an absolute instant. It is an ordinary
+#: ``datetime.timezone`` with the exact offset / ``tzname`` / ``isoformat`` output of
+#: ``DEFAULT_TZ`` — so no consumer or serialization can tell the two apart — but a *distinct*
+#: object. That lets the café clock mark "these digits are the wall clock" by identity without
+#: mistaking a real aware instant that legitimately carries the public ``DEFAULT_TZ`` (the
+#: ``datetime.now(DEFAULT_TZ)`` fallback in :func:`resolve_now_readonly`, or a caller's own
+#: ``datetime(..., tzinfo=DEFAULT_TZ)``) for a naive reading and pinning it to +08:00.
+_WALL_CLOCK_TZ = timezone(DEFAULT_TZ.utcoffset(None))
+
 
 def parse_iso_moment(value: Any, *, field_name: str = "now_iso") -> datetime:
     """Parse ISO-8601 datetime while preserving declared timezone offset for wall-clock checks."""
     if isinstance(value, datetime):
-        dt = value if value.tzinfo is not None else value.replace(tzinfo=DEFAULT_TZ)
+        dt = value if value.tzinfo is not None else value.replace(tzinfo=_WALL_CLOCK_TZ)
         return dt.replace(microsecond=0)
     if not isinstance(value, str) or not value.strip():
         raise V04NeighborhoodError(
@@ -490,7 +585,7 @@ def parse_iso_moment(value: Any, *, field_name: str = "now_iso") -> datetime:
             http_status=400,
         ) from exc
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=DEFAULT_TZ)
+        dt = dt.replace(tzinfo=_WALL_CLOCK_TZ)
     return dt.replace(microsecond=0)
 
 
@@ -500,7 +595,78 @@ def format_iso(dt: datetime) -> str:
     return dt.replace(microsecond=0).isoformat()
 
 
-def resolve_now_readonly(day_root: Path | str, now_iso: Optional[str]) -> datetime:
+# ---------------------------------------------------------------------------
+# Neighborhood local clock (the shared café schedule entry point)
+# ---------------------------------------------------------------------------
+#: Neighborhood local timezone source: the world package's own declared timezone
+#: (``world_living_skeleton.WORLD_TIMEZONE`` — the world package default ``Asia/Tokyo``,
+#: which ``worldgen`` writes into ``world.json.timezone`` as well). The café's open/closed
+#: window, Saeki Aoi's 3h roster and her "at the counter" verdict all read *this* clock, not
+#: whatever offset the caller happened to spell an instant in: the daily loop hands a UTC
+#: instant, an operator may hand the same moment spelled ``+09:00``, and both must read the
+#: same roster. Resolved lazily so importing this module stays cheap and has no cycle with
+#: ``world_living_skeleton`` (which only reads the v04 state file, never imports this module).
+_WORLD_LOCAL_TZ: Optional[Any] = None
+
+
+def _world_local_zone() -> Any:
+    """Resolve the neighborhood world-local timezone once, from the world package constant."""
+
+    global _WORLD_LOCAL_TZ
+    if _WORLD_LOCAL_TZ is not None:
+        return _WORLD_LOCAL_TZ
+    name = "Asia/Tokyo"
+    try:
+        try:
+            from components.world.scripts import world_living_skeleton as _wls
+        except ImportError:  # pragma: no cover - flat script import fallback
+            _WORLD_SCRIPTS_SELF = Path(__file__).resolve().parent
+            if str(_WORLD_SCRIPTS_SELF) not in sys.path:
+                sys.path.insert(0, str(_WORLD_SCRIPTS_SELF))
+            import world_living_skeleton as _wls  # type: ignore[no-redef]
+        declared = getattr(_wls, "WORLD_TIMEZONE", None)
+        if isinstance(declared, str) and declared.strip():
+            name = declared.strip()
+    except Exception:  # pragma: no cover - a missing world package falls back to the literal
+        pass
+    try:
+        from zoneinfo import ZoneInfo
+
+        zone = ZoneInfo(name)
+    except Exception:  # pragma: no cover - boxes without tzdata keep the fixed offset
+        zone = timezone(timedelta(hours=9), name)
+    _WORLD_LOCAL_TZ = zone
+    return zone
+
+
+def _world_local_wall_clock(now_dt: datetime) -> datetime:
+    """The café schedule's only "now": this instant on the neighborhood's local clock.
+
+    Two spellings arrive here and they do not mean the same thing:
+
+    * **timezone-less** input (``"2026-12-09T07:30:00"``, a naive ``datetime``) — the digits
+      *are* a wall-clock reading, so 07:30 stays 07:30 on the neighborhood clock, exactly as it
+      read before this entry point existed. :func:`parse_iso_moment` tags such input with the
+      private ``_WALL_CLOCK_TZ`` marker (never the public ``DEFAULT_TZ``), and a bare naive
+      ``datetime`` carries ``tzinfo is None``; those two identities are what mark "墙钟".
+    * **explicitly offset** input (``Z`` / ``+09:00`` / ``+08:00`` …) — a real instant, converted
+      to the neighborhood zone before any hour, day ordinal or slot start is read, so the same
+      moment always reads the same roster. This deliberately includes a caller handing an aware
+      ``datetime(tzinfo=DEFAULT_TZ)`` or the system-clock fallback ``datetime.now(DEFAULT_TZ)``
+      from :func:`resolve_now_readonly`: those are absolute instants, not wall-clock readings,
+      so their UTC twin must read the same roster.
+
+    Returns a datetime carrying the zone the hours must be read in.
+    """
+
+    if now_dt.tzinfo is None or now_dt.tzinfo is _WALL_CLOCK_TZ:
+        return now_dt
+    return now_dt.astimezone(_world_local_zone())
+
+
+def resolve_now_readonly(
+    day_root: Path | str, now_iso: Optional[str] | datetime
+) -> datetime:
     """Resolve current logical instant with 100% zero disk writes."""
     if now_iso is not None:
         return parse_iso_moment(now_iso, field_name="now_iso")
@@ -737,6 +903,9 @@ def default_state() -> dict[str, Any]:
             "item_id": sid,
             "name": s["name"],
             "category": s["category"],
+            # A real tool's declared doing, copied from the authored starter so
+            # the loan keeps the honest capability it was lent with.
+            "measure_kinds": list(s.get("measure_kinds") or []),
             "item_owner": "community_shared_shelf",
             "holder": "shared_shelf",
             "place_id": "street_corner",
@@ -824,6 +993,14 @@ def default_state() -> dict[str, Any]:
             "wilt_recovered_count": 0,
             "recovery_note_cn": None,
             "public_care_note_cn": None,
+            # Ch.41 §五: 本人浇水与他人照料分开记账（老存档没有这些键也能读，
+            # 一律按 .get() 兜底，不做迁移）。
+            "last_watered_by": None,
+            "last_water_source_id": None,
+            "water_count": 0,
+            "last_water_receipt": None,
+            "last_public_care_at": None,
+            "care_attribution": None,
         },
         "craft_bench": {
             "paper_units": INITIAL_PAPER_UNITS,
@@ -851,6 +1028,13 @@ def default_state() -> dict[str, Any]:
             "bookstore": {
                 "books": books,
                 "display_cards": [],
+                # Data-driven resident requests are seeded from the active world
+                # package on the first real command; legacy states stay valid.
+                "resident_requests": {},
+                "counter_giveaways": {
+                    row["material_id"]: copy.deepcopy(row)
+                    for row in COUNTER_GIVEAWAY_STARTERS
+                },
             },
             "shared_shelf": {
                 "items": shelf_items,
@@ -946,6 +1130,50 @@ def load_state_readonly(day_root: Path | str) -> tuple[dict[str, Any], bool]:
     return state, True
 
 
+#: The one capability a borrowed bookstore book exposes through the generic
+#: readable path.  It is a source-level constant, never keyed to a title, so a
+#: second bookstore book is readable for the same reason as the first.
+BOOK_READING_CAPABILITY_ID = "read_book_sample"
+
+
+def read_book_reading_source_readonly(
+    day_root: Path | str, book_id: str
+) -> Optional[dict[str, Any]]:
+    """One bookstore book's real, authorized readable source, read zero-write.
+
+    The bookstore row already publishes a title, author, cover, table of
+    contents and exactly one ``sample_excerpt``.  That excerpt is the only body
+    text the row actually carries today: there is no full text and no second
+    page, so this helper returns exactly one real page (or nothing).  Callers
+    must not pad it into chapters or invent a continuation.
+    """
+
+    bid = str(book_id or "").strip()
+    if not bid:
+        return None
+    state, _exists = load_state_readonly(day_root)
+    bookstore = (state.get("public_life") or {}).get("bookstore")
+    books = bookstore.get("books") if isinstance(bookstore, Mapping) else None
+    row = books.get(bid) if isinstance(books, Mapping) else None
+    if not isinstance(row, Mapping):
+        return None
+    excerpt = row.get("sample_excerpt")
+    if not isinstance(excerpt, str) or not excerpt.strip():
+        return None
+    toc = row.get("toc")
+    return {
+        "book_id": bid,
+        "title": str(row.get("title") or "").strip() or bid,
+        "author_name": str(row.get("author_name") or "").strip(),
+        "cover_summary": str(row.get("cover_summary") or "").strip(),
+        "toc": [str(entry) for entry in toc] if isinstance(toc, (list, tuple)) else [],
+        "capability_id": BOOK_READING_CAPABILITY_ID,
+        "pages": [excerpt.strip()],
+        "full_text_available": False,
+        "source_kind": "bookstore_book_row:sample_excerpt",
+    }
+
+
 def save_state_atomic(day_root: Path | str, state: Mapping[str, Any]) -> dict[str, Any]:
     """Atomically persist state to <day_root>/world/v04_neighborhood_state.json with 0600 perms."""
     root = Path(day_root)
@@ -1002,6 +1230,84 @@ def compute_cloth_hourly_rate(support_id: str, weather: str, airflow: str) -> fl
     else:
         mult = AIRFLOW_WETTING_MULTIPLIER.get(airflow, 1.0)
     return round(base * mult, 6)
+
+
+def support_capacity(support_id: str) -> int | None:
+    """Declared physical capacity of a support, or ``None`` when unbounded.
+
+    Capacity lives on the support definition itself (``CLOTH_SUPPORTS``); no
+    code path may special-case a support id, label or item kind.
+    """
+    spec = CLOTH_SUPPORTS.get(support_id)
+    if not isinstance(spec, Mapping):
+        return None
+    raw = spec.get("capacity")
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        return None
+    return int(raw)
+
+
+def support_occupancy(
+    state: Mapping[str, Any],
+    support_id: str,
+    *,
+    exclude_item_id: str | None = None,
+) -> int:
+    """Count distinct current occupants of ``support_id`` from owner state."""
+    items = state.get("drying_items")
+    if not isinstance(items, Mapping):
+        return 0
+    count = 0
+    for item_id, item in items.items():
+        if exclude_item_id is not None and item_id == exclude_item_id:
+            continue
+        if isinstance(item, Mapping) and str(item.get("support_id") or "") == support_id:
+            count += 1
+    return count
+
+
+def support_has_room(
+    state: Mapping[str, Any],
+    support_id: str,
+    *,
+    item_id: str | None = None,
+) -> bool:
+    """Whether ``support_id`` can take one more occupant.
+
+    ``item_id`` is the item being placed; it never blocks itself, so repeating
+    an already-applied placement stays idempotent and consumes no new slot.
+    """
+    capacity = support_capacity(support_id)
+    if capacity is None:
+        return True
+    return support_occupancy(state, support_id, exclude_item_id=item_id) < capacity
+
+
+def support_occupancy_facts(
+    state: Mapping[str, Any],
+    support_id: str,
+) -> dict[str, Any]:
+    """Bounded, truthful capacity/occupancy facts for one support."""
+    capacity = support_capacity(support_id)
+    occupancy = support_occupancy(state, support_id)
+    if capacity is None:
+        remaining: int | None = None
+        is_full = False
+        over_capacity = False
+    else:
+        remaining = max(capacity - occupancy, 0)
+        is_full = occupancy >= capacity
+        # Legacy state may already hold more than a newly declared capacity.
+        # Report that honestly instead of silently clamping the count.
+        over_capacity = occupancy > capacity
+    return {
+        "support_id": support_id,
+        "capacity": capacity,
+        "occupancy": occupancy,
+        "remaining_slots": remaining,
+        "is_full": is_full,
+        "over_capacity": over_capacity,
+    }
 
 
 def moisture_to_band(moisture: float) -> str:
@@ -1295,13 +1601,17 @@ def _settle_plant_in_place(
     winter_dormant = season_key == "winter" and start_h > 25.0
 
     if plant.get("public_care_enabled"):
-        # Neighbor public care keeps soil comfortably moist while away
+        # Neighbor public care keeps soil comfortably moist while away.  It runs on
+        # her authorized arrangement whether or not she is home, and it is never
+        # written as her own hand: ``last_watered_at`` / ``water_count`` stay hers.
         target_h = max(start_h, 60.0) if start_h < 60.0 else max(55.0, start_h - 0.15 * hours)
         new_h = min(100.0, target_h)
         growth_rate = 0.8 * (WINTER_DORMANT_GROWTH_RATE if winter_dormant else 1.0)
         new_g = start_g + growth_rate * hours
         if hours >= 12.0:
             plant["public_care_note_cn"] = "远出期间托街坊顺手添过一次水"
+            plant["last_public_care_at"] = format_iso(now_dt)
+            plant["care_attribution"] = "neighborhood_public_care"
     else:
         if place_id == "yard" and weather in ("drizzle", "rain"):
             rain_gain = 14.0 if weather == "drizzle" else 28.0
@@ -1405,6 +1715,111 @@ def _resolve_effective_season(env: Optional[Mapping[str, Any]], now_dt: datetime
 
 def _weather_slot_key(local_dt: datetime) -> str:
     return f"{local_dt.date().isoformat()}:S{int(local_dt.hour) // 6}"
+
+
+# ---------------------------------------------------------------------------
+# Ch.41 §一: 雨停之后露天表面还要湿多久 —— 唯一需要的持久锚点
+# ---------------------------------------------------------------------------
+# 世界自己的天气记录只有「当前档位 + 它何时被写入」，缺一个可归因的**退雨时刻**，
+# 于是"雨刚停、露天椅面还湿着"这件事就没有依据。这里补的最小东西只有一条：
+# 在一场雨真的被换成非雨的那个环境写入里，记下这场雨什么时候开始、什么时候停，
+# 以及它属于哪个世界。**不记逐分钟湿度**：湿度仍由既有的干燥规则
+# （``BASE_MOISTURE_RATE_PER_HOUR`` + ``AIRFLOW_DRYING_MULTIPLIER`` + 同一组阈值）
+# 从锚点算出来，读侧永远零写、不采样、不追写历史。
+#
+# 兼容：老存档没有 ``environment.surface_soak`` 这个键，本模块就不写它（不做迁移）；
+# 读不到锚点的一方必须如实说"看不清"，不能拿"现在是晴天"倒推"刚才没下雨"。
+RAINY_WEATHER_KINDS: tuple[str, ...] = ("drizzle", "rain")
+
+
+def resolve_world_id_zero_write(day_root: Path | str) -> Optional[str]:
+    """这个实例根自己认定属于哪个世界（零写；没有任何记录时是 ``None``）。"""
+
+    try:
+        paths = _instance_paths.resolve_instance_paths(Path(day_root))
+    except Exception:  # noqa: BLE001 - 路径都解析不出来就没有归属可言
+        return None
+    loc_info = _instance_paths.read_canonical_world_location_zero_write(paths.day_root)
+    wid = str(loc_info.get("world_id") or "").strip()
+    if wid:
+        return wid
+    try:
+        if paths.instance_json is not None and paths.instance_json.is_file() \
+                and not paths.instance_json.is_symlink():
+            doc = json.loads(paths.instance_json.read_text(encoding="utf-8"))
+            if isinstance(doc, Mapping):
+                wid = str(doc.get("world_id") or "").strip()
+                if wid:
+                    return wid
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def resolve_world_binding_id_zero_write(day_root: Path | str) -> str:
+    """同 ``resolve_world_id_zero_write``，但按既有约定兜底到 ``shiomi_city``。
+
+    锚点写入与读取必须用**同一条**解析，否则同一份根会在两个时刻给出两个世界。
+    """
+    return resolve_world_id_zero_write(day_root) or "shiomi_city"
+
+
+def record_surface_soak_transition(
+    env: dict[str, Any],
+    *,
+    old_weather: str,
+    new_weather: str,
+    new_airflow: str,
+    now_str: str,
+    world_id: Optional[str],
+) -> None:
+    """在既有的天气写入里顺手维护那条退雨锚点（只加可选元数据，不改其它字段）。
+
+    只有三种真实情形会动它：
+
+    1. 非雨 → 雨/毛毛雨：一场**新**的雨开始，起点是这次写入的时刻。
+    2. 雨/毛毛雨 → 非雨：唯一写 ``ended_at`` 的时刻（真实转换点，不是读取时采样）。
+    3. 非雨 → 非雨：一个字都不动——晴天重复写不能把"还要湿多久"的计时重置。
+
+    ``soaked_at`` 用这**场雨**上一次被写进记录的时刻（``environment.updated_at``），
+    那是真实数据，不是我们替它编的起始时间。
+    """
+
+    prev = env.get("surface_soak")
+    spell = dict(prev) if isinstance(prev, Mapping) else {}
+    was_wet = old_weather in RAINY_WEATHER_KINDS
+    is_wet = new_weather in RAINY_WEATHER_KINDS
+
+    if is_wet:
+        if not was_wet or spell.get("ended_at"):
+            env["surface_soak"] = {
+                "world": world_id,
+                "spell_weather": new_weather,
+                "soaked_at": now_str,
+                "ended_at": None,
+                "airflow": new_airflow,
+            }
+            return
+        # 这场雨还在下：保住它自己的起点，只跟着更新档位与气流。
+        spell["world"] = world_id
+        spell["spell_weather"] = new_weather
+        spell["airflow"] = new_airflow
+        env["surface_soak"] = spell
+        return
+
+    if was_wet:
+        env["surface_soak"] = {
+            "world": world_id,
+            "spell_weather": str(spell.get("spell_weather") or old_weather),
+            "soaked_at": (str(spell.get("soaked_at")).strip()
+                          if spell.get("soaked_at") else env.get("updated_at")),
+            "ended_at": now_str,
+            # 退雨之后照这个气流干——干燥速率与这场雨的强度无关。
+            "airflow": new_airflow,
+        }
+        return
+
+    # 非雨 → 非雨：不重置、不追写、不伪造历史。
 
 
 def _derive_seasonal_festival(
@@ -1664,6 +2079,950 @@ def _remember_shopkeeper_interaction(
     life["remembered_interactions"] = rows[-MAX_SHOPKEEPER_MEMORIES:]
 
 
+def _default_counter_giveaways() -> dict[str, dict[str, Any]]:
+    return {row["material_id"]: copy.deepcopy(row) for row in COUNTER_GIVEAWAY_STARTERS}
+
+
+def _ensure_counter_giveaways(bookstore: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Lazily normalize the counter's give-away ledger on a mutable state copy.
+
+    Legacy states never gain this key on a read; only a real counter hand-over
+    persists it.  Existing stock is never reset when the starter list changes.
+    """
+    rows = bookstore.get("counter_giveaways")
+    if not isinstance(rows, dict):
+        rows = _default_counter_giveaways()
+        bookstore["counter_giveaways"] = rows
+        return rows
+    for material_id, starter in _default_counter_giveaways().items():
+        current = rows.get(material_id)
+        if not isinstance(current, dict):
+            rows[material_id] = starter
+            continue
+        for key, value in starter.items():
+            current.setdefault(key, copy.deepcopy(value))
+    return rows
+
+
+def _read_counter_giveaways(bookstore: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """Zero-write read of the counter ledger, including any pack-declared extras."""
+    raw = bookstore.get("counter_giveaways")
+    out: dict[str, dict[str, Any]] = _default_counter_giveaways()
+    if not isinstance(raw, Mapping):
+        return out
+    for material_id, starter in out.items():
+        row = raw.get(material_id)
+        if isinstance(row, Mapping):
+            for key, value in row.items():
+                starter[key] = copy.deepcopy(value)
+    for material_id, row in raw.items():
+        mid = str(material_id).strip()
+        if mid and mid not in out and isinstance(row, Mapping):
+            out[mid] = copy.deepcopy(dict(row))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Resident-requested work: data-driven request config, version refs & decisions
+# ---------------------------------------------------------------------------
+
+
+def _config_text(value: Any, *, max_len: int) -> str:
+    if not isinstance(value, str) or "\x00" in value:
+        return ""
+    return " ".join(value.split()).strip()[:max_len]
+
+
+def _normalize_resident_request_config(item: Any) -> Optional[dict[str, Any]]:
+    """One validated request declaration from ``objects.json``; invalid rows are skipped."""
+    if not isinstance(item, Mapping):
+        return None
+    request_id = _config_text(item.get("request_id"), max_len=119)
+    if not request_id or not ID_TOKEN_RE.fullmatch(request_id):
+        return None
+    title_cn = _config_text(item.get("title_cn"), max_len=120)
+    if not title_cn:
+        return None
+    spec_cn = _config_text(item.get("spec_cn"), max_len=400)
+    resident_id = _config_text(item.get("resident_id"), max_len=64) or SHOPKEEPER_ID
+    resident_name_cn = _config_text(item.get("resident_name_cn"), max_len=48) or SHOPKEEPER_NAME
+    kind = _config_text(item.get("kind"), max_len=40) or "description_card"
+    spot_hint_cn = _config_text(item.get("spot_hint_cn"), max_len=120)
+    created_at = _config_text(item.get("created_at"), max_len=64) or None
+    return {
+        "request_id": request_id,
+        "resident_id": resident_id,
+        "resident_name_cn": resident_name_cn,
+        "title_cn": title_cn,
+        "spec_cn": spec_cn,
+        "kind": kind,
+        "spot_hint_cn": spot_hint_cn,
+        "created_at": created_at,
+    }
+
+
+def _read_resident_request_configs_zero_write(
+    day_root: Path | str,
+) -> list[dict[str, Any]]:
+    """Read the active world package's ``resident_requests`` with zero disk writes."""
+    try:
+        paths = _instance_paths.resolve_instance_paths(Path(day_root))
+        pkg_dir = paths.world_package_dir
+    except Exception:  # noqa: BLE001 - an unreadable binding simply declares no requests
+        pkg_dir = None
+    if pkg_dir is None:
+        try:
+            pkg_dir = _instance_paths._locate_world_package_dir(Path(day_root))
+        except Exception:  # noqa: BLE001
+            pkg_dir = None
+    if pkg_dir is None:
+        return []
+    try:
+        doc = _read_optional_json_readonly(Path(pkg_dir) / "objects.json")
+    except Exception:  # noqa: BLE001
+        return []
+    if not isinstance(doc, Mapping):
+        return []
+    raw_rows = doc.get(RESIDENT_REQUEST_CONFIG_KEY)
+    if not isinstance(raw_rows, Sequence) or isinstance(raw_rows, (str, bytes)):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw_rows:
+        normalized = _normalize_resident_request_config(item)
+        if normalized is not None:
+            out.append(normalized)
+        if len(out) >= MAX_RESIDENT_REQUESTS:
+            break
+    return out
+
+
+def _ensure_resident_requests(
+    bookstore: dict[str, Any],
+    configs: Sequence[Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Lazily seed/normalize request rows on a mutable copy; never resets a decision."""
+    rows = bookstore.get("resident_requests")
+    if not isinstance(rows, dict):
+        rows = {}
+        bookstore["resident_requests"] = rows
+    for cfg in configs:
+        if not isinstance(cfg, Mapping):
+            continue
+        rid = str(cfg.get("request_id") or "").strip()
+        if not rid or not ID_TOKEN_RE.fullmatch(rid):
+            continue
+        row = rows.get(rid)
+        if not isinstance(row, dict):
+            row = {
+                "request_id": rid,
+                "status": "open",
+                "response_kind": None,
+                "responded_at": None,
+                "response_note_cn": "",
+                "commitment_id": None,
+                "deliveries": [],
+                "adopted_delivery_id": None,
+                "adopted_at": None,
+                "created_at": cfg.get("created_at"),
+                "updated_at": None,
+            }
+            rows[rid] = row
+        # Descriptive fields stay data-driven; outcome fields are never reset.
+        row["request_id"] = rid
+        row["resident_id"] = str(cfg.get("resident_id") or SHOPKEEPER_ID)
+        row["resident_name_cn"] = str(cfg.get("resident_name_cn") or SHOPKEEPER_NAME)
+        row["title_cn"] = str(cfg.get("title_cn") or rid)
+        row["spec_cn"] = str(cfg.get("spec_cn") or "")
+        row["kind"] = str(cfg.get("kind") or "description_card")
+        row["spot_hint_cn"] = str(cfg.get("spot_hint_cn") or "")
+        row.setdefault("status", "open")
+        row.setdefault("response_kind", None)
+        row.setdefault("responded_at", None)
+        row.setdefault("response_note_cn", "")
+        row.setdefault("commitment_id", None)
+        row.setdefault("adopted_delivery_id", None)
+        row.setdefault("adopted_at", None)
+        if not isinstance(row.get("deliveries"), list):
+            row["deliveries"] = []
+        if row.get("created_at") is None:
+            row["created_at"] = cfg.get("created_at")
+    return rows
+
+
+def _request_delivery_view(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A delivery row contains only immutable version refs; never a work body."""
+    return {
+        "delivery_id": row.get("delivery_id"),
+        "artifact_id": row.get("artifact_id"),
+        "version_id": row.get("version_id"),
+        "version_number": row.get("version_number"),
+        "title_cn": row.get("title_cn"),
+        "delivered_at": row.get("delivered_at"),
+        "status": row.get("status"),
+        "decision": row.get("decision"),
+        "decided_at": row.get("decided_at"),
+        "private_text_copied": False,
+    }
+
+
+def _project_resident_requests(bookstore: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Project request rows in a deterministic order with private text impossible."""
+    rows = bookstore.get("resident_requests")
+    if not isinstance(rows, Mapping):
+        return []
+    out: list[dict[str, Any]] = []
+    for rid in sorted(str(key) for key in rows.keys()):
+        row = rows.get(rid)
+        if not isinstance(row, Mapping):
+            continue
+        deliveries = [
+            _request_delivery_view(item)
+            for item in (row.get("deliveries") or [])
+            if isinstance(item, Mapping)
+        ][-MAX_REQUEST_DELIVERIES:]
+        adopted_delivery_id = row.get("adopted_delivery_id")
+        adopted_ref = next(
+            (
+                {
+                    "delivery_id": item.get("delivery_id"),
+                    "artifact_id": item.get("artifact_id"),
+                    "version_id": item.get("version_id"),
+                    "version_number": item.get("version_number"),
+                    "title_cn": item.get("title_cn"),
+                }
+                for item in deliveries
+                if accepted_delivery_id(item) == adopted_delivery_id
+            ),
+            None,
+        )
+        out.append({
+            "request_id": rid,
+            "resident_id": row.get("resident_id"),
+            "resident_name_cn": row.get("resident_name_cn"),
+            "title_cn": row.get("title_cn"),
+            "spec_cn": row.get("spec_cn"),
+            "kind": row.get("kind"),
+            "spot_hint_cn": row.get("spot_hint_cn"),
+            "status": row.get("status"),
+            "response_kind": row.get("response_kind"),
+            "responded_at": row.get("responded_at"),
+            "response_note_cn": row.get("response_note_cn") or "",
+            "commitment_id": row.get("commitment_id"),
+            "created_at": row.get("created_at"),
+            "updated_at": row.get("updated_at"),
+            "deliveries": deliveries,
+            "adopted_delivery_id": adopted_delivery_id,
+            "adopted_at": row.get("adopted_at"),
+            "adopted_version_ref": adopted_ref,
+            "private_text_copied": False,
+        })
+    return out
+
+
+def accepted_delivery_id(item: Mapping[str, Any]) -> Any:
+    """Small helper kept explicit so the projection never compares a ref to a body."""
+    return item.get("delivery_id")
+
+
+def read_resident_requests_zero_write(
+    day_root: Path | str,
+    *,
+    now_iso: str | datetime | None = None,
+    preloaded_state: Optional[Mapping[str, Any]] = None,
+) -> list[dict[str, Any]]:
+    """Zero-write projection of configured + persisted resident requests."""
+    root = Path(day_root)
+    if preloaded_state is not None:
+        state = copy.deepcopy(dict(preloaded_state))
+    else:
+        state, _exists = load_state_readonly(root)
+    public_life = state.get("public_life") if isinstance(state.get("public_life"), Mapping) else {}
+    bookstore = public_life.get("bookstore") if isinstance(public_life, Mapping) else None
+    if not isinstance(bookstore, dict):
+        bookstore = {}
+    _ensure_resident_requests(bookstore, _read_resident_request_configs_zero_write(root))
+    return _project_resident_requests(bookstore)
+
+
+# ---------------------------------------------------------------------------
+# v0.4 §42 Return handoff boxes: generic config discovery, validation & intake
+# ---------------------------------------------------------------------------
+
+_RETURN_BOX_RECIPIENT_RINGS: dict[str, str] = {
+    SHOPKEEPER_ID: "bookstore",
+    "bookstore": "bookstore",
+    "bookstore_return_box": "bookstore",
+    CAFE_RESIDENT_ID: "cafe",
+    "cafe": "cafe",
+    "community_shared_shelf": "shared_shelf",
+    "shared_shelf": "shared_shelf",
+}
+_RETURN_BOX_DEFAULT_RECIPIENT_BY_RING: dict[str, tuple[str, str]] = {
+    "bookstore": (SHOPKEEPER_ID, SHOPKEEPER_NAME),
+    "cafe": (CAFE_RESIDENT_ID, CAFE_RESIDENT_NAME),
+    "shared_shelf": ("community_shared_shelf", "街角共享架"),
+}
+
+
+def _read_world_package_objects_zero_write(day_root: Path | str) -> list[dict[str, Any]]:
+    """Read raw objects from the active world package objects.json with zero writes."""
+    base = Path(day_root)
+    candidates: list[Path] = []
+    try:
+        paths = _instance_paths.resolve_instance_paths(base)
+        if paths.world_package_dir is not None:
+            candidates.append(Path(paths.world_package_dir) / "objects.json")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        located = _instance_paths._locate_world_package_dir(base)
+        if located is not None:
+            candidates.append(Path(located) / "objects.json")
+    except Exception:  # noqa: BLE001
+        pass
+    for rel in (
+        ("world_package", "objects.json"),
+        ("world", "objects.json"),
+        ("objects.json",),
+        ("one-day", "world-home", "package", "objects.json"),
+    ):
+        candidates.append(base.joinpath(*rel))
+
+    seen_paths: set[str] = set()
+    rows: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for path in candidates:
+        key = str(path)
+        if key in seen_paths:
+            continue
+        seen_paths.add(key)
+        doc = _read_optional_json_readonly(path)
+        if not isinstance(doc, Mapping):
+            continue
+        raw_objs = doc.get("objects")
+        if isinstance(raw_objs, Mapping):
+            iter_objs = [
+                dict(v, object_id=v.get("object_id") or k)
+                for k, v in raw_objs.items()
+                if isinstance(v, Mapping)
+            ]
+        elif isinstance(raw_objs, Sequence) and not isinstance(raw_objs, (str, bytes)):
+            iter_objs = [dict(v) for v in raw_objs if isinstance(v, Mapping)]
+        else:
+            continue
+        for item in iter_objs:
+            oid = str(item.get("object_id") or item.get("id") or "").strip()
+            if not oid or oid in seen_ids:
+                continue
+            seen_ids.add(oid)
+            rows.append(item)
+        if rows:
+            break
+    return rows
+
+
+def _resolve_box_reachable_places(
+    raw_loc: str,
+    *,
+    day_root: Path,
+    extra_aliases: Sequence[Any] = (),
+) -> tuple[str, tuple[str, ...]]:
+    """Map raw world location_id to canonical v04 place id and reachable aliases."""
+    aliases: list[str] = []
+    loc_clean = str(raw_loc or "").strip()
+    mapped_v04 = ""
+    if loc_clean:
+        aliases.append(loc_clean)
+        try:
+            mapped = _instance_paths.map_world_place_to_slices(loc_clean, root=day_root)
+            if isinstance(mapped, Mapping):
+                mapped_v04 = str(mapped.get("v04_place_id") or "").strip()
+        except Exception:  # noqa: BLE001
+            mapped_v04 = ""
+    if mapped_v04 and mapped_v04 not in aliases:
+        aliases.append(mapped_v04)
+    for raw_alias in extra_aliases:
+        token = str(raw_alias or "").strip()
+        if token and token not in aliases:
+            aliases.append(token)
+    v04_place = mapped_v04 or (aliases[0] if aliases else "")
+    if v04_place not in PLACES_BY_ID:
+        for cand in aliases:
+            if cand in PLACES_BY_ID:
+                v04_place = cand
+                break
+    return v04_place, tuple(aliases)
+
+
+def _normalize_return_handoff_box(
+    obj: Mapping[str, Any],
+    *,
+    day_root: Path,
+) -> Optional[dict[str, Any]]:
+    """Normalize one return-box declaration from generic world config (zero hardcoding)."""
+    kind = str(obj.get("kind") or obj.get("category") or obj.get("type") or "").strip().lower()
+    rh = obj.get("return_handoff") if isinstance(obj.get("return_handoff"), Mapping) else {}
+    rr = obj.get("receive_rule") if isinstance(obj.get("receive_rule"), Mapping) else {}
+    if kind != "return_box" and not rh and not rr:
+        return None
+    box_id = str(obj.get("object_id") or obj.get("id") or "").strip()
+    if not box_id or not ID_TOKEN_RE.fullmatch(box_id):
+        return None
+    label_cn = str(
+        obj.get("name") or obj.get("label_cn") or obj.get("label") or box_id
+    ).strip()[:64] or box_id
+    raw_loc = str(
+        rh.get("location_id") or obj.get("location_id") or obj.get("room_id") or ""
+    ).strip()
+    extra_aliases = rh.get("v04_place_aliases") if isinstance(rh.get("v04_place_aliases"), Sequence) else ()
+    if isinstance(extra_aliases, (str, bytes)):
+        extra_aliases = ()
+    v04_place, reachable_places = _resolve_box_reachable_places(
+        raw_loc, day_root=day_root, extra_aliases=extra_aliases
+    )
+
+    raw_cap = rh.get("capacity_slots")
+    if raw_cap is None:
+        raw_cap = rh.get("capacity")
+    if raw_cap is None:
+        raw_cap = obj.get("capacity_slots")
+    if raw_cap is None:
+        raw_cap = obj.get("capacity")
+    if isinstance(raw_cap, int) and not isinstance(raw_cap, bool) and raw_cap >= 0:
+        capacity_slots = min(64, int(raw_cap))
+    else:
+        capacity_slots = 4
+
+    recipient_id = str(
+        rh.get("recipient_id") or rr.get("recipient_id") or obj.get("recipient_id") or ""
+    ).strip()
+    accepts: list[str] = []
+    raw_accepts = rh.get("accepts_rings")
+    if isinstance(raw_accepts, Sequence) and not isinstance(raw_accepts, (str, bytes)):
+        for ring in raw_accepts:
+            tok = str(ring or "").strip()
+            if tok and tok not in accepts:
+                accepts.append(tok)
+    single_ring = str(
+        rh.get("source_ring") or rr.get("source_ring") or obj.get("source_ring") or ""
+    ).strip()
+    if single_ring and single_ring not in accepts:
+        accepts.append(single_ring)
+    if not accepts and recipient_id:
+        inferred = _RETURN_BOX_RECIPIENT_RINGS.get(recipient_id)
+        if inferred:
+            accepts.append(inferred)
+
+    source_ring = accepts[0] if accepts else ""
+    if not recipient_id and source_ring in _RETURN_BOX_DEFAULT_RECIPIENT_BY_RING:
+        recipient_id = _RETURN_BOX_DEFAULT_RECIPIENT_BY_RING[source_ring][0]
+    default_rec_name = _RETURN_BOX_DEFAULT_RECIPIENT_BY_RING.get(source_ring, (recipient_id, recipient_id))[1]
+    recipient_name_cn = str(
+        rh.get("recipient_name_cn") or rr.get("recipient_name_cn") or default_rec_name or recipient_id
+    ).strip()
+    after_hours_only = bool(rh.get("after_hours_only", True))
+    if "accessible_when_closed" in rh:
+        accessible_when_closed = bool(rh.get("accessible_when_closed"))
+    elif "accessible_when_closed" in obj:
+        accessible_when_closed = bool(obj.get("accessible_when_closed"))
+    else:
+        accessible_when_closed = True
+
+    return {
+        "box_id": box_id,
+        "label_cn": label_cn,
+        "location_id": raw_loc or v04_place,
+        "v04_place_id": v04_place,
+        "reachable_places": list(reachable_places),
+        "capacity_slots": capacity_slots,
+        "recipient_id": recipient_id,
+        "recipient_name_cn": recipient_name_cn,
+        "source_ring": source_ring,
+        "accepts_rings": accepts,
+        "after_hours_only": after_hours_only,
+        "accessible_when_closed": accessible_when_closed,
+    }
+
+
+def read_return_handoff_boxes_zero_write(day_root: Path | str) -> list[dict[str, Any]]:
+    """Discover declared return handoff boxes from world package config, zero-write."""
+    root = Path(day_root)
+    boxes: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw_obj in _read_world_package_objects_zero_write(root):
+        norm = _normalize_return_handoff_box(raw_obj, day_root=root)
+        if norm is None or norm["box_id"] in seen:
+            continue
+        seen.add(norm["box_id"])
+        boxes.append(norm)
+    return boxes
+
+
+def recipient_availability_zero_write(
+    day_root: Path | str,
+    *,
+    source_ring: str = "",
+    recipient_id: str = "",
+    now_iso: Optional[str | datetime] = None,
+) -> dict[str, Any]:
+    """Read authoritative resident/venue availability for a return recipient, zero-write."""
+    root = Path(day_root)
+    now_dt = resolve_now_readonly(root, now_iso)
+    ring = str(source_ring or "").strip() or _RETURN_BOX_RECIPIENT_RINGS.get(str(recipient_id or "").strip(), "")
+    rec_id = str(recipient_id or "").strip()
+    if ring == "cafe" or rec_id == CAFE_RESIDENT_ID:
+        cafe = project_second_resident_zero_write(root, now_iso=now_dt)
+        open_now = bool(cafe.get("is_open_now"))
+        at_counter = bool(cafe.get("at_counter"))
+        return {
+            "source_ring": "cafe",
+            "recipient_id": CAFE_RESIDENT_ID,
+            "is_open_now": open_now,
+            "at_counter": at_counter,
+            "available_now": bool(open_now and at_counter),
+            "open_window": CAFE_OPEN_WINDOW,
+            "observed_at": format_iso(now_dt),
+        }
+    if ring == "shared_shelf" or rec_id == "community_shared_shelf":
+        return {
+            "source_ring": "shared_shelf",
+            "recipient_id": "community_shared_shelf",
+            "is_open_now": True,
+            "at_counter": True,
+            "available_now": True,
+            "open_window": None,
+            "observed_at": format_iso(now_dt),
+        }
+    open_now = _is_bookstore_open(now_dt)
+    return {
+        "source_ring": "bookstore",
+        "recipient_id": SHOPKEEPER_ID,
+        "is_open_now": open_now,
+        "at_counter": open_now,
+        "available_now": bool(open_now),
+        "open_window": "10:00-19:00",
+        "observed_at": format_iso(now_dt),
+    }
+
+
+def _read_matter_return_box_contents_zero_write(
+    day_root: Path | str,
+) -> tuple[bool, dict[str, list[dict[str, Any]]]]:
+    """Read active objects grouped by parent_id from v08_matter_space.json, zero-write."""
+    path = Path(day_root) / STATE_DIRNAME / "v08_matter_space.json"
+    doc = _read_optional_json_readonly(path)
+    if not isinstance(doc, Mapping):
+        return False, {}
+    objs = doc.get("matter_objects")
+    if not isinstance(objs, Mapping):
+        return True, {}
+    by_parent: dict[str, list[dict[str, Any]]] = {}
+    for oid in sorted(str(k) for k in objs.keys()):
+        obj = objs.get(oid)
+        if not isinstance(obj, Mapping):
+            continue
+        if obj.get("discarded") or obj.get("consumed") or obj.get("returned_out"):
+            continue
+        pid = str(obj.get("parent_id") or "").strip()
+        if not pid:
+            continue
+        by_parent.setdefault(pid, []).append(dict(obj))
+    return True, by_parent
+
+
+def _box_occupied_count_zero_write(
+    state: Mapping[str, Any],
+    day_root: Path | str,
+    box_id: str,
+) -> tuple[int, list[dict[str, Any]]]:
+    """Count physical + pending occupants inside ``box_id``, strictly zero-write."""
+    _has_matter, by_parent = _read_matter_return_box_contents_zero_write(day_root)
+    physical = list(by_parent.get(box_id) or [])
+    mirrored_loan_ids: set[str] = set()
+    for row in physical:
+        meta = row.get("loan_meta")
+        if isinstance(meta, Mapping) and meta.get("neighborhood_item_id"):
+            mirrored_loan_ids.add(str(meta["neighborhood_item_id"]))
+
+    pending_rows = list(physical)
+    pl = state.get("public_life") if isinstance(state.get("public_life"), Mapping) else {}
+    books = ((pl.get("bookstore") or {}).get("books")) if isinstance(pl.get("bookstore"), Mapping) else {}
+    shelf = ((pl.get("shared_shelf") or {}).get("items")) if isinstance(pl.get("shared_shelf"), Mapping) else {}
+    for ring, coll in (("bookstore", books), ("shared_shelf", shelf)):
+        if not isinstance(coll, Mapping):
+            continue
+        for item_id in sorted(str(k) for k in coll.keys()):
+            row = coll.get(item_id)
+            if not isinstance(row, Mapping) or str(row.get("status") or "") != "return_box_pending":
+                continue
+            assigned = str(row.get("return_box_id") or row.get("holder") or "").strip()
+            if assigned != box_id:
+                continue
+            if item_id in mirrored_loan_ids:
+                continue
+            pending_rows.append({
+                "object_id": f"nb_{ring}_{item_id}",
+                "label_cn": str(row.get("title") or row.get("name") or item_id),
+                "loan_meta": {
+                    "source_ring": ring,
+                    "neighborhood_item_id": item_id,
+                    "loan_status": "return_box_pending",
+                    "return_box_id": box_id,
+                    "returned_at": row.get("returned_at"),
+                    "shopkeeper_received": bool(row.get("shopkeeper_received")),
+                },
+            })
+    return len(pending_rows), pending_rows
+
+
+def _box_accepts_loan(box: Mapping[str, Any], *, source_ring: str, recipient_id: str = "") -> bool:
+    accepts = [str(r) for r in (box.get("accepts_rings") or ()) if str(r)]
+    box_rec = str(box.get("recipient_id") or "").strip()
+    if accepts and source_ring not in accepts:
+        return False
+    if recipient_id and box_rec and recipient_id != box_rec:
+        return False
+    if not accepts:
+        if not box_rec:
+            return False
+        expected_rec = _RETURN_BOX_DEFAULT_RECIPIENT_BY_RING.get(source_ring, ("", ""))[0]
+        if expected_rec and box_rec != expected_rec:
+            return False
+    return True
+
+
+def _resolve_target_return_box(
+    root: Path,
+    *,
+    source_ring: str,
+    return_box_id: Optional[str],
+    ret_loc: Optional[str],
+    presence: Optional[Mapping[str, Any]] = None,
+) -> Optional[dict[str, Any]]:
+    boxes = read_return_handoff_boxes_zero_write(root)
+    if return_box_id is not None:
+        matched = next((b for b in boxes if b["box_id"] == return_box_id), None)
+        if matched is None:
+            raise V04NeighborhoodError(
+                "RETURN_BOX_NOT_FOUND",
+                f"Return box {return_box_id!r} is not declared in the world package",
+                http_status=404,
+            )
+        return matched
+    if not boxes:
+        return None
+    cur_place = str((presence or {}).get("place_id") or ret_loc or "").strip()
+    matching = [b for b in boxes if _box_accepts_loan(b, source_ring=source_ring)]
+    if cur_place:
+        at_place = [b for b in matching if cur_place in (b.get("reachable_places") or ())]
+        if at_place:
+            return at_place[0]
+    if matching:
+        return matching[0]
+    return boxes[0]
+
+
+def project_return_handoff_boxes_zero_write(
+    state: Mapping[str, Any],
+    day_root: Path | str,
+    *,
+    now_dt: datetime,
+) -> list[dict[str, Any]]:
+    """Project declared return boxes with pending vs received item separation, zero-write."""
+    root = Path(day_root)
+    boxes = read_return_handoff_boxes_zero_write(root)
+    if not boxes:
+        return []
+    pl = state.get("public_life") if isinstance(state.get("public_life"), Mapping) else {}
+    books = ((pl.get("bookstore") or {}).get("books")) if isinstance(pl.get("bookstore"), Mapping) else {}
+    shelf = ((pl.get("shared_shelf") or {}).get("items")) if isinstance(pl.get("shared_shelf"), Mapping) else {}
+
+    out: list[dict[str, Any]] = []
+    for box in boxes:
+        bid = str(box["box_id"])
+        cap = int(box["capacity_slots"])
+        occ_count, raw_occ = _box_occupied_count_zero_write(state, root, bid)
+        avail = recipient_availability_zero_write(
+            root,
+            source_ring=str(box.get("source_ring") or ""),
+            recipient_id=str(box.get("recipient_id") or ""),
+            now_iso=now_dt,
+        )
+        pending_items: list[dict[str, Any]] = []
+        for entry in raw_occ:
+            meta = entry.get("loan_meta") if isinstance(entry.get("loan_meta"), Mapping) else {}
+            item_id = str(meta.get("neighborhood_item_id") or entry.get("object_id") or "")
+            pending_items.append({
+                "object_id": str(entry.get("object_id") or ""),
+                "item_id": item_id,
+                "label_cn": str(entry.get("label_cn") or item_id),
+                "source_ring": str(meta.get("source_ring") or box.get("source_ring") or ""),
+                "loan_status": "return_box_pending",
+                "receipt_state": "in_box_pending",
+                "return_box_id": bid,
+                "shopkeeper_received": False,
+                "resident_received": False,
+                "returned_at": meta.get("returned_at"),
+            })
+
+        received_items: list[dict[str, Any]] = []
+        for ring, coll in (("bookstore", books), ("shared_shelf", shelf)):
+            if not isinstance(coll, Mapping):
+                continue
+            for item_id in sorted(str(k) for k in coll.keys()):
+                row = coll.get(item_id)
+                if not isinstance(row, Mapping):
+                    continue
+                if not row.get("shopkeeper_received"):
+                    continue
+                if str(row.get("received_from_return_box_id") or "") != bid:
+                    continue
+                received_items.append({
+                    "object_id": f"nb_{ring}_{item_id}",
+                    "item_id": item_id,
+                    "label_cn": str(row.get("title") or row.get("name") or item_id),
+                    "source_ring": ring,
+                    "loan_status": "returned_received",
+                    "receipt_state": "resident_received",
+                    "return_box_id": bid,
+                    "shopkeeper_received": True,
+                    "resident_received": True,
+                    "returned_at": row.get("returned_at"),
+                    "received_at": row.get("received_at"),
+                })
+
+        is_full = occ_count >= cap
+        can_drop = (
+            not is_full
+            and (bool(box.get("accessible_when_closed", True)) or bool(avail["available_now"]))
+            and (not bool(box.get("after_hours_only", True)) or not bool(avail["available_now"]))
+        )
+        out.append({
+            "box_id": bid,
+            "label_cn": box["label_cn"],
+            "location_id": box["location_id"],
+            "v04_place_id": box["v04_place_id"],
+            "reachable_places": list(box["reachable_places"]),
+            "recipient_id": box["recipient_id"],
+            "recipient_name_cn": box["recipient_name_cn"],
+            "source_ring": box["source_ring"],
+            "accepts_rings": list(box["accepts_rings"]),
+            "capacity_slots": cap,
+            "occupied_count": occ_count,
+            "remaining_slots": max(0, cap - occ_count),
+            "is_full": is_full,
+            "after_hours_only": bool(box.get("after_hours_only", True)),
+            "accessible_when_closed": bool(box.get("accessible_when_closed", True)),
+            "recipient_available_now": bool(avail["available_now"]),
+            "dropoff_available_now": bool(can_drop),
+            "pending_count": len(pending_items),
+            "received_count": len(received_items),
+            "pending_items": pending_items,
+            "received_items": received_items,
+            "resident_awareness_inferred": False,
+        })
+    return out
+
+
+def _find_resident_request(
+    rows: Mapping[str, Any], request_id: str
+) -> dict[str, Any]:
+    row = rows.get(request_id)
+    if not isinstance(row, dict):
+        raise V04NeighborhoodError(
+            "RESIDENT_REQUEST_NOT_FOUND", f"Unknown resident request {request_id!r}", http_status=404
+        )
+    return row
+
+
+def _reject_private_text_in_request_payload(payload: Mapping[str, Any]) -> None:
+    for key in RESIDENT_REQUEST_PRIVATE_TEXT_KEYS:
+        if payload.get(key) is not None:
+            raise V04NeighborhoodError(
+                "INVALID_FIELDS",
+                f"{key} is not accepted here: the world owner stores only an immutable version reference",
+                http_status=400,
+            )
+
+
+def _create_request_commitment(
+    day_root: Path | str,
+    request: Mapping[str, Any],
+    *,
+    now_dt: datetime,
+    accept_note_cn: str = "",
+) -> tuple[str, bool]:
+    """Create (or replay) the one commitment an explicit acceptance forms."""
+    try:
+        from components.world.scripts import world_commitments_engine as _wce
+    except ImportError:  # pragma: no cover - flat script import fallback
+        import world_commitments_engine as _wce  # type: ignore[no-redef]
+
+    operation_key = _stable_id("reqwork_accept", request.get("request_id"))[:120]
+    try:
+        result = _wce.create_commitment(
+            day_root,
+            {
+                "kind": "REQUESTED_WORK_DELIVERY",
+                "title_cn": str(request.get("title_cn") or request.get("request_id") or "居民的需求"),
+                "npc_id": "bookstore_keeper",
+                "venue_id": "bookstore",
+                "requested_by": "npc",
+                "source_ref": str(request.get("request_id") or ""),
+                "item_id": str(request.get("request_id") or ""),
+                "request_spec_cn": str(request.get("spec_cn") or ""),
+                "accept_note_cn": accept_note_cn,
+            },
+            actor_side="subject",
+            operation_key=operation_key,
+            now_iso=format_iso(now_dt),
+        )
+    except Exception as exc:  # noqa: BLE001 - a refused owner is a named refusal, not a fake success
+        raise V04NeighborhoodError(
+            "COMMITMENT_OWNER_FAILED",
+            f"commitment owner refused the acceptance: {type(exc).__name__}: {exc}"[:240],
+            http_status=503,
+        ) from exc
+    commitment_id = str(result.get("commitment_id") or "").strip()
+    if not commitment_id:
+        raise V04NeighborhoodError(
+            "COMMITMENT_OWNER_FAILED",
+            "commitment owner returned no commitment_id",
+            http_status=503,
+        )
+    return commitment_id, bool(result.get("already_applied"))
+
+
+def _requested_work_display_entry(
+    request: Mapping[str, Any], delivery: Mapping[str, Any], *, now_str: str
+) -> dict[str, Any]:
+    """The exact immutable version reference the existing display owner keeps."""
+    return {
+        "display_kind": "requested_work",
+        "request_id": request.get("request_id"),
+        "delivery_id": delivery.get("delivery_id"),
+        "artifact_id": delivery.get("artifact_id"),
+        "version_id": delivery.get("version_id"),
+        "version_number": delivery.get("version_number"),
+        "title": delivery.get("title_cn") or request.get("title_cn"),
+        "displayed_revision": delivery.get("version_number"),
+        # No text field at all: the display is a reference to the owner's version.
+        "displayed_text": None,
+        "private_draft_exposed": False,
+        "private_text_copied": False,
+        "submitted_at": now_str,
+        "resident_adopted_at": now_str,
+    }
+
+
+def _set_request_display_ref(
+    bookstore: dict[str, Any],
+    request: Mapping[str, Any],
+    delivery: Mapping[str, Any],
+    *,
+    now_str: str,
+) -> None:
+    """Publish exactly the selected version and remove any older request display."""
+    existing = [
+        row for row in (bookstore.get("display_cards") or [])
+        if isinstance(row, Mapping)
+        and not (
+            str(row.get("display_kind") or "") == "requested_work"
+            and str(row.get("request_id") or "") == str(request.get("request_id") or "")
+        )
+    ]
+    existing.append(_requested_work_display_entry(request, delivery, now_str=now_str))
+    bookstore["display_cards"] = existing
+
+
+def _remove_request_display_ref(bookstore: dict[str, Any], request: Mapping[str, Any]) -> None:
+    bookstore["display_cards"] = [
+        row for row in (bookstore.get("display_cards") or [])
+        if isinstance(row, Mapping)
+        and not (
+            str(row.get("display_kind") or "") == "requested_work"
+            and str(row.get("request_id") or "") == str(request.get("request_id") or "")
+        )
+    ]
+
+
+def _apply_requested_delivery_decision(
+    bookstore: dict[str, Any],
+    request: dict[str, Any],
+    delivery: dict[str, Any],
+    *,
+    outcome: str,
+    now_str: str,
+) -> bool:
+    """Apply one resident decision to the world copy; True when it already matched."""
+    status_by_outcome = {"adopt": "adopted", "hold": "held", "reject": "rejected"}
+    delivery_status = status_by_outcome[outcome]
+    if delivery.get("decision") == outcome and request.get("status") == delivery_status:
+        return True
+    delivery["decision"] = outcome
+    delivery["status"] = delivery_status
+    delivery["decided_at"] = now_str
+    request["status"] = delivery_status
+    request["updated_at"] = now_str
+    if outcome == "adopt":
+        request["adopted_delivery_id"] = delivery.get("delivery_id")
+        request["adopted_at"] = now_str
+        _set_request_display_ref(bookstore, request, delivery, now_str=now_str)
+    else:
+        if request.get("adopted_delivery_id") == delivery.get("delivery_id"):
+            request["adopted_delivery_id"] = None
+            request["adopted_at"] = None
+        _remove_request_display_ref(bookstore, request)
+    return False
+
+
+def _same_local_day(value: Any, now_dt: datetime) -> bool:
+    if not value:
+        return False
+    try:
+        at_dt = parse_iso_moment(value, field_name="last_given_at")
+    except V04NeighborhoodError:
+        return False
+    return at_dt.astimezone(now_dt.tzinfo).date() == now_dt.date()
+
+
+def _project_counter_giveaways(
+    bookstore: Mapping[str, Any],
+    *,
+    now_dt: datetime,
+    open_now: bool,
+    at_counter: bool,
+) -> list[dict[str, Any]]:
+    """Project only what the counter can honestly say about free offcuts."""
+    rows = _read_counter_giveaways(bookstore)
+    out: list[dict[str, Any]] = []
+    for material_id in sorted(rows):
+        row = rows[material_id]
+        remaining = max(0, int(row.get("remaining_units") or 0))
+        taken_today = _same_local_day(row.get("last_given_at"), now_dt)
+        out.append({
+            "material_id": material_id,
+            "label_cn": str(row.get("label_cn") or material_id),
+            "item_kind": str(row.get("item_kind") or "paper"),
+            "paper_like": bool(row.get("paper_like")),
+            "remaining_units": remaining,
+            "given_units": int(row.get("given_units") or 0),
+            "taken_today": taken_today,
+            "available_now": bool(open_now and at_counter and remaining > 0 and not taken_today),
+            "handover_place_id": "bookstore",
+            "handed_by": SHOPKEEPER_NAME,
+            "payment_required": False,
+            "price_jpy": 0,
+            "is_loan": False,
+            "due_at": None,
+            "relationship_changed": False,
+            "debt_created": False,
+            "last_given_at": row.get("last_given_at"),
+            "last_given_to": row.get("last_given_to"),
+        })
+    return out
+
+
 def _card_spot_auto_outcome(suggestion_id: str) -> str:
     digest = hashlib.sha256(str(suggestion_id).encode("utf-8")).hexdigest()
     return "adopted" if int(digest[:8], 16) % 2 == 0 else "relocated"
@@ -1743,18 +3102,25 @@ def _settle_shopkeeper_life_in_place(
 
 
 def _is_cafe_open(now_dt: datetime) -> bool:
-    cur_min = now_dt.hour * 60 + now_dt.minute
+    local = _world_local_wall_clock(now_dt)
+    cur_min = local.hour * 60 + local.minute
     return CAFE_OPEN_START_MIN <= cur_min < CAFE_OPEN_END_MIN
 
 
 def _cafe_phase_for(now_dt: datetime) -> tuple[str, str, datetime, bool]:
-    """Independent 3-hour schedule for Saeki Aoi, offset from Nukui Shinichi's clock."""
-    shifted_hours = now_dt.toordinal() * 24 + now_dt.hour - CAFE_SCHEDULE_OFFSET_HOURS
+    """Independent 3-hour schedule for Saeki Aoi, offset from Nukui Shinichi's clock.
+
+    Wall-clock hours, day ordinals and the phase-slot start are all read on the neighborhood
+    local clock (see :func:`_world_local_wall_clock`), so a UTC instant and the same instant
+    spelled ``+09:00`` land on the same phase and the same in/out-of-counter verdict.
+    """
+    local = _world_local_wall_clock(now_dt)
+    shifted_hours = local.toordinal() * 24 + local.hour - CAFE_SCHEDULE_OFFSET_HOURS
     slot = shifted_hours // CAFE_TASK_ROTATION_HOURS
     slot_abs_hours = slot * CAFE_TASK_ROTATION_HOURS + CAFE_SCHEDULE_OFFSET_HOURS
-    start_dt = datetime.fromordinal(slot_abs_hours // 24).replace(tzinfo=now_dt.tzinfo)
+    start_dt = datetime.fromordinal(slot_abs_hours // 24).replace(tzinfo=local.tzinfo)
     start_dt = start_dt + timedelta(hours=slot_abs_hours % 24)
-    hour = now_dt.hour
+    hour = local.hour
     if 8 <= hour < 11:
         phase_key, phase_cn = CAFE_RESIDENT_PHASES[0]  # morning_roast
         at_counter = True
@@ -2016,6 +3382,459 @@ def _journey_location_cn(journey: Mapping[str, Any]) -> str:
     return ""
 
 
+def _place_ring(state: Mapping[str, Any], place_id: Any) -> str:
+    """The place's ring (``home`` / ``doorstep`` / ``neighborhood``) from real rows."""
+    pid = str(place_id or "").strip()
+    places = state.get("places") if isinstance(state.get("places"), Mapping) else {}
+    row = places.get(pid)
+    if not isinstance(row, Mapping):
+        row = PLACES_BY_ID.get(pid) or {}
+    return str(row.get("ring") or "").strip().lower()
+
+
+def household_care_scope(state: Mapping[str, Any]) -> dict[str, Any]:
+    """Whether she is in the one place-scope that can actually reach home/yard things.
+
+    Reads the existing journey anchor only (the same convention as
+    ``_subject_at_bookstore_counter`` and the matter layer's presence read): she is
+    in the household scope only when the journey is not moving her and her current
+    place sits in the ``home`` / ``doorstep`` rings.  Mid-walk and anywhere in the
+    neighbourhood are honestly *not* here -- that is what stops a wilted pot from
+    calling for help from across the street, or being watered from there.
+    """
+    journey = state.get("journey") if isinstance(state.get("journey"), Mapping) else {}
+    st = str(journey.get("state") or "").strip().lower()
+    pid = str(journey.get("current_place_id") or "").strip()
+    if st == "in_transit" or (st == "paused_at_node" and not pid):
+        return {
+            "place_id": None,
+            "ring": "",
+            "in_transit": True,
+            "reachable": False,
+            "reason_code": "IN_TRANSIT",
+            "reason_cn": "还在路上，够不到家里和院里的东西",
+        }
+    place = pid or str(journey.get("origin_place_id") or "").strip() or "home"
+    ring = _place_ring(state, place)
+    reachable = ring in HOUSEHOLD_CARE_RINGS
+    return {
+        "place_id": place,
+        "ring": ring,
+        "in_transit": False,
+        "reachable": reachable,
+        "reason_code": None if reachable else "AWAY_FROM_HOME",
+        "reason_cn": "" if reachable else f"人在{_place_short_name(place)}，够不到家里和院里的东西",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Ch.33 / Ch.41 §六: 去小院时的冷热干湿，只按已有空间天气 + 身上衣物回答
+# ---------------------------------------------------------------------------
+#: Bounded qualitative cues.  They are neither temperature measurements nor health
+#: states; wetness never implies illness here.
+BODY_DRESSED_SCHEMA = "world.v04.body_dressed_for_weather.v1"
+BODY_THERMAL_BANDS: tuple[str, ...] = ("chilly", "cool", "comfortable", "unknown")
+BODY_MOISTURE_BANDS: tuple[str, ...] = (
+    "dry", "damp", "wet", "exposed_to_rain", "unknown",
+)
+
+_BODY_DRESSED_INDOOR_CN = "在室内或有檐处，露天冷热不直接落在身上"
+_BODY_DRESSED_HEALTH_CN = "干湿只说明衣物与露天天气的关系，不据此推断生病"
+_BODY_DRESSED_BAG_CN = (
+    "包里带着的衣物不等于穿在身上：它不提供保暖，也不会成为身上淋湿的那一层"
+)
+
+
+def _read_outerwear_owner_zero_write(
+    day_root: Path | str, *, now_iso: Any
+) -> Optional[dict[str, Any]]:
+    """The one somatic outerwear owner, zero-write; ``None`` when never declared.
+
+    Reads ``phone/somatic_comfort.json`` through that owner's own derivation, so
+    the hang-drying elapsed rule is never re-implemented here.
+    """
+    path = Path(day_root) / "phone" / "somatic_comfort.json"
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, Mapping):
+        return None
+    try:
+        from components.phone import somatic_comfort_view as _somatic
+    except Exception:
+        try:
+            import somatic_comfort_view as _somatic  # type: ignore[no-redef]
+        except Exception:
+            return None
+    try:
+        # This projection is called with an aware ``datetime``; the owner's elapsed
+        # rule parses ISO strings, so hand it the same instant as text.
+        moment = (
+            now_iso.isoformat(timespec="seconds")
+            if isinstance(now_iso, datetime)
+            else now_iso
+        )
+        derived = _somatic.derive_garment(raw, moment)
+    except Exception:
+        return None
+    return derived if isinstance(derived, Mapping) else None
+
+
+def project_body_dressed_for_weather(
+    state: Mapping[str, Any],
+    *,
+    day_root: Path | str,
+    now_iso: Any,
+    weather: str,
+    season: str,
+    season_ecology: Mapping[str, Any],
+    include_private: bool = True,
+) -> dict[str, Any]:
+    """Bounded cold/wet body read for one moment, from existing owners only.
+
+    * Spatial weather comes from this module's own environment (real owner).
+    * Clothing comes from the one somatic outerwear owner; only an actually
+      ``wear`` garment is on the body.  A hung/stored garment -- or a coat carried
+      in a bag -- is not worn: it neither warms nor becomes the body's wet layer.
+    * Shelter decides whether open-air weather touches the body at all.  Home,
+      porch and indoor places are not open air; the yard, street, riverside and an
+      open-air leg are.
+    * The garment label is never read as a capability claim, and wetness never
+      becomes an illness claim.
+    """
+    if not include_private:
+        return {
+            "schema": BODY_DRESSED_SCHEMA,
+            "status": "withheld",
+            "reason_code": "SUBJECT_ONLY_BODY_READ",
+            "read_only": True,
+            "private_to_subject": True,
+            "llm_calls": 0,
+        }
+
+    journey = state.get("journey") if isinstance(state.get("journey"), Mapping) else {}
+    j_state = str(journey.get("state") or "").strip().lower()
+    active_route = str(journey.get("active_route_id") or "").strip()
+    if j_state == "in_transit":
+        in_transit = True
+        place_id: Optional[str] = None
+        shelter = "sheltered" if _route_is_sheltered(active_route) else "open_air"
+        location_cn = _journey_location_cn(journey)
+    else:
+        in_transit = False
+        pid = str(
+            journey.get("current_place_id") or journey.get("origin_place_id") or ""
+        ).strip()
+        place_id = pid or None
+        row = PLACES_BY_ID.get(pid) or {}
+        shelter = str(row.get("shelter") or "").strip().lower()
+        location_cn = f"在{_place_short_name(pid)}" if pid else ""
+
+    open_air = shelter == "open_air"
+    weather_key = str(weather or "clear").strip().lower()
+    rainy = weather_key in RAINY_WEATHER_KINDS
+    season_key = str(season or "").strip().lower()
+    ecology = season_ecology if isinstance(season_ecology, Mapping) else {}
+    daylight = bool(ecology.get("is_daylight", True))
+    env = state.get("environment") if isinstance(state.get("environment"), Mapping) else {}
+    airflow = str(env.get("airflow") or "medium").strip().lower()
+
+    garment = _read_outerwear_owner_zero_write(day_root, now_iso=now_iso)
+    garment_available = bool(
+        isinstance(garment, Mapping) and garment.get("status") == "available"
+    )
+    on_body = bool(garment_available and garment.get("state") == "wear")
+    hanging = bool(garment_available and garment.get("state") == "hang")
+    # The owner's own derivation already ages a hung garment dry by elapsed time;
+    # keep that answer for the hanging coat too.  It is the coat's dampness, not the
+    # body's wet-clothes state (``on_body`` stays the only body layer).
+    dryness = str(garment.get("dryness") or "unknown") if garment_available else "unknown"
+    drying = (
+        dict(garment.get("drying"))
+        if hanging and isinstance(garment.get("drying"), Mapping)
+        else None
+    )
+    care_scope = household_care_scope(state)
+    reachable = bool(care_scope.get("reachable"))
+
+    # -- thermal: only open-air positions get an outdoor cue.
+    if not open_air:
+        thermal_band = "comfortable"
+        thermal_basis = "indoor_or_sheltered"
+        thermal_note_cn = _BODY_DRESSED_INDOOR_CN
+    else:
+        if season_key == "winter":
+            base, base_basis = "chilly", "winter_outdoors"
+        elif season_key in ("autumn", "spring"):
+            if rainy:
+                base, base_basis = "chilly", "rain"
+            elif not daylight:
+                base, base_basis = "chilly", "night_fall"
+            elif airflow == "strong":
+                base, base_basis = "chilly", "strong_airflow"
+            else:
+                base, base_basis = "cool", "season_baseline"
+        elif season_key == "summer":
+            if rainy and not daylight:
+                base, base_basis = "cool", "cool_rainy_night"
+            else:
+                base, base_basis = "comfortable", "summer_outdoors"
+        else:
+            base, base_basis = "cool", "season_unknown"
+        if on_body and dryness == "dry" and base == "chilly":
+            thermal_band = "cool"
+            thermal_basis = "chilly_mitigated_by_dry_worn_outerwear"
+            thermal_note_cn = "身上穿着干爽外套，露天寒意被挡住一层"
+        else:
+            thermal_band = base
+            thermal_basis = base_basis
+            if on_body:
+                thermal_note_cn = "冷暖按露天天气与身上这件外衣给出"
+            else:
+                thermal_note_cn = "外衣不在身上，露天冷暖直接落在身上"
+
+    # -- moisture: garment wetness only exists on a worn garment.
+    if not open_air:
+        moisture_band = "unknown"
+        moisture_basis = "indoor_or_sheltered"
+        moisture_note_cn = _BODY_DRESSED_INDOOR_CN
+    elif not rainy:
+        if on_body:
+            moisture_band = "dry" if dryness in ("dry", "unknown") else dryness
+            moisture_basis = f"worn_outerwear_{moisture_band}"
+            moisture_note_cn = "外面没下雨；身上外衣按它自己的干湿记录"
+        else:
+            moisture_band = "unknown"
+            moisture_basis = "no_rain_no_worn_outerwear"
+            moisture_note_cn = "外面没下雨，也没有穿在身上的外衣可供判断"
+    else:
+        if on_body:
+            moisture_band = dryness if dryness in ("dry", "damp", "wet") else "unknown"
+            moisture_basis = f"worn_outerwear_{moisture_band}"
+            moisture_note_cn = "雨落在露天，身上这层外衣的干湿按衣物 owner"
+        else:
+            moisture_band = "exposed_to_rain"
+            moisture_basis = "open_air_rain_without_worn_outerwear"
+            moisture_note_cn = "雨落在露天，外衣不在身上；身上的淋湿由这段露天决定"
+
+    outerwear_state = str((garment or {}).get("state") or "") if garment else ""
+    if on_body:
+        outerwear_status = "worn"
+    elif outerwear_state == "hang":
+        outerwear_status = "not_worn"
+    elif garment:
+        outerwear_status = "not_worn"
+    else:
+        outerwear_status = "not_declared"
+
+    return {
+        "schema": BODY_DRESSED_SCHEMA,
+        "status": "available",
+        "reason_code": None,
+        "read_only": True,
+        "private_to_subject": True,
+        "location": {
+            "place_id": place_id,
+            "place_label_cn": _place_short_name(place_id) if place_id else "",
+            "location_cn": location_cn,
+            "shelter": shelter or "unknown",
+            "open_air": open_air,
+            "in_transit": in_transit,
+            "active_route_sheltered": bool(
+                in_transit and _route_is_sheltered(active_route)
+            ),
+        },
+        "weather": {
+            "value": weather_key,
+            "rainy": rainy,
+            "season": season_key or None,
+            "daylight": daylight,
+            "airflow": airflow,
+            "applies_to_body": open_air,
+        },
+        "outerwear": {
+            "status": outerwear_status,
+            "on_body": on_body,
+            "state": outerwear_state or None,
+            "garment_id": (garment or {}).get("garment_id") if garment else None,
+            "label": (garment or {}).get("label") if garment else None,
+            "dryness": dryness,
+            "dampness_source": (
+                (garment or {}).get("dampness_source") if garment else None
+            ),
+            "hang_position": (garment or {}).get("hang_position") if garment else None,
+            "hanging": hanging,
+            "hanging_reachable_here": bool(hanging and reachable),
+            "drying": drying,
+            "label_read_as_capability": False,
+        },
+        "body": {
+            "thermal_band": thermal_band,
+            "thermal_basis": thermal_basis,
+            "thermal_note_cn": thermal_note_cn,
+            "moisture_band": moisture_band,
+            "moisture_basis": moisture_basis,
+            "moisture_note_cn": moisture_note_cn,
+            "outerwear_on_body": on_body,
+            "wearing_wet_outerwear": bool(on_body and dryness in ("damp", "wet")),
+        },
+        "carried": {
+            "bag_contents_are_not_worn": True,
+            "worn_is_the_only_thing_that_warms_or_wets": True,
+            "note_cn": _BODY_DRESSED_BAG_CN,
+        },
+        "choice": {
+            "outerwear_reachable_here": reachable,
+            "can_put_on": bool(reachable and not on_body),
+            "can_take_off": bool(on_body),
+            "can_hang_wet_coat_here": bool(
+                reachable and on_body and dryness in ("damp", "wet")
+            ),
+            "hang_position_cn": "玄关挂钩" if reachable else None,
+            "put_on_action": "wear_outerwear",
+            "take_off_action": "hang_outerwear",
+            "note_cn": "穿上或脱下都走既有衣物入口，本投影不替本人做选择",
+        },
+        "health": {
+            "illness_claimed": False,
+            "wet_does_not_mean_sick": True,
+            "note_cn": _BODY_DRESSED_HEALTH_CN,
+        },
+        "source": "v04_environment+phone_somatic_garment",
+        "llm_calls": 0,
+    }
+
+
+def _declared_water_supplies(state: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """Declared supplies: the world rule plus any extra sources the state declares.
+
+    The default world declares one service; a world that wants a finite reservoir
+    may declare one in ``state["water_supplies"]`` without touching this module.
+    """
+    out: dict[str, dict[str, Any]] = {
+        sid: dict(src) for sid, src in WATER_SUPPLY_CATALOG.items()
+    }
+    extra = state.get("water_supplies") if isinstance(state.get("water_supplies"), Mapping) else {}
+    for sid, row in extra.items():
+        if not isinstance(row, Mapping):
+            continue
+        merged = dict(out.get(str(sid)) or {})
+        merged.update(dict(row))
+        merged.setdefault("source_id", str(sid))
+        out[str(sid)] = merged
+    return out
+
+
+def _finite_supply_remaining(supplies: Mapping[str, Any], source_id: str) -> float:
+    row = supplies.get(source_id) if isinstance(supplies, Mapping) else None
+    if not isinstance(row, Mapping):
+        return 0.0
+    raw = row.get("remaining_units")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return 0.0
+    return max(0.0, float(raw))
+
+
+def resolve_plant_water_supply(
+    state: Mapping[str, Any],
+    *,
+    requested_amount: Optional[float] = None,
+    preferred_source_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Which real supply this watering would use -- and a named reason when none.
+
+    A service is never described as stock on hand (``inventory_deducted`` stays
+    False and nothing is written); a source that *is* declared finite only
+    delivers what it actually holds, so the delivery amount is the deduction.
+    """
+    scope = household_care_scope(state)
+    if not scope["reachable"]:
+        return {
+            "available": False,
+            "reason_code": "WATER_SOURCE_UNREACHABLE",
+            "reason_cn": "水源和花盆都在家里，人不在够得到的地方",
+            "scope": scope,
+            "source": None,
+            "source_id": None,
+            "supply_kind": None,
+            "delivered_amount": 0.0,
+        }
+
+    want: Optional[float] = None
+    if isinstance(requested_amount, (int, float)) and not isinstance(requested_amount, bool):
+        want = float(requested_amount)
+
+    declared = _declared_water_supplies(state)
+    wanted_id = str(preferred_source_id or "").strip()
+    if wanted_id:
+        if wanted_id not in declared:
+            return {
+                "available": False,
+                "reason_code": "WATER_SOURCE_UNKNOWN",
+                "reason_cn": f"这处没有名为 {wanted_id} 的水源",
+                "scope": scope,
+                "source": None,
+                "source_id": None,
+                "supply_kind": None,
+                "delivered_amount": 0.0,
+            }
+        order = [wanted_id]
+    else:
+        order = sorted(declared)
+
+    for sid in order:
+        src = declared[sid]
+        rings = {str(r).strip().lower() for r in (src.get("rings") or HOUSEHOLD_CARE_RINGS)}
+        if scope["ring"] not in rings:
+            continue
+        cap = float(src.get("max_per_action") or 100.0)
+        amount = cap if want is None else min(cap, max(0.0, want))
+        kind = str(src.get("supply_kind") or "service").strip().lower()
+        if kind == "finite":
+            amount = min(amount, _finite_supply_remaining(declared, sid))
+        if amount <= 0.0:
+            continue
+        return {
+            "available": True,
+            "reason_code": None,
+            "reason_cn": "",
+            "scope": scope,
+            "source": dict(src),
+            "source_id": sid,
+            "supply_kind": kind,
+            "delivered_amount": round(amount, 4),
+        }
+
+    return {
+        "available": False,
+        "reason_code": "NO_WATER_SOURCE",
+        "reason_cn": "眼前没有可用的水，这盆先放着也可以",
+        "scope": scope,
+        "source": None,
+        "source_id": None,
+        "supply_kind": None,
+        "delivered_amount": 0.0,
+    }
+
+
+def _deduct_finite_supply(state: dict[str, Any], source_id: str, amount: float) -> None:
+    """Take exactly what was delivered off a finite source (never called for services)."""
+    supplies = state.get("water_supplies")
+    if not isinstance(supplies, dict):
+        supplies = {}
+        state["water_supplies"] = supplies
+    row = supplies.get(source_id)
+    if not isinstance(row, dict):
+        row = {}
+        supplies[source_id] = row
+    remaining = _finite_supply_remaining(supplies, source_id)
+    row["remaining_units"] = round(max(0.0, remaining - float(amount)), 4)
+    row["supply_kind"] = "finite"
+
+
 def _read_v08_matter_object_readonly(root: Path, item_id: str) -> Optional[dict[str, Any]]:
     """Read one owned ``v08_universal_matter`` object with zero writes.
 
@@ -2061,6 +3880,9 @@ def _v08_object_portability(row: Mapping[str, Any]) -> str:
 
 def _v08_object_hidden_from_subject(row: Mapping[str, Any]) -> bool:
     """Whether the subject has no legitimate known spot for this v08 object."""
+    if row.get("held_by") in ("subject", "partner"):
+        # It is literally in her hand: nothing is hidden about where it is.
+        return False
     if row.get("not_at_believed_spot") is True:
         return True
     snapshot = row.get("subject_last_seen_snapshot")
@@ -2263,6 +4085,223 @@ def settle_all_processes_in_place(state: dict[str, Any], now_dt: datetime) -> di
     }
 
 
+def _settle_pending_return_boxes_in_v04_state(
+    state: dict[str, Any],
+    day_root: Path,
+    *,
+    now_dt: datetime,
+    target_box_id: Optional[str] = None,
+    target_items: Optional[Sequence[tuple[str, str]]] = None,
+) -> dict[str, Any]:
+    """Settle ``return_box_pending`` loans when their recipient is genuinely available."""
+    now_str = format_iso(now_dt)
+    boxes_by_id = {b["box_id"]: b for b in read_return_handoff_boxes_zero_write(day_root)}
+    pl = state.get("public_life") or {}
+    bookstore = pl.get("bookstore") or {}
+    books = bookstore.get("books") if isinstance(bookstore.get("books"), dict) else {}
+    shelf_block = pl.get("shared_shelf") or {}
+    shelf = shelf_block.get("items") if isinstance(shelf_block.get("items"), dict) else {}
+    target_set = {(str(r), str(i)) for r, i in target_items} if target_items is not None else None
+    received: list[dict[str, Any]] = []
+    already_received: list[dict[str, Any]] = []
+
+    life = _ensure_shopkeeper_life(bookstore) if isinstance(bookstore, dict) else None
+
+    for ring, coll in (("bookstore", books), ("shared_shelf", shelf)):
+        for item_id in sorted(coll):
+            if target_set is not None and (ring, item_id) not in target_set:
+                continue
+            row = coll.get(item_id)
+            if not isinstance(row, dict):
+                continue
+            st = str(row.get("status") or "")
+            if st != "return_box_pending":
+                if (
+                    bool(row.get("shopkeeper_received"))
+                    and row.get("received_from_return_box_id")
+                ):
+                    already_received.append({
+                        "source_ring": ring,
+                        "item_id": item_id,
+                        "return_box_id": row.get("received_from_return_box_id"),
+                        "received_at": row.get("received_at"),
+                    })
+                continue
+            box_id = str(row.get("return_box_id") or row.get("holder") or "bookstore_return_box").strip()
+            if target_box_id is not None and box_id != target_box_id:
+                continue
+            box_spec = boxes_by_id.get(box_id) or {}
+            avail = recipient_availability_zero_write(
+                day_root,
+                source_ring=ring,
+                recipient_id=str(box_spec.get("recipient_id") or ""),
+                now_iso=now_dt,
+            )
+            if not avail.get("available_now"):
+                continue
+
+            if ring == "bookstore":
+                row["status"] = "available"
+                row["holder"] = "bookstore"
+                row["custody_place_id"] = "bookstore"
+                row["return_receipt_kind"] = "shopkeeper_received"
+                row["shopkeeper_received"] = True
+                row["received_at"] = now_str
+                row["received_from_return_box_id"] = box_id
+                if life is not None:
+                    _remember_shopkeeper_interaction(
+                        life,
+                        kind="receive_return_box",
+                        ref_id=item_id,
+                        note_cn=f"开店后从归还箱收回了《{row.get('title') or item_id}》",
+                        at_iso=now_str,
+                    )
+            else:
+                row["status"] = "on_shelf"
+                row["holder"] = "shared_shelf"
+                row["borrowed_by"] = None
+                row["place_id"] = "street_corner"
+                row["return_receipt_kind"] = "resident_received"
+                row["shopkeeper_received"] = True
+                row["received_at"] = now_str
+                row["received_from_return_box_id"] = box_id
+            received.append({
+                "source_ring": ring,
+                "item_id": item_id,
+                "return_box_id": box_id,
+                "received_at": now_str,
+            })
+
+    return {
+        "changed": bool(received),
+        "received": received,
+        "already_received": already_received,
+    }
+
+
+def process_pending_return_boxes_v04(
+    day_root: Path | str,
+    *,
+    target_box_id: Optional[str] = None,
+    target_items: Optional[Sequence[tuple[str, str]]] = None,
+    operation_key: Optional[str] = None,
+    now_iso: str | datetime | None = None,
+) -> dict[str, Any]:
+    """Idempotently settle pending return-box loans on v04 state under the file lock."""
+    root = Path(day_root)
+    with state_file_lock(state_file_path(root)):
+        now_dt = resolve_now_readonly(root, now_iso)
+        now_str = format_iso(now_dt)
+        state, exists = load_state_readonly(root)
+        if not exists:
+            return {
+                "ok": True,
+                "changed": False,
+                "received": [],
+                "already_received": [],
+                "revision": int(state.get("revision") or 0),
+                "observed_at": now_str,
+                "llm_calls": 0,
+            }
+        op_k = str(operation_key or "").strip() or None
+        receipts = state.setdefault("operation_receipts", {})
+        if op_k and op_k in receipts:
+            cached = copy.deepcopy(dict((receipts[op_k] or {}).get("result") or {}))
+            cached["already_applied"] = True
+            cached["changed"] = False
+            return cached
+
+        outcome = _settle_pending_return_boxes_in_v04_state(
+            state,
+            root,
+            now_dt=now_dt,
+            target_box_id=target_box_id,
+            target_items=target_items,
+        )
+        if outcome["changed"]:
+            state["revision"] = int(state.get("revision") or 0) + 1
+            state["updated_at"] = now_str
+            result = {
+                "ok": True,
+                "changed": True,
+                "already_applied": False,
+                "received": outcome["received"],
+                "already_received": outcome["already_received"],
+                "revision": int(state["revision"]),
+                "observed_at": now_str,
+                "llm_calls": 0,
+            }
+            if op_k:
+                stamp_receipt(
+                    state,
+                    op_k,
+                    {
+                        "action": "process_return_boxes",
+                        "status": "applied",
+                        "ok": True,
+                        "revision": state["revision"],
+                        "applied_at": now_str,
+                        "result": copy.deepcopy(result),
+                    },
+                    revision=int(state["revision"]),
+                    dict_key="operation_receipts",
+                    committed_at=now_str,
+                )
+                trim_receipts_by_op_seq(state, dict_key="operation_receipts", max_keep=MAX_OPERATION_RECEIPTS)
+            save_state_atomic(root, state)
+            return result
+        return {
+            "ok": True,
+            "changed": False,
+            "already_applied": False,
+            "received": [],
+            "already_received": outcome["already_received"],
+            "revision": int(state.get("revision") or 0),
+            "observed_at": now_str,
+            "llm_calls": 0,
+        }
+
+
+def _has_available_pending_return_boxes_zero_write(
+    day_root: Path,
+    state: Mapping[str, Any],
+    *,
+    now_dt: datetime,
+) -> bool:
+    boxes_by_id = {b["box_id"]: b for b in read_return_handoff_boxes_zero_write(day_root)}
+    pl = state.get("public_life") if isinstance(state.get("public_life"), Mapping) else {}
+    books = ((pl.get("bookstore") or {}).get("books")) if isinstance(pl.get("bookstore"), Mapping) else {}
+    shelf = ((pl.get("shared_shelf") or {}).get("items")) if isinstance(pl.get("shared_shelf"), Mapping) else {}
+    for ring, coll in (("bookstore", books), ("shared_shelf", shelf)):
+        if not isinstance(coll, Mapping):
+            continue
+        for row in coll.values():
+            if isinstance(row, Mapping) and str(row.get("status") or "") == "return_box_pending":
+                bid = str(row.get("return_box_id") or row.get("holder") or "").strip()
+                spec = boxes_by_id.get(bid) or {}
+                avail = recipient_availability_zero_write(
+                    day_root,
+                    source_ring=ring,
+                    recipient_id=str(spec.get("recipient_id") or ""),
+                    now_iso=now_dt,
+                )
+                if avail.get("available_now"):
+                    return True
+    _has_matter, by_parent = _read_matter_return_box_contents_zero_write(day_root)
+    for children in by_parent.values():
+        for obj in children:
+            meta = obj.get("loan_meta") if isinstance(obj.get("loan_meta"), Mapping) else {}
+            if str(meta.get("loan_status") or "") == "return_box_pending":
+                ring = str(meta.get("source_ring") or "")
+                rec_id = str(meta.get("recipient_id") or "")
+                avail = recipient_availability_zero_write(
+                    day_root, source_ring=ring, recipient_id=rec_id, now_iso=now_dt
+                )
+                if avail.get("available_now"):
+                    return True
+    return False
+
+
 def advance_v04_neighborhood_processes(
     day_root: Path | str,
     *,
@@ -2275,6 +4314,28 @@ def advance_v04_neighborhood_processes(
     root = Path(day_root)
     state, exists = load_state_readonly(root)
     if not exists:
+        matter_path = root / STATE_DIRNAME / "v08_matter_space.json"
+        if matter_path.is_file() and not matter_path.is_symlink():
+            now_dt_only = resolve_now_readonly(root, now_iso)
+            now_str_only = format_iso(now_dt_only)
+            try:
+                from components.world.scripts import v08_universal_matter as _matter
+            except ImportError:
+                import v08_universal_matter as _matter  # type: ignore[no-redef]
+            intake_only = _matter.process_return_handoff_boxes(root, now_iso=now_str_only)
+            rec_cnt = int(intake_only.get("received_count") or 0)
+            return {
+                "ok": True,
+                "advanced": bool(rec_cnt > 0),
+                "changed": bool(rec_cnt > 0),
+                "settled_count": rec_cnt,
+                "changes_count": rec_cnt,
+                "return_box_received_count": rec_cnt,
+                "revision": 0,
+                "observed_at": now_str_only,
+                "llm_calls": 0,
+                "model_called": False,
+            }
         return {"ok": True, "advanced": False, "llm_calls": 0}
 
     now_dt = resolve_now_readonly(root, now_iso)
@@ -2288,49 +4349,76 @@ def advance_v04_neighborhood_processes(
         + int(summary["expired_notices"])
         + int(summary.get("card_spots_decided") or 0)
     )
-    if not summary["changed"]:
+    if summary["changed"]:
+        state["revision"] = int(state.get("revision") or 0) + 1
+        state["updated_at"] = now_str
+        save_state_atomic(root, state)
+        journey_after = state.get("journey") if isinstance(state.get("journey"), Mapping) else {}
+        if summary.get("journey_advanced") and str(journey_after.get("state") or "") == "arrived":
+            dest = str(journey_after.get("current_place_id") or "street_corner")
+            arr_ts = str(journey_after.get("arrived_at") or now_str)
+            env_w = str((state.get("environment") or {}).get("weather") or "clear")
+            is_rain = env_w in ("rain", "heavy_rain", "storm", "drizzle")
+            dest_label = _place_short_name(dest)
+            _emit_v04_lived_episode(
+                root,
+                episode_key=f"v04_outing:arrived:{dest}:{arr_ts}",
+                topic=f"{'雨中' if is_rain else ''}步行抵达{dest_label}",
+                exact_detail=f"在{env_w}天气里一路步行到了{dest_label}（抵达时间 {arr_ts}）",
+                gist_summary=f"{'冒雨' if is_rain else '出门'}走到了{dest_label}",
+                occurred_at=arr_ts,
+                emotional_salience=0.58 if is_rain else 0.48,
+                affect_kind="mood_shift" if is_rain else "affect_pulse",
+                affect_intensity=46 if is_rain else 38,
+                shared=True,
+                source_refs=(("encounter_id", f"v04_arrived_{dest}_{arr_ts}"), ("place_id", dest)),
+            )
+
+    box_received_count = 0
+    box_received_items: list[dict[str, Any]] = []
+    if _has_available_pending_return_boxes_zero_write(root, state, now_dt=now_dt):
+        matter_path = root / STATE_DIRNAME / "v08_matter_space.json"
+        if matter_path.is_file() and not matter_path.is_symlink():
+            try:
+                from components.world.scripts import v08_universal_matter as _matter
+            except ImportError:
+                import v08_universal_matter as _matter  # type: ignore[no-redef]
+            intake = _matter.process_return_handoff_boxes(root, now_iso=now_str)
+            box_received_count = int(intake.get("received_count") or 0)
+            box_received_items = list(intake.get("received") or [])
+        else:
+            intake_v04 = process_pending_return_boxes_v04(root, now_iso=now_str)
+            box_received_items = list(intake_v04.get("received") or [])
+            box_received_count = len(box_received_items)
+        if box_received_count > 0:
+            state, _ = load_state_readonly(root)
+
+    settled_total = settled_count + box_received_count
+    any_changed = bool(summary["changed"] or box_received_count > 0)
+    summary["return_box_received"] = box_received_count
+    if not any_changed:
         return {
             "ok": True,
             "advanced": False,
             "changed": False,
             "settled_count": 0,
             "changes_count": 0,
+            "return_box_received_count": 0,
             "revision": int(state.get("revision") or 0),
             "observed_at": now_str,
             "llm_calls": 0,
             "model_called": False,
         }
 
-    state["revision"] = int(state.get("revision") or 0) + 1
-    state["updated_at"] = now_str
-    save_state_atomic(root, state)
-    journey_after = state.get("journey") if isinstance(state.get("journey"), Mapping) else {}
-    if summary.get("journey_advanced") and str(journey_after.get("state") or "") == "arrived":
-        dest = str(journey_after.get("current_place_id") or "street_corner")
-        arr_ts = str(journey_after.get("arrived_at") or now_str)
-        env_w = str((state.get("environment") or {}).get("weather") or "clear")
-        is_rain = env_w in ("rain", "heavy_rain", "storm", "drizzle")
-        dest_label = _place_short_name(dest)
-        _emit_v04_lived_episode(
-            root,
-            episode_key=f"v04_outing:arrived:{dest}:{arr_ts}",
-            topic=f"{'雨中' if is_rain else ''}步行抵达{dest_label}",
-            exact_detail=f"在{env_w}天气里一路步行到了{dest_label}（抵达时间 {arr_ts}）",
-            gist_summary=f"{'冒雨' if is_rain else '出门'}走到了{dest_label}",
-            occurred_at=arr_ts,
-            emotional_salience=0.58 if is_rain else 0.48,
-            affect_kind="mood_shift" if is_rain else "affect_pulse",
-            affect_intensity=46 if is_rain else 38,
-            shared=True,
-            source_refs=(("encounter_id", f"v04_arrived_{dest}_{arr_ts}"), ("place_id", dest)),
-        )
     return {
         "ok": True,
         "advanced": True,
         "changed": True,
-        "settled_count": settled_count,
-        "changes_count": settled_count,
-        "revision": state["revision"],
+        "settled_count": settled_total,
+        "changes_count": settled_total,
+        "return_box_received_count": box_received_count,
+        "return_box_received": box_received_items,
+        "revision": int(state.get("revision") or 0),
         "observed_at": now_str,
         "changes": summary,
         "llm_calls": 0,
@@ -2568,6 +4656,14 @@ def advance_autonomous_weather_pulse(
                 season=effective_season,
             )
 
+        record_surface_soak_transition(
+            env,
+            old_weather=prev_weather,
+            new_weather=new_weather,
+            new_airflow=new_airflow,
+            now_str=now_str,
+            world_id=world_id,
+        )
         env["weather"] = new_weather
         env["airflow"] = new_airflow
         env["weather_slot_key"] = slot_key
@@ -2621,6 +4717,10 @@ def _project_shopkeeper_life(life: Mapping[str, Any]) -> dict[str, Any]:
             "status": row.get("status"),
             "outcome_reason_cn": row.get("outcome_reason_cn") or "",
             "resolved_at": row.get("resolved_at"),
+            # What the subject herself has been told at the counter (never the
+            # same thing as the world's latest decision).
+            "subject_learned_status": row.get("subject_learned_status"),
+            "subject_learned_at": row.get("subject_learned_at"),
         })
     rumors: list[dict[str, Any]] = []
     for row in life.get("heard_rumors") or []:
@@ -2783,7 +4883,7 @@ def project_v04_neighborhood(
     day_root: Path | str,
     *,
     has_subject_capability: bool = False,
-    now_iso: str | None = None,
+    now_iso: str | datetime | None = None,
     preloaded_state: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """Project full v0.4 neighborhood view in memory with 100% zero disk writes."""
@@ -2808,6 +4908,10 @@ def project_v04_neighborhood(
     env_raw = working["environment"]
     # Ch.26 & Ch.42: normalize living residents inside the in-memory copy only.
     _ensure_shopkeeper_life(working["public_life"]["bookstore"])
+    _ensure_resident_requests(
+        working["public_life"]["bookstore"],
+        _read_resident_request_configs_zero_write(root),
+    )
     _ensure_cafe_resident_life(working["public_life"])
     settle_all_processes_in_place(working, now_dt)
 
@@ -2958,10 +5062,19 @@ def project_v04_neighborhood(
     }
 
     # 3. Drying items & Potted plant (Courtyard & Domestic)
+    # Ch.43 §四: the same zero-write presence read the cloth command/候选 uses —
+    # 家/门廊/院是同一处够得到的范围，人在路上或街区里就看不到这里的布巾。
+    care_scope = household_care_scope(working)
+    # Same owner facts the placement handler enforces, exposed read-only so the
+    # character-facing view and daily choices agree with the committed state.
+    support_facts: dict[str, dict[str, Any]] = {
+        sid: support_occupancy_facts(working, sid) for sid in CLOTH_SUPPORTS
+    }
     drying_out: dict[str, dict[str, Any]] = {}
     for iid, d_raw in working["drying_items"].items():
         sup_id = d_raw["support_id"]
         sup_meta = CLOTH_SUPPORTS.get(sup_id, CLOTH_SUPPORTS["home_rack"])
+        sup_facts = support_facts.get(sup_id) or support_occupancy_facts(working, sup_id)
         eff_place = carried_loc if sup_id == "hand_bag" else sup_meta["place_id"]
         m_val = round(float(d_raw.get("moisture", 75.0)), 4)
         rate_now = compute_cloth_hourly_rate(sup_id, weather, airflow)
@@ -2974,6 +5087,11 @@ def project_v04_neighborhood(
             "support_id": sup_id,
             "spot_id": sup_id,
             "support_label": sup_meta["label"],
+            "support_capacity": sup_facts["capacity"],
+            "support_occupancy": sup_facts["occupancy"],
+            "support_remaining_slots": sup_facts["remaining_slots"],
+            "support_is_full": sup_facts["is_full"],
+            "support_over_capacity": sup_facts["over_capacity"],
             "shelter": sup_meta["shelter"],
             "effective_place_id": eff_place,
             "moisture": m_val,
@@ -2985,7 +5103,28 @@ def project_v04_neighborhood(
             "dried_at": d_raw.get("dried_at"),
             "last_anchor_at": d_raw.get("last_anchor_at"),
             "segment_count": int(d_raw.get("segment_count") or 0),
+            "observable_from_here": True,
         }
+        if (
+            has_subject_capability
+            and not care_scope.get("reachable")
+            and sup_id != "hand_bag"
+        ):
+            # 在外不透视：布巾挂在自家室内/门廊/院里，人在路上或街区里感知不到
+            # 它的精确湿度（同 Ch.39 §四 的观察边界）。随身帆布袋里的布巾跟人走，
+            # 仍可感知；世界真相与伴侣视角不变，回到住处范围立刻恢复。
+            drying_out[iid].update(
+                {
+                    "observable_from_here": False,
+                    "moisture": None,
+                    "moisture_band": None,
+                    "state": None,
+                    "status": None,
+                    "hourly_moisture_rate": None,
+                    "sleeping_dry": None,
+                    "dried_at": None,
+                }
+            )
 
     plant_raw = working["potted_plant"]
     plant_hydration = round(float(plant_raw.get("hydration", 70.0)), 4)
@@ -2995,16 +5134,56 @@ def project_v04_neighborhood(
         plant_leaf_count = int(stored_leaf_count)
     else:
         plant_leaf_count = _plant_leaf_count_for_growth(plant_growth)
+    # Ch.41 §五: whether she can reach the pot at all, and which real supply stands
+    # behind a watering.  Both are derived here, zero-write, from the same journey
+    # anchor and the same declared sources the command handler enforces.
+    water_supply = resolve_plant_water_supply(working)
+    supply_src = water_supply.get("source") or {}
+    water_supply_out: dict[str, Any] = {
+        "available": bool(water_supply.get("available")),
+        "source_id": water_supply.get("source_id"),
+        "label_cn": str(supply_src.get("label_cn") or ""),
+        "supply_kind": water_supply.get("supply_kind"),
+        "note_cn": str(supply_src.get("note_cn") or ""),
+        "max_per_action": float(supply_src.get("max_per_action") or 0.0),
+        "remaining_amount": (
+            float(supply_src.get("remaining_units"))
+            if isinstance(supply_src.get("remaining_units"), (int, float))
+            and not isinstance(supply_src.get("remaining_units"), bool)
+            else None
+        ),
+        "inventory_deducted": False,
+        "reason_code": water_supply.get("reason_code"),
+        "reason_cn": str(water_supply.get("reason_cn") or ""),
+    }
     plant_out: dict[str, Any] = {
         "plant_id": plant_raw["plant_id"],
         "name": plant_raw["name"],
         "place_id": plant_raw["place_id"],
+        "place_label_cn": _place_short_name(plant_raw["place_id"]),
         "hydration": plant_hydration,
         "growth_points": plant_growth,
         "stage": plant_raw["stage"],
         "public_care_enabled": bool(plant_raw.get("public_care_enabled")),
         "never_dies_offline": True,
         "last_watered_at": plant_raw.get("last_watered_at"),
+        "last_watered_by": plant_raw.get("last_watered_by"),
+        "water_count": int(plant_raw.get("water_count") or 0),
+        "last_water_receipt": copy.deepcopy(plant_raw.get("last_water_receipt") or {}),
+        "last_water_source_id": plant_raw.get("last_water_source_id"),
+        "last_public_care_at": plant_raw.get("last_public_care_at"),
+        "care_attribution": str(plant_raw.get("care_attribution") or ""),
+        "care_scope": {
+            "place_id": care_scope.get("place_id"),
+            "ring": care_scope.get("ring"),
+            "in_transit": bool(care_scope.get("in_transit")),
+            "reachable": bool(care_scope.get("reachable")),
+            "reason_code": care_scope.get("reason_code"),
+            "reason_cn": str(care_scope.get("reason_cn") or ""),
+        },
+        "care_reachable_now": bool(care_scope.get("reachable")),
+        "care_blocked_reason_cn": str(care_scope.get("reason_cn") or ""),
+        "water_supply": water_supply_out,
         "last_anchor_at": plant_raw.get("last_anchor_at"),
         # Ch.41 §五: honest, derived plant milestones (never written by a plain read).
         "leaf_count": plant_leaf_count,
@@ -3014,13 +5193,51 @@ def project_v04_neighborhood(
         "wilt_recovered_count": int(plant_raw.get("wilt_recovered_count") or 0),
         "recovery_note_cn": plant_raw.get("recovery_note_cn") or "",
         "public_care_note_cn": plant_raw.get("public_care_note_cn") or "",
+        "observable_from_here": True,
     }
+    if has_subject_capability and not care_scope.get("reachable"):
+        # 在外不透视：本人此刻看不到家里那盆的真实状态（调度器知道不等于本人看得见，
+        # 同 Ch.39 §四 的封路观察规则）。状态本身原样留在世界真相里，回来到够得到的
+        # 地方立刻恢复；伴侣/用户视角（has_subject_capability=False）仍看到完整事实。
+        plant_out.update(
+            {
+                "observable_from_here": False,
+                "hydration": None,
+                "stage": None,
+                "seasonal_state": None,
+                "leaf_count": None,
+                "new_leaf_note_cn": "",
+                "recovery_note_cn": "",
+                "public_care_note_cn": "",
+                "last_new_leaf_at": None,
+                "last_watered_at": None,
+                "last_water_receipt": {},
+            }
+        )
+
+    drying_supports_out: list[dict[str, Any]] = []
+    for sid, spec in CLOTH_SUPPORTS.items():
+        facts = support_facts.get(sid) or support_occupancy_facts(working, sid)
+        drying_supports_out.append(
+            {
+                "support_id": sid,
+                "label": spec.get("label"),
+                "place_id": spec.get("place_id"),
+                "shelter": spec.get("shelter"),
+                "capacity": facts["capacity"],
+                "occupancy": facts["occupancy"],
+                "remaining_slots": facts["remaining_slots"],
+                "is_full": facts["is_full"],
+                "over_capacity": facts["over_capacity"],
+            }
+        )
 
     courtyard_out: dict[str, Any] = {
         "plants": [copy.deepcopy(plant_out)],
         "drying_rack": [copy.deepcopy(v) for v in drying_out.values()],
         "potted_plant": copy.deepcopy(plant_out),
         "drying_items": copy.deepcopy(drying_out),
+        "drying_supports": drying_supports_out,
         "yard_bench_damp": environment_out["yard_bench_damp"],
         "porch_sheltered_dry": True,
     }
@@ -3123,23 +5340,52 @@ def project_v04_neighborhood(
             "due_at": bk.get("due_at"),
             "returned_at": bk.get("returned_at"),
             "return_receipt_kind": bk.get("return_receipt_kind"),
+            "return_box_id": bk.get("return_box_id"),
+            "pending_in_return_box": bk.get("status") == "return_box_pending",
             "shopkeeper_received": bool(bk.get("shopkeeper_received")),
+            "resident_received": bool(bk.get("shopkeeper_received")),
+            "receipt_state": (
+                "in_box_pending"
+                if bk.get("status") == "return_box_pending"
+                else ("resident_received" if bk.get("shopkeeper_received") else None)
+            ),
+            "received_at": bk.get("received_at"),
+            "received_from_return_box_id": bk.get("received_from_return_box_id"),
             "ownership_transferred": False,
             "paid": False,
         }
         books_list.append(bk_proj)
         books_by_id[bid] = bk_proj
 
+    return_boxes_out = project_return_handoff_boxes_zero_write(working, root, now_dt=now_dt)
+    bookstore_boxes = [
+        copy.deepcopy(b)
+        for b in return_boxes_out
+        if "bookstore" in (b.get("accepts_rings") or ()) or b.get("source_ring") == "bookstore"
+    ]
+    subject_at_counter = _subject_at_bookstore_counter(working)
     bookstore_out: dict[str, Any] = {
         "place_id": "bookstore",
         "shop_name": "街角旧书店",
         "shopkeeper_name": SHOPKEEPER_NAME,
         "open_window": "10:00-19:00",
         "is_open_now": bookstore_open,
-        "return_box_available": True,
+        "return_box_available": bool(
+            any(b.get("dropoff_available_now") for b in bookstore_boxes)
+            if bookstore_boxes
+            else True
+        ),
+        "return_boxes": bookstore_boxes,
         "books": books_list,
         "books_by_id": books_by_id,
         "display_cards": copy.deepcopy(b_raw.get("display_cards") or []),
+        "resident_requests": _project_resident_requests(b_raw),
+        "counter_giveaways": _project_counter_giveaways(
+            b_raw,
+            now_dt=now_dt,
+            open_now=bookstore_open,
+            at_counter=subject_at_counter,
+        ),
         "shopkeeper_life": _project_shopkeeper_life(b_raw.get("shopkeeper_life") or {}),
     }
 
@@ -3156,6 +5402,18 @@ def project_v04_neighborhood(
         s_proj["label"] = s_item.get("name")
         s_proj["effective_place_id"] = eff_loc
         s_proj["affection_score_coupled"] = False
+        request = s_item.get("extension_request")
+        s_proj["extension_status"] = request.get("state") if isinstance(request, Mapping) else "not_requested"
+        s_proj["extension_request"] = copy.deepcopy(request) if isinstance(request, Mapping) else None
+        s_proj["can_respond_extension"] = bool(
+            not has_subject_capability
+            and s_item.get("status") == "borrowed"
+            and s_item.get("holder") == "subject"
+            and isinstance(request, Mapping) and request.get("state") == "pending"
+            and request.get("loan_id") == s_item.get("loan_id")
+            and request.get("borrowed_at") == s_item.get("borrowed_at")
+            and request.get("base_due_at") == s_item.get("due_at")
+        )
         shelf_list.append(s_proj)
         shelf_by_id[sid] = s_proj
 
@@ -3282,6 +5540,7 @@ def project_v04_neighborhood(
     public_life_out: dict[str, Any] = {
         "bookstore": bookstore_out,
         "shared_shelf": shared_shelf_out,
+        "return_boxes": copy.deepcopy(return_boxes_out),
         "public_notices": notices_out,
         "roadblocks": roadblocks_out,
         "place_booklet": booklet_out,
@@ -3291,6 +5550,19 @@ def project_v04_neighborhood(
         "second_resident": copy.deepcopy(second_resident_out),
         "independent_residents": copy.deepcopy(independent_residents_out),
     }
+
+    # Ch.33 / Ch.41 §六: cold/wet at the yard is derived from this spot's weather
+    # plus the one garment actually worn.  A hung or bag-carried coat is not on the
+    # body; the read is subject-private, zero-write and never an illness claim.
+    environment_out["body_dressed"] = project_body_dressed_for_weather(
+        working,
+        day_root=root,
+        now_iso=now_dt,
+        weather=weather,
+        season=season,
+        season_ecology=season_ecology,
+        include_private=bool(has_subject_capability),
+    )
 
     rev_int = int(working.get("revision") or 0)
     data_block: dict[str, Any] = {
@@ -3309,6 +5581,7 @@ def project_v04_neighborhood(
         "roadblocks": copy.deepcopy(roadblocks_out),
         "shared_shelf": copy.deepcopy(shared_shelf_out),
         "bookstore": copy.deepcopy(bookstore_out),
+        "return_boxes": copy.deepcopy(return_boxes_out),
         "concern_tinted_shelf": concern_tinted_shelf_out,
         "living_shopkeeper": living_shopkeeper_out,
         "second_resident": second_resident_out,
@@ -3335,7 +5608,8 @@ def project_v04_neighborhood(
 
 
 def _handle_set_local_weather(
-    state: dict[str, Any], payload: Mapping[str, Any], *, now_dt: datetime
+    state: dict[str, Any], payload: Mapping[str, Any], *, now_dt: datetime,
+    root: Path | str | None = None,
 ) -> dict[str, Any]:
     weather = _clean_text(payload.get("weather"), field_name="weather", max_len=24)
     if weather not in WEATHER_KINDS:
@@ -3391,6 +5665,14 @@ def _handle_set_local_weather(
         pin_until_dt = parse_iso_moment(
             payload.get("manual_pin_until"), field_name="manual_pin_until"
         )
+    record_surface_soak_transition(
+        env,
+        old_weather=old_weather,
+        new_weather=weather,
+        new_airflow=new_airflow,
+        now_str=now_str,
+        world_id=(resolve_world_binding_id_zero_write(root) if root is not None else None),
+    )
     env["weather"] = weather
     env["airflow"] = new_airflow
     env["season"] = new_season
@@ -3410,7 +5692,11 @@ def _handle_set_local_weather(
 
 
 def _handle_hang_or_collect_cloth(
-    state: dict[str, Any], payload: Mapping[str, Any], *, now_dt: datetime
+    state: dict[str, Any],
+    payload: Mapping[str, Any],
+    *,
+    now_dt: datetime,
+    actor_side: str = "subject",
 ) -> dict[str, Any]:
     item_id = (
         _require_id(payload["item_id"], field_name="item_id")
@@ -3439,6 +5725,31 @@ def _handle_hang_or_collect_cloth(
             "operation must be one of ('hang', 'move', 'collect', 'wet')",
             http_status=400,
         )
+
+    # Ch.43 §四: 挂/挪/收/打湿布巾都是本人亲手做的体力活。人在路上或街区里时，
+    # 手上够不到家、门廊和院里的布巾，远程命令必须具名拒绝且一个字都不落账。
+    # 只收紧本人（subject）动作：伴侣/家人代为搭手、以及世界自己的天气推进仍是
+    # 各自合法的入口，不因为本人出门就被冻结。
+    actor_label = str(actor_side or "subject").strip().lower() or "subject"
+    if actor_label == "subject":
+        scope = household_care_scope(state)
+        if not scope["reachable"]:
+            op_cn = {
+                "hang": "挂布巾",
+                "move": "挪布巾",
+                "collect": "收布巾",
+                "wet": "打湿布巾",
+            }.get(op, "动布巾")
+            raise V04NeighborhoodError(
+                "NOT_AT_CLOTH",
+                f"{op_cn}要人在家里这一处：{scope['reason_cn']}",
+                http_status=409,
+                extra={
+                    "subject_place_id": scope.get("place_id"),
+                    "in_transit": bool(scope.get("in_transit")),
+                    "required_rings": sorted(HOUSEHOLD_CARE_RINGS),
+                },
+            )
 
     if item_id not in items:
         label = _optional_text(payload.get("name"), field_name="name", max_len=80) or "棉麻布巾"
@@ -3484,6 +5795,28 @@ def _handle_hang_or_collect_cloth(
             f"target_support must be one of {tuple(CLOTH_SUPPORTS)}",
             http_status=400,
         )
+
+    # Ch.46 §五: a real support cannot take more physical occupants than its
+    # declaration allows.  Checked before any state change, so a rejected
+    # placement leaves the item exactly where it was and never evicts the
+    # existing occupant.  The item itself is excluded: replaying an already
+    # applied placement stays idempotent and consumes no extra slot.
+    capacity = support_capacity(target_sup)
+    if capacity is not None:
+        occupancy = support_occupancy(state, target_sup, exclude_item_id=item_id)
+        if occupancy >= capacity:
+            raise V04NeighborhoodError(
+                "SUPPORT_AT_CAPACITY",
+                f"Support {target_sup!r} is at capacity ({occupancy}/{capacity})",
+                http_status=409,
+                extra={
+                    "support_id": target_sup,
+                    "capacity": capacity,
+                    "occupancy": occupancy,
+                    "item_id": item_id,
+                    "current_support_id": item.get("support_id"),
+                },
+            )
 
     if payload.get("moisture") is not None:
         m_in = payload["moisture"]
@@ -3546,7 +5879,11 @@ def _handle_hang_or_collect_cloth(
 
 
 def _handle_water_or_move_plant(
-    state: dict[str, Any], payload: Mapping[str, Any], *, now_dt: datetime
+    state: dict[str, Any],
+    payload: Mapping[str, Any],
+    *,
+    now_dt: datetime,
+    actor_side: str = "subject",
 ) -> dict[str, Any]:
     plant = state["potted_plant"]
     if payload.get("plant_id") is not None:
@@ -3577,19 +5914,68 @@ def _handle_water_or_move_plant(
         )
 
     if op == "water":
-        amt_raw = payload.get("water_amount", 45.0)
+        amt_raw = payload.get("water_amount", PLANT_WATER_DEFAULT_AMOUNT)
         if isinstance(amt_raw, bool) or not isinstance(amt_raw, (int, float)) or amt_raw <= 0 or amt_raw > 100:
             raise V04NeighborhoodError(
                 "INVALID_FIELDS", "water_amount must be within (0, 100]", http_status=400
             )
+        # Ch.41 §五: water either really reaches the pot or nothing is claimed.  No
+        # watering from across the street, and no inventing a supply that is not there.
+        supply = resolve_plant_water_supply(
+            state,
+            requested_amount=float(amt_raw),
+            preferred_source_id=payload.get("water_source_id"),
+        )
+        if not supply["available"]:
+            scope = supply.get("scope") or {}
+            raise V04NeighborhoodError(
+                str(supply.get("reason_code") or "NO_WATER_SOURCE"),
+                str(supply.get("reason_cn") or "现在浇不了这盆花"),
+                http_status=409,
+                extra={
+                    "subject_place_id": scope.get("place_id"),
+                    "in_transit": bool(scope.get("in_transit")),
+                    "required_rings": sorted(HOUSEHOLD_CARE_RINGS),
+                },
+            )
+        delivered = float(supply["delivered_amount"])
+        hydration_before = round(float(plant["hydration"]), 4)
+        actor_label = str(actor_side or "subject").strip().lower() or "subject"
+        # Only her own hand counts as her personal care; a partner-side command is
+        # recorded as an assist, never re-labelled as her having done it herself.
+        attribution = "subject_personal" if actor_label == "subject" else "partner_assist"
         was_wilting = (
             plant.get("stage") == "wilting_recoverable"
             or float(plant.get("hydration", 0.0)) <= 10.0
         )
-        new_h = min(100.0, float(plant["hydration"]) + float(amt_raw))
+        new_h = min(100.0, float(plant["hydration"]) + delivered)
         plant["hydration"] = round(new_h, 4)
         plant["segment_start_hydration"] = plant["hydration"]
         plant["last_watered_at"] = now_str
+        plant["last_watered_by"] = actor_label
+        plant["water_count"] = int(plant.get("water_count") or 0) + 1
+        plant["last_water_source_id"] = str(supply["source_id"])
+        supply_kind = str(supply.get("supply_kind") or "service")
+        label_cn = str((supply.get("source") or {}).get("label_cn") or supply["source_id"])
+        if supply_kind == "finite":
+            _deduct_finite_supply(state, str(supply["source_id"]), delivered)
+            supply_note_cn = f"用了{label_cn}里的一定量（有限水量，按实际用量扣减）"
+        else:
+            supply_note_cn = f"用了{label_cn}（供水服务，不扣库存）"
+        plant["last_water_receipt"] = {
+            "water_source_id": str(supply["source_id"]),
+            "water_source_label_cn": label_cn,
+            "supply_kind": supply_kind,
+            "inventory_deducted": supply_kind == "finite",
+            "delivered_amount": round(delivered, 4),
+            "hydration_before": hydration_before,
+            "hydration_after": float(plant["hydration"]),
+            "care_attribution": attribution,
+            "watered_by": actor_label,
+            "watered_at": now_str,
+            "note_cn": supply_note_cn,
+        }
+        plant["care_attribution"] = attribution
         plant["stage"] = _derive_plant_stage(plant["hydration"], float(plant["growth_points"]))
         if was_wilting and plant["hydration"] > 10.0:
             plant["wilt_recovered_count"] = int(plant.get("wilt_recovered_count") or 0) + 1
@@ -3609,8 +5995,23 @@ def _handle_water_or_move_plant(
                 f"target_place must be one of {sorted(PLANT_ALLOWED_PLACES)}",
                 http_status=400,
             )
+        # Moving a pot is physical work at the pot, not a remote edit.
+        scope = household_care_scope(state)
+        if not scope["reachable"]:
+            raise V04NeighborhoodError(
+                "NOT_AT_PLANT",
+                f"搬花盆要人在家：{scope['reason_cn']}",
+                http_status=409,
+                extra={
+                    "subject_place_id": scope.get("place_id"),
+                    "in_transit": bool(scope.get("in_transit")),
+                    "required_rings": sorted(HOUSEHOLD_CARE_RINGS),
+                },
+            )
         plant["place_id"] = target_place
     elif op == "toggle_public_care":
+        # A standing arrangement she authorizes; it is a rule for neighbours, never a
+        # claim that she personally cared, and it keeps running while she is away.
         if payload.get("public_care_enabled") is None:
             plant["public_care_enabled"] = not bool(plant.get("public_care_enabled"))
         else:
@@ -3624,14 +6025,27 @@ def _handle_water_or_move_plant(
     plant["never_dies_offline"] = True
     plant["segment_started_at"] = now_str
     plant["last_anchor_at"] = now_str
-    return {
+    result: dict[str, Any] = {
         "plant_id": plant["plant_id"],
         "place_id": plant["place_id"],
         "hydration": plant["hydration"],
         "stage": plant["stage"],
         "public_care_enabled": plant["public_care_enabled"],
         "never_dies_offline": True,
+        "care_attribution": str(plant.get("care_attribution") or ""),
+        "last_watered_at": plant.get("last_watered_at"),
     }
+    if op == "water":
+        result["water_receipt"] = copy.deepcopy(plant.get("last_water_receipt") or {})
+        result["note_cn"] = str((plant.get("last_water_receipt") or {}).get("note_cn") or "")
+    elif op == "toggle_public_care":
+        result["note_cn"] = (
+            "已把这盆交给街坊的公共照料安排，人不在时也照旧进行"
+            if plant.get("public_care_enabled")
+            else "取消了这盆的公共照料安排"
+        )
+        result["care_attribution"] = "neighborhood_public_care_arrangement"
+    return result
 
 
 def _handle_set_roadblock(
@@ -4902,8 +7316,65 @@ def project_concern_tinted_shelf_zero_write(
     }
 
 
+def _subject_at_bookstore_counter(state: Mapping[str, Any]) -> bool:
+    """Whether the subject's body is standing at the bookstore counter right now.
+
+    Reads the existing v04 journey anchor only (no new field, no shadow presence
+    flag): ``at_place``/``arrived`` *and* ``current_place_id == "bookstore"``.
+    Walking there, pausing at a junction, or standing anywhere else means the
+    counter -- and anything on it -- is out of sight.
+    """
+    journey = state.get("journey") if isinstance(state.get("journey"), Mapping) else {}
+    place = str(journey.get("current_place_id") or "").strip().lower()
+    st = str(journey.get("state") or "").strip().lower()
+    return place == "bookstore" and st in ("at_place", "arrived")
+
+
+def active_subject_reservation_ids(
+    state: Mapping[str, Any], now_dt: datetime
+) -> list[str]:
+    """Book ids the subject herself reserved and may still pick up right now.
+
+    The book row is the only authority: ``status == "reserved"``,
+    ``reserved_by == "subject"`` and a ``reservation_expires_at`` strictly in the
+    future.  At or past the deadline the row no longer counts as an active
+    agreement even on a zero-write read where the settle pass has not run yet, so
+    an expired hold can never be renewed or enforced through the old record.
+    """
+    public_life = state.get("public_life") if isinstance(state, Mapping) else None
+    bookstore = public_life.get("bookstore") if isinstance(public_life, Mapping) else None
+    books = bookstore.get("books") if isinstance(bookstore, Mapping) else None
+    if not isinstance(books, Mapping):
+        return []
+    active: list[str] = []
+    for bid in sorted(books):
+        book = books.get(bid)
+        if not isinstance(book, Mapping):
+            continue
+        if str(book.get("status") or "") != "reserved":
+            continue
+        if str(book.get("reserved_by") or "") != "subject":
+            continue
+        if not book.get("reservation_expires_at"):
+            continue
+        try:
+            expires_at = parse_iso_moment(
+                book["reservation_expires_at"], field_name="reservation_expires_at"
+            )
+        except V04NeighborhoodError:
+            continue
+        if now_dt < expires_at:
+            active.append(str(bid))
+    return active
+
+
 def _handle_bookstore_service(
-    state: dict[str, Any], payload: Mapping[str, Any], *, now_dt: datetime
+    state: dict[str, Any],
+    payload: Mapping[str, Any],
+    *,
+    now_dt: datetime,
+    root: Path | str,
+    actor_side: str = "subject",
 ) -> dict[str, Any]:
     raw_svc = payload.get("service") if payload.get("service") is not None else payload.get("operation")
     svc = _clean_text(raw_svc, field_name="service", max_len=40)
@@ -4912,6 +7383,11 @@ def _handle_bookstore_service(
     open_now = _is_bookstore_open(now_dt)
     now_str = format_iso(now_dt)
     life = _ensure_shopkeeper_life(b_store)
+    # Data-driven resident requests are seeded lazily on the mutable world copy;
+    # an already recorded answer/decision/delivery is never reset.
+    request_rows = _ensure_resident_requests(
+        b_store, _read_resident_request_configs_zero_write(root)
+    )
     # Keep the persisted task block aligned with the clock after lazy normalization.
     _settle_shopkeeper_life_in_place(state, now_dt)
 
@@ -5029,6 +7505,22 @@ def _handle_bookstore_service(
                 f"Book {bid!r} cannot be borrowed in state {book['status']!r}",
                 http_status=409,
             )
+        if book["status"] == "reserved":
+            # Ch.42 §三 预留：留在柜台的那一册只交回给预留的人，而且必须在营业的柜台
+            # 当面交接。到期释放已由 settle 在命令前完成，所以过了约定时间就不再是
+            # 有效预留，旧的约定不能变成强取，也不会自动续期；没取也不扣任何关系。
+            if str(book.get("reserved_by") or "") != "subject":
+                raise V04NeighborhoodError(
+                    "BOOK_NOT_AVAILABLE",
+                    f"Book {bid!r} is reserved for another holder",
+                    http_status=409,
+                )
+            if not _subject_at_bookstore_counter(state):
+                raise V04NeighborhoodError(
+                    "NOT_AT_COUNTER",
+                    "A reserved book can only be picked up in person at the bookstore counter",
+                    http_status=409,
+                )
         loan_days = _positive_int(payload.get("loan_days", 7), field_name="loan_days", maximum=30)
         book["status"] = "borrowed"
         book["holder"] = "subject"
@@ -5042,8 +7534,10 @@ def _handle_bookstore_service(
         book["ownership_transferred"] = False
 
         carried = list(state["journey"].get("carried_item_ids") or [])
-        if bid not in carried:
-            carried.append(bid)
+        for extra in (bid, payload.get("carrier_item_id")):
+            token = str(extra or "").strip()
+            if token and token not in carried:
+                carried.append(token)
         state["journey"]["carried_item_ids"] = carried
         _remember_shopkeeper_interaction(
             life,
@@ -5077,41 +7571,112 @@ def _handle_bookstore_service(
             raise V04NeighborhoodError(
                 "INVALID_FIELDS", "via_return_box must be boolean", http_status=400
             )
+        raw_box_id = (
+            _require_id(payload["return_box_id"], field_name="return_box_id")
+            if payload.get("return_box_id") is not None
+            else None
+        )
         ret_loc = "bookstore"
         if payload.get("return_location") is not None:
-            ret_loc = _clean_text(payload["return_location"], field_name="return_location", max_len=32)
-            if ret_loc not in ("porch", "bookstore"):
+            ret_loc = _clean_text(payload["return_location"], field_name="return_location", max_len=48)
+            known_box_places = {
+                p
+                for b in read_return_handoff_boxes_zero_write(root)
+                for p in (b.get("reachable_places") or ())
+            }
+            if ret_loc not in ("porch", "bookstore") and ret_loc not in known_box_places:
                 raise V04NeighborhoodError(
-                    "INVALID_FIELDS", "return_location must be 'porch' or 'bookstore'", http_status=400
+                    "INVALID_FIELDS", "return_location must be a known return place", http_status=400
                 )
 
-        # Remove from carried items
+        use_return_box = (not open_now) or via_box or ret_loc == "porch" or raw_box_id is not None
+        target_box: Optional[dict[str, Any]] = None
+        if use_return_box:
+            journey_doc = state.get("journey") if isinstance(state.get("journey"), Mapping) else {}
+            j_state = str(journey_doc.get("state") or "").strip().lower()
+            in_transit = j_state in ("in_transit", "paused_at_node") and not str(journey_doc.get("current_place_id") or "").strip()
+            j_place = str(journey_doc.get("current_place_id") or "home").strip()
+            target_box = _resolve_target_return_box(
+                root,
+                source_ring="bookstore",
+                return_box_id=raw_box_id,
+                ret_loc=ret_loc,
+                presence={"in_transit": in_transit, "place_id": j_place},
+            )
+            if target_box is not None:
+                if not _box_accepts_loan(target_box, source_ring="bookstore"):
+                    raise V04NeighborhoodError(
+                        "WRONG_RETURN_RECIPIENT",
+                        f"Return box {target_box['box_id']!r} is not designated for this item's recipient",
+                        http_status=409,
+                    )
+                if (not open_now) and not bool(target_box.get("accessible_when_closed", True)):
+                    raise V04NeighborhoodError(
+                        "UNREACHABLE_RETURN_BOX",
+                        f"Return box {target_box['box_id']!r} is inaccessible when closed",
+                        http_status=409,
+                    )
+                if raw_box_id is not None:
+                    if open_now and bool(target_box.get("after_hours_only", True)):
+                        raise V04NeighborhoodError(
+                            "RESIDENT_CURRENTLY_AVAILABLE",
+                            "Shopkeeper is open now; return directly at counter",
+                            http_status=409,
+                        )
+                    if in_transit or j_place not in (target_box.get("reachable_places") or ()):
+                        raise V04NeighborhoodError(
+                            "UNREACHABLE_RETURN_BOX",
+                            f"Subject at {j_place!r} cannot reach return box {target_box['box_id']!r}",
+                            http_status=409,
+                        )
+                occ_count, _occ_rows = _box_occupied_count_zero_write(state, root, target_box["box_id"])
+                if occ_count >= int(target_box["capacity_slots"]):
+                    raise V04NeighborhoodError(
+                        "CAPACITY_FULL",
+                        f"Return box {target_box['box_id']!r} is full ({occ_count}/{target_box['capacity_slots']})",
+                        http_status=409,
+                    )
+
+        # Remove both v04 item id and v08 physical mirror id from carried items
+        drop_carry = {bid, f"nb_bookstore_{bid}"}
         state["journey"]["carried_item_ids"] = [
-            x for x in (state["journey"].get("carried_item_ids") or []) if x != bid
+            x for x in (state["journey"].get("carried_item_ids") or []) if x not in drop_carry
         ]
         book["returned_at"] = now_str
         book["due_at"] = None
 
         # Crucial (Ch.42 §三): closed store or return box NEVER fakes shopkeeper_received!
-        if (not open_now) or via_box or ret_loc == "porch":
+        if use_return_box:
+            box_holder = target_box["box_id"] if target_box is not None else "bookstore_return_box"
+            box_place = (
+                str(target_box.get("v04_place_id") or ret_loc)
+                if target_box is not None
+                else ret_loc
+            )
             book["status"] = "return_box_pending"
-            book["holder"] = "bookstore_return_box"
-            book["custody_place_id"] = ret_loc
+            book["holder"] = box_holder
+            book["return_box_id"] = target_box["box_id"] if target_box is not None else None
+            book["custody_place_id"] = box_place
             book["return_receipt_kind"] = "return_box_pending"
             book["shopkeeper_received"] = False
+            book["received_at"] = None
+            book["received_from_return_box_id"] = None
         else:
             book["status"] = "available"
             book["holder"] = "bookstore"
+            book["return_box_id"] = None
             book["custody_place_id"] = "bookstore"
             book["return_receipt_kind"] = "shopkeeper_received"
             book["shopkeeper_received"] = True
-        _remember_shopkeeper_interaction(
-            life,
-            kind="return_book",
-            ref_id=bid,
-            note_cn=f"把《{book['title']}》还回了{'归还箱' if book['status'] == 'return_box_pending' else '柜台'}",
-            at_iso=now_str,
-        )
+            book["received_at"] = now_str
+            book["received_from_return_box_id"] = None
+            _remember_shopkeeper_interaction(
+                life,
+                kind="return_book",
+                ref_id=bid,
+                note_cn=f"把《{book['title']}》还回了柜台",
+                at_iso=now_str,
+            )
 
         return {
             "service": "return_book",
@@ -5119,6 +7684,7 @@ def _handle_bookstore_service(
             "status": book["status"],
             "return_receipt_kind": book["return_receipt_kind"],
             "shopkeeper_received": book["shopkeeper_received"],
+            "return_box_id": book.get("return_box_id"),
             "custody_place_id": book["custody_place_id"],
         }
 
@@ -5256,6 +7822,11 @@ def _handle_bookstore_service(
             "status": "pending_shopkeeper_review",
             "outcome_reason_cn": "",
             "resolved_at": None,
+            # Filled only by a real counter inquiry (see ``ask_card_spot``).
+            "subject_learned_status": None,
+            "subject_learned_reason_cn": "",
+            "subject_learned_at": None,
+            "subject_learned_how": "",
         }
         suggestions.append(suggestion)
         life["card_spot_suggestions"] = suggestions[-MAX_SHOPKEEPER_MEMORIES:]
@@ -5273,6 +7844,84 @@ def _handle_bookstore_service(
             "spot_note": spot_note,
             "status": "pending_shopkeeper_review",
             "outcome_reason_cn": "",
+        }
+
+    if svc == "ask_card_spot":
+        # Ch.26 §七 / Ch.42 §五: the display result is a world fact the subject only
+        # learns first-hand.  Asking is a real counter act -- closed shop or a body
+        # that is not standing at the counter gets no answer at all (never a
+        # private/remote reply, never a promised outcome).
+        if not open_now:
+            raise V04NeighborhoodError(
+                "BOOKSTORE_CLOSED", "Bookstore is only open 10:00-19:00", http_status=409
+            )
+        if not _subject_at_bookstore_counter(state):
+            raise V04NeighborhoodError(
+                "NOT_AT_COUNTER",
+                "A card's display result can only be asked about at the bookstore counter",
+                http_status=409,
+            )
+        suggestions = [
+            s for s in (life.get("card_spot_suggestions") or []) if isinstance(s, dict)
+        ]
+        raw_sid = payload.get("suggestion_id")
+        raw_cid = payload.get("card_id")
+        if raw_sid is not None:
+            sid = _require_id(raw_sid, field_name="suggestion_id")
+            target = next((s for s in suggestions if s.get("suggestion_id") == sid), None)
+        elif raw_cid is not None:
+            cid_lookup = _require_id(raw_cid, field_name="card_id")
+            target = next(
+                (s for s in reversed(suggestions) if s.get("card_id") == cid_lookup), None
+            )
+        else:
+            target = suggestions[-1] if suggestions else None
+        if target is None:
+            raise V04NeighborhoodError(
+                "SUGGESTION_NOT_FOUND",
+                "No card spot suggestion of hers on record to ask about",
+                http_status=404,
+            )
+        status = str(target.get("status") or "").strip().lower()
+        decided = status in ("adopted", "relocated")
+        reason_cn = str(target.get("outcome_reason_cn") or "") if decided else ""
+        # What *she* learns right now, not what the world will decide later: the
+        # snapshot is what she may carry away and retell.  A later world change
+        # stays unknown to her until she asks again at the counter.
+        target["subject_learned_status"] = status
+        target["subject_learned_reason_cn"] = reason_cn
+        target["subject_learned_at"] = now_str
+        target["subject_learned_how"] = "asked_at_counter"
+        card_row = (state.get("craft_bench") or {}).get("cards", {}).get(
+            str(target.get("card_id") or "")
+        )
+        card_lbl = (
+            str(card_row.get("title") or "").strip()
+            if isinstance(card_row, Mapping)
+            else ""
+        ) or str(target.get("card_id") or "")
+        _remember_shopkeeper_interaction(
+            life,
+            kind="ask_card_spot",
+            ref_id=str(target.get("suggestion_id") or ""),
+            note_cn=f"回来问那张《{card_lbl}》的卡片最后摆哪儿了",
+            at_iso=now_str,
+        )
+        return {
+            "service": "ask_card_spot",
+            "suggestion_id": target.get("suggestion_id"),
+            "card_id": target.get("card_id"),
+            "spot_note": target.get("spot_note"),
+            "suggested_at": target.get("suggested_at"),
+            # Honest record: pending stays pending -- no invented decision, no promise.
+            "status": status,
+            "decided": decided,
+            "outcome_reason_cn": reason_cn,
+            "resolved_at": target.get("resolved_at") if decided else None,
+            "shopkeeper_current_task_cn": str(life.get("current_task_cn") or ""),
+            "asked_in_person": True,
+            "learned_at": now_str,
+            "reply_source": "shopkeeper_life.card_spot_suggestions",
         }
 
     if svc == "decide_card_spot":
@@ -5334,6 +7983,427 @@ def _handle_bookstore_service(
             "replay": False,
         }
 
+    # ------------------------------------------------------------------
+    # Resident-requested work: answer, deliver one immutable version, decide
+    # ------------------------------------------------------------------
+    if svc == "respond_to_resident_request":
+        # Only an explicit acceptance forms a commitment.  An idea or a refusal
+        # is a real answer too, but it leaves the commitment owner untouched.
+        if not open_now:
+            raise V04NeighborhoodError(
+                "BOOKSTORE_CLOSED", "Bookstore is only open 10:00-19:00", http_status=409
+            )
+        if not _subject_at_bookstore_counter(state):
+            raise V04NeighborhoodError(
+                "NOT_AT_COUNTER",
+                "A resident's request can only be answered in person at the bookstore counter",
+                http_status=409,
+            )
+        rid = _require_id(payload.get("request_id"), field_name="request_id")
+        response = _clean_text(payload.get("response"), field_name="response", max_len=16)
+        if response not in RESIDENT_REQUEST_RESPONSES:
+            raise V04NeighborhoodError(
+                "INVALID_FIELDS",
+                "response must be 'accept', 'idea_only' or 'decline'",
+                http_status=400,
+            )
+        note_cn = _optional_text(
+            payload.get("response_note"), field_name="response_note", max_len=200
+        ) or ""
+        request = _find_resident_request(request_rows, rid)
+        status_now = str(request.get("status") or "open").strip().lower()
+        status_by_response = {
+            "accept": "accepted",
+            "idea_only": "idea_offered",
+            "decline": "declined",
+        }
+        if (
+            (status_now == "accepted" and response == "accept")
+            or (status_now == "declined" and response == "decline")
+            or (status_now == "idea_offered" and response == "idea_only")
+        ):
+            return {
+                "service": "respond_to_resident_request",
+                "request_id": rid,
+                "status": status_now,
+                "response_kind": response,
+                "response_note_cn": str(request.get("response_note_cn") or ""),
+                "responded_at": request.get("responded_at"),
+                "commitment_id": request.get("commitment_id"),
+                "commitment_created": False,
+                "replay": True,
+            }
+        if status_now not in RESIDENT_REQUEST_OPEN_STATUSES:
+            raise V04NeighborhoodError(
+                "ALREADY_RESPONDED",
+                "This resident request already has a different answer",
+                http_status=409,
+            )
+        commitment_id = request.get("commitment_id")
+        commitment_created = False
+        if response == "accept":
+            commitment_id, already = _create_request_commitment(
+                root, request, now_dt=now_dt, accept_note_cn=note_cn
+            )
+            commitment_created = not already
+            request["commitment_id"] = commitment_id
+        request["status"] = status_by_response[response]
+        request["response_kind"] = response
+        request["responded_at"] = now_str
+        request["response_note_cn"] = note_cn
+        request["updated_at"] = now_str
+        request_title = str(request.get("title_cn") or rid)
+        note_by_response = {
+            "accept": f"在柜台答应了替她做《{request_title}》",
+            "idea_only": f"跟店主说《{request_title}》先只是个想法，还没答应做",
+            "decline": f"在柜台婉拒了《{request_title}》这个请求",
+        }
+        _remember_shopkeeper_interaction(
+            life,
+            kind=f"resident_request_{response}",
+            ref_id=rid,
+            note_cn=note_by_response[response],
+            at_iso=now_str,
+        )
+        return {
+            "service": "respond_to_resident_request",
+            "request_id": rid,
+            "status": request["status"],
+            "response_kind": response,
+            "response_note_cn": note_cn,
+            "responded_at": now_str,
+            "commitment_id": commitment_id,
+            "commitment_created": commitment_created,
+            "replay": False,
+        }
+
+    if svc == "deliver_requested_work":
+        # A delivery carries only the exact immutable version reference.  Any
+        # attempt to hand over a body through this door is refused by name.
+        if not open_now:
+            raise V04NeighborhoodError(
+                "BOOKSTORE_CLOSED", "Bookstore is only open 10:00-19:00", http_status=409
+            )
+        if not _subject_at_bookstore_counter(state):
+            raise V04NeighborhoodError(
+                "NOT_AT_COUNTER",
+                "A finished work can only be handed over in person at the bookstore counter",
+                http_status=409,
+            )
+        _reject_private_text_in_request_payload(payload)
+        rid = _require_id(payload.get("request_id"), field_name="request_id")
+        artifact_id = _require_id(payload.get("artifact_id"), field_name="artifact_id")
+        version_id = _require_id(payload.get("version_id"), field_name="version_id")
+        version_number: Optional[int] = None
+        if payload.get("version_number") is not None:
+            version_number = _positive_int(
+                payload.get("version_number"), field_name="version_number", maximum=1_000_000
+            )
+        title_cn = _optional_text(
+            payload.get("title_cn"), field_name="title_cn", max_len=120
+        ) or ""
+        request = _find_resident_request(request_rows, rid)
+        title_cn = title_cn or str(request.get("title_cn") or rid)
+        deliveries = request.get("deliveries")
+        if not isinstance(deliveries, list):
+            deliveries = []
+            request["deliveries"] = deliveries
+        delivery_id = _stable_id("requested_delivery", rid, artifact_id, version_id)
+        existing = next(
+            (
+                item
+                for item in deliveries
+                if isinstance(item, Mapping) and item.get("delivery_id") == delivery_id
+            ),
+            None,
+        )
+        if existing is not None:
+            return {
+                "service": "deliver_requested_work",
+                "request_id": rid,
+                "delivery_id": delivery_id,
+                "artifact_id": existing.get("artifact_id"),
+                "version_id": existing.get("version_id"),
+                "version_number": existing.get("version_number"),
+                "title_cn": existing.get("title_cn"),
+                "status": existing.get("status"),
+                "commitment_id": request.get("commitment_id"),
+                "private_text_copied": False,
+                "replay": True,
+            }
+        if str(request.get("status") or "").strip().lower() != "accepted":
+            raise V04NeighborhoodError(
+                "REQUEST_NOT_ACCEPTED",
+                "Only an explicitly accepted request can receive a delivered version",
+                http_status=409,
+            )
+        if len(deliveries) >= MAX_REQUEST_DELIVERIES:
+            raise V04NeighborhoodError(
+                "DELIVERY_LIMIT_REACHED",
+                "This request already holds the maximum number of delivered versions",
+                http_status=409,
+            )
+        delivery = {
+            "delivery_id": delivery_id,
+            "artifact_id": artifact_id,
+            "version_id": version_id,
+            "version_number": version_number,
+            "title_cn": title_cn,
+            "delivered_at": now_str,
+            "status": "pending_resident_review",
+            "decision": None,
+            "decided_at": None,
+            # This row never holds a body; the display/caller reads the owner.
+            "private_text_copied": False,
+        }
+        deliveries.append(delivery)
+        request["status"] = "delivered"
+        request["updated_at"] = now_str
+        _remember_shopkeeper_interaction(
+            life,
+            kind="deliver_requested_work",
+            ref_id=delivery_id,
+            note_cn=f"把《{title_cn}》的一份版本交到店主手上，等她看过再说",
+            at_iso=now_str,
+        )
+        return {
+            "service": "deliver_requested_work",
+            "request_id": rid,
+            "delivery_id": delivery_id,
+            "artifact_id": artifact_id,
+            "version_id": version_id,
+            "version_number": version_number,
+            "title_cn": title_cn,
+            "status": "pending_resident_review",
+            "commitment_id": request.get("commitment_id"),
+            "private_text_copied": False,
+            "replay": False,
+        }
+
+    if svc == "decide_requested_delivery":
+        # The resident -- never the maker -- decides whether this exact version
+        # goes on the shop display.  Adopt publishes only the version reference.
+        if str(actor_side or "subject").strip().lower() == "subject":
+            raise V04NeighborhoodError(
+                "FORBIDDEN_ACTOR_SIDE",
+                "Only the resident decides on a delivered version",
+                http_status=403,
+            )
+        rid = _require_id(payload.get("request_id"), field_name="request_id")
+        decision = _clean_text(payload.get("decision"), field_name="decision", max_len=16)
+        if decision not in RESIDENT_REQUEST_DELIVERY_DECISIONS:
+            raise V04NeighborhoodError(
+                "INVALID_FIELDS",
+                "decision must be 'adopt', 'hold' or 'reject'",
+                http_status=400,
+            )
+        request = _find_resident_request(request_rows, rid)
+        deliveries = [
+            item for item in (request.get("deliveries") or []) if isinstance(item, dict)
+        ]
+        raw_did = payload.get("delivery_id")
+        if raw_did is not None:
+            did = _require_id(raw_did, field_name="delivery_id")
+            target = next((item for item in deliveries if item.get("delivery_id") == did), None)
+            if target is None:
+                raise V04NeighborhoodError(
+                    "DELIVERY_NOT_FOUND", f"Unknown delivery {did!r}", http_status=404
+                )
+        else:
+            pending = [
+                item
+                for item in deliveries
+                if item.get("status") == "pending_resident_review"
+            ]
+            if pending:
+                target = pending[-1]
+            elif deliveries:
+                # Replay/continuation: the latest version is the one the resident
+                # already held or decided on; the checks below keep it honest.
+                target = deliveries[-1]
+            else:
+                raise V04NeighborhoodError(
+                    "DELIVERY_NOT_FOUND",
+                    "No delivered version is waiting for the resident's decision",
+                    http_status=404,
+                )
+        expected_status = {"adopt": "adopted", "hold": "held", "reject": "rejected"}[decision]
+        status_now = str(request.get("status") or "").strip().lower()
+        already_same = target.get("decision") == decision and status_now == expected_status
+        if not already_same:
+            if target.get("decision") in ("adopt", "reject"):
+                raise V04NeighborhoodError(
+                    "DELIVERY_ALREADY_DECIDED",
+                    "This delivered version already has a final resident decision",
+                    http_status=409,
+                )
+            if status_now not in ("delivered", "held"):
+                raise V04NeighborhoodError(
+                    "REQUEST_NOT_DELIVERED",
+                    "The resident can only decide after a version has been delivered",
+                    http_status=409,
+                )
+        commitment_id = str(request.get("commitment_id") or "").strip()
+        if not already_same and decision != "hold" and commitment_id:
+            try:
+                from components.world.scripts import world_commitments_engine as _wce
+            except ImportError:  # pragma: no cover - flat script import fallback
+                import world_commitments_engine as _wce  # type: ignore[no-redef]
+            try:
+                _wce.update_requested_work_commitment(
+                    root,
+                    commitment_id=commitment_id,
+                    outcome=("adopted" if decision == "adopt" else "rejected"),
+                    operation_key=_stable_id(
+                        "requested_work_decision", rid, target.get("delivery_id"), decision
+                    )[:120],
+                    now_iso=now_str,
+                )
+            except Exception as exc:  # noqa: BLE001 - the owner refusal is named, not faked
+                raise V04NeighborhoodError(
+                    "COMMITMENT_OWNER_FAILED",
+                    f"commitment owner refused the decision: {type(exc).__name__}: {exc}"[:240],
+                    http_status=503,
+                ) from exc
+        _apply_requested_delivery_decision(
+            b_store, request, target, outcome=decision, now_str=now_str
+        )
+        adopted_ref = None
+        if decision == "adopt":
+            adopted_ref = {
+                "delivery_id": target.get("delivery_id"),
+                "artifact_id": target.get("artifact_id"),
+                "version_id": target.get("version_id"),
+                "version_number": target.get("version_number"),
+                "title_cn": target.get("title_cn"),
+            }
+        return {
+            "service": "decide_requested_delivery",
+            "request_id": rid,
+            "delivery_id": target.get("delivery_id"),
+            "decision": decision,
+            "status": request.get("status"),
+            "commitment_id": commitment_id or None,
+            "adopted_version_ref": adopted_ref,
+            "display_ref_published": decision == "adopt",
+            "private_text_copied": False,
+            "replay": already_same,
+        }
+
+    if svc in ("take_counter_offcut", "ask_for_counter_offcut"):
+        # A free offcut is an in-person public-counter hand-over, never a
+        # purchase, a loan with a due date, or a remote delivery.  Closed shop
+        # or a body that is not at the counter gets a named refusal and no
+        # invented conversation; the ledger is untouched.
+        if not open_now:
+            raise V04NeighborhoodError(
+                "BOOKSTORE_CLOSED", "Bookstore is only open 10:00-19:00", http_status=409
+            )
+        if not _subject_at_bookstore_counter(state):
+            raise V04NeighborhoodError(
+                "NOT_AT_COUNTER",
+                "A counter offcut can only change hands in person at the open counter",
+                http_status=409,
+            )
+        rows = _ensure_counter_giveaways(b_store)
+        requested_mid: Optional[str] = None
+        if payload.get("material_id") is not None:
+            requested_mid = _require_id(payload.get("material_id"), field_name="material_id")
+
+        def _usable(material_id: str) -> bool:
+            row = rows.get(material_id)
+            if not isinstance(row, dict):
+                return False
+            return (
+                int(row.get("remaining_units") or 0) > 0
+                and not _same_local_day(row.get("last_given_at"), now_dt)
+            )
+
+        chosen_mid: Optional[str] = None
+        if requested_mid is not None and _usable(requested_mid):
+            chosen_mid = requested_mid
+        if chosen_mid is None:
+            for material_id in sorted(rows):
+                if _usable(material_id):
+                    chosen_mid = material_id
+                    break
+        if chosen_mid is None:
+            if requested_mid is not None and requested_mid in rows:
+                if int((rows[requested_mid] or {}).get("remaining_units") or 0) <= 0:
+                    raise V04NeighborhoodError(
+                        "OFFCUT_NONE_LEFT",
+                        "The counter has no offcut of that material left to give",
+                        http_status=409,
+                    )
+            if any(
+                int((row or {}).get("remaining_units") or 0) > 0
+                for row in rows.values()
+                if isinstance(row, Mapping)
+            ):
+                raise V04NeighborhoodError(
+                    "OFFCUT_ALREADY_TAKEN_TODAY",
+                    "One free offcut per material per day; the old option is spent for today",
+                    http_status=409,
+                )
+            raise V04NeighborhoodError(
+                "OFFCUT_NOT_AVAILABLE",
+                "The counter currently has nothing it is giving away",
+                http_status=409,
+            )
+
+        row = rows[chosen_mid]
+        label_cn = str(row.get("label_cn") or chosen_mid)
+        instance_id = _stable_id("bookstore_offcut", chosen_mid, now_dt.date().isoformat())
+        row["remaining_units"] = max(0, int(row.get("remaining_units") or 0) - 1)
+        row["given_units"] = int(row.get("given_units") or 0) + 1
+        row["last_given_at"] = now_str
+        row["last_given_to"] = "subject"
+        row["last_instance_id"] = instance_id
+        log = [entry for entry in (row.get("given_log") or []) if isinstance(entry, Mapping)]
+        log.append({
+            "instance_id": instance_id,
+            "at": now_str,
+            "carrier_item_id": str(payload.get("carrier_item_id") or "").strip() or None,
+        })
+        row["given_log"] = [dict(entry) for entry in log[-MAX_COUNTER_GIVEAWAY_LOG:]]
+
+        carried = list(state["journey"].get("carried_item_ids") or [])
+        for extra in (instance_id, payload.get("carrier_item_id")):
+            token = str(extra or "").strip()
+            if token and token not in carried:
+                carried.append(token)
+        state["journey"]["carried_item_ids"] = carried
+        _remember_shopkeeper_interaction(
+            life,
+            kind="give_counter_offcut",
+            ref_id=instance_id,
+            note_cn=f"从柜台边的裁余纸里拿了一张{label_cn}",
+            at_iso=now_str,
+        )
+        return {
+            "service": svc,
+            "material_id": chosen_mid,
+            "label_cn": label_cn,
+            "item_kind": str(row.get("item_kind") or "paper"),
+            "paper_like": bool(row.get("paper_like")),
+            "material_units": 1,
+            "instance_id": instance_id,
+            "handed_to": "subject",
+            "handed_by": SHOPKEEPER_NAME,
+            "handover_place_id": "bookstore",
+            "handover_kind": "in_person_at_public_counter",
+            "remaining_units": int(row.get("remaining_units") or 0),
+            "given_units": int(row.get("given_units") or 0),
+            "taken_today": True,
+            "payment_required": False,
+            "price_jpy": 0,
+            "is_loan": False,
+            "due_at": None,
+            "relationship_changed": False,
+            "debt_created": False,
+            "affection_score_coupled": False,
+        }
+
     if svc == "shop_ambient_shift":
         # Gentle non-crisis shelf/seat update; no business-hours gate.
         change_note = _clean_text(
@@ -5358,6 +8428,7 @@ def _handle_shared_shelf_loan(
     *,
     actor_side: str,
     now_dt: datetime,
+    root: Path | str | None = None,
 ) -> dict[str, Any]:
     iid = _require_id(payload.get("item_id"), field_name="item_id")
     shelf = state["public_life"]["shared_shelf"]["items"]
@@ -5381,15 +8452,22 @@ def _handle_shared_shelf_loan(
         item["borrowed_at"] = now_str
         item["due_at"] = format_iso(now_dt + timedelta(hours=loan_h))
         item["returned_at"] = None
+        # Each borrowing has its own identity; an old response cannot extend a
+        # later borrowing of the same shelf item, even at the same clock instant.
+        item["loan_id"] = f"sloan:{int(state.get('revision') or 0) + 1}:{canonical_digest(iid)[:16]}"
+        item.pop("extension_request", None)
         if actor_side == "subject":
             carried = list(state["journey"].get("carried_item_ids") or [])
-            if iid not in carried:
-                carried.append(iid)
+            for extra in (iid, payload.get("carrier_item_id")):
+                token = str(extra or "").strip()
+                if token and token not in carried:
+                    carried.append(token)
             state["journey"]["carried_item_ids"] = carried
         return {
             "operation": "borrow",
             "item_id": iid,
             "holder": actor_side,
+            "loan_id": item["loan_id"],
             "due_at": item["due_at"],
             "affection_score_coupled": False,
         }
@@ -5399,15 +8477,79 @@ def _handle_shared_shelf_loan(
             raise V04NeighborhoodError(
                 "ITEM_NOT_BORROWED", f"Item {iid!r} is not currently borrowed", http_status=409
             )
+        raw_box_id = (
+            _require_id(payload["return_box_id"], field_name="return_box_id")
+            if payload.get("return_box_id") is not None
+            else None
+        )
+        via_box = bool(payload.get("via_return_box", False))
+        target_box: Optional[dict[str, Any]] = None
+        if root is not None and (raw_box_id is not None or via_box):
+            journey_doc = state.get("journey") if isinstance(state.get("journey"), Mapping) else {}
+            j_state = str(journey_doc.get("state") or "").strip().lower()
+            in_transit = j_state in ("in_transit", "paused_at_node") and not str(journey_doc.get("current_place_id") or "").strip()
+            j_place = str(journey_doc.get("current_place_id") or "home").strip()
+            target_box = _resolve_target_return_box(
+                Path(root),
+                source_ring="shared_shelf",
+                return_box_id=raw_box_id,
+                ret_loc=j_place,
+                presence={"in_transit": in_transit, "place_id": j_place},
+            )
+            if target_box is not None:
+                if not _box_accepts_loan(target_box, source_ring="shared_shelf"):
+                    raise V04NeighborhoodError(
+                        "WRONG_RETURN_RECIPIENT",
+                        f"Return box {target_box['box_id']!r} is not designated for this item's recipient",
+                        http_status=409,
+                    )
+                if raw_box_id is not None and (
+                    in_transit or j_place not in (target_box.get("reachable_places") or ())
+                ):
+                    raise V04NeighborhoodError(
+                        "UNREACHABLE_RETURN_BOX",
+                        f"Subject at {j_place!r} cannot reach return box {target_box['box_id']!r}",
+                        http_status=409,
+                    )
+                occ_count, _occ_rows = _box_occupied_count_zero_write(state, Path(root), target_box["box_id"])
+                if occ_count >= int(target_box["capacity_slots"]):
+                    raise V04NeighborhoodError(
+                        "CAPACITY_FULL",
+                        f"Return box {target_box['box_id']!r} is full ({occ_count}/{target_box['capacity_slots']})",
+                        http_status=409,
+                    )
+        drop_carry = {iid, f"nb_shared_shelf_{iid}"}
+        state["journey"]["carried_item_ids"] = [
+            x for x in (state["journey"].get("carried_item_ids") or []) if x not in drop_carry
+        ]
+        if target_box is not None and (raw_box_id is not None or via_box):
+            item["status"] = "return_box_pending"
+            item["holder"] = target_box["box_id"]
+            item["return_box_id"] = target_box["box_id"]
+            item["due_at"] = None
+            item["returned_at"] = now_str
+            item["place_id"] = target_box["v04_place_id"]
+            item["return_receipt_kind"] = "return_box_pending"
+            item["shopkeeper_received"] = False
+            item["received_at"] = None
+            item["received_from_return_box_id"] = None
+            return {
+                "operation": "return",
+                "item_id": iid,
+                "status": "return_box_pending",
+                "return_receipt_kind": "return_box_pending",
+                "shopkeeper_received": False,
+                "return_box_id": target_box["box_id"],
+                "affection_score_coupled": False,
+            }
         item["status"] = "on_shelf"
         item["holder"] = "shared_shelf"
         item["borrowed_by"] = None
         item["due_at"] = None
         item["returned_at"] = now_str
         item["place_id"] = "street_corner"
-        state["journey"]["carried_item_ids"] = [
-            x for x in (state["journey"].get("carried_item_ids") or []) if x != iid
-        ]
+        item["return_box_id"] = None
+        item["return_receipt_kind"] = "resident_received"
         return {
             "operation": "return",
             "item_id": iid,
@@ -5415,43 +8557,90 @@ def _handle_shared_shelf_loan(
             "affection_score_coupled": False,
         }
 
-    if op == "request_extension":
-        if item["status"] != "borrowed":
+    if op in ("request_extension", "respond_extension"):
+        required_actor = "subject" if op == "request_extension" else "partner"
+        if actor_side != required_actor:
+            raise V04NeighborhoodError(
+                "FORBIDDEN_ACTOR_SIDE", "Only the borrower may ask and the lender side may answer", http_status=403
+            )
+        if item["status"] != "borrowed" or not item.get("due_at"):
             raise V04NeighborhoodError(
                 "ITEM_NOT_BORROWED", f"Item {iid!r} is not currently borrowed", http_status=409
             )
-        extra_h = _positive_int(payload.get("extra_hours", 24), field_name="extra_hours", maximum=168)
-        reason = _optional_text(
-            payload.get("reason") if payload.get("reason") is not None else payload.get("note"),
-            field_name="reason",
-            max_len=200,
-        ) or "手头裁剪尚未收尾，顺延归还"
-        base_due = parse_iso_moment(item["due_at"], field_name="due_at") if item.get("due_at") else now_dt
-        new_due = format_iso(max(base_due, now_dt) + timedelta(hours=extra_h))
-        item["due_at"] = new_due
-        item["extension_count"] = int(item.get("extension_count") or 0) + 1
-        hist = list(item.get("extension_history") or [])
-        hist.append({
-            "extended_at": now_str,
-            "extra_hours": extra_h,
-            "new_due_at": new_due,
-            "reason": reason,
-            "requested_by": actor_side,
-            "affection_penalty": 0,
-        })
-        item["extension_history"] = hist
+        if item.get("borrowed_by") != "subject" or item.get("holder") != "subject":
+            raise V04NeighborhoodError("FORBIDDEN_ACTOR_SIDE", "This is not the subject's loan", http_status=403)
+        request = item.get("extension_request")
+        if op == "request_extension":
+            if payload.get("loan_id") is not None and payload["loan_id"] != item.get("loan_id"):
+                raise V04NeighborhoodError("EXTENSION_REQUEST_STALE", "This opportunity belongs to an older loan", http_status=409)
+            if isinstance(request, Mapping) and request.get("state") == "pending":
+                raise V04NeighborhoodError(
+                    "EXTENSION_REQUEST_PENDING", "This loan already has a pending request", http_status=409
+                )
+            extra_h = _positive_int(payload.get("extra_hours", 24), field_name="extra_hours", maximum=168)
+            reason = _optional_text(
+                payload.get("reason") if payload.get("reason") is not None else payload.get("note"),
+                field_name="reason", max_len=200,
+            ) or "还想再用一阵，申请晚些归还"
+            request = {
+                "request_id": f"sext:{int(state.get('revision') or 0) + 1}:{canonical_digest(iid)[:16]}",
+                "loan_id": item.get("loan_id"),
+                "borrowed_at": item.get("borrowed_at"),
+                "base_due_at": item["due_at"],
+                "requested_at": now_str,
+                "requested_by": actor_side,
+                "extra_hours": extra_h,
+                "reason": reason,
+                "state": "pending",
+                "responded_at": None,
+                "responded_by": None,
+            }
+            item["extension_request"] = request
+        else:
+            request_id = _require_id(payload.get("request_id"), field_name="request_id")
+            response = _clean_text(payload.get("response"), field_name="response", max_len=16)
+            if response not in ("accept", "decline"):
+                raise V04NeighborhoodError("INVALID_FIELDS", "response must be accept or decline", http_status=400)
+            if not isinstance(request, dict) or request.get("request_id") != request_id:
+                raise V04NeighborhoodError("EXTENSION_REQUEST_STALE", "No matching request on this loan", http_status=409)
+            if request.get("state") != "pending":
+                raise V04NeighborhoodError("EXTENSION_REQUEST_RESOLVED", "This request already has an answer", http_status=409)
+            if (request.get("loan_id") != item.get("loan_id")
+                    or request.get("borrowed_at") != item.get("borrowed_at")
+                    or request.get("base_due_at") != item.get("due_at")):
+                raise V04NeighborhoodError("EXTENSION_REQUEST_STALE", "The loan has changed since the request", http_status=409)
+            if response == "accept":
+                base_due = parse_iso_moment(item["due_at"], field_name="due_at")
+                item["due_at"] = format_iso(max(base_due, now_dt) + timedelta(hours=request["extra_hours"]))
+                item["extension_count"] = int(item.get("extension_count") or 0) + 1
+            request["state"] = "accepted" if response == "accept" else "declined"
+            request["responded_at"] = now_str
+            request["responded_by"] = actor_side
+            request["response"] = response
+            request["new_due_at"] = item["due_at"]
+            hist = list(item.get("extension_history") or [])
+            hist.append({
+                **copy.deepcopy(request),
+                "extended_at": now_str if response == "accept" else None,
+                "affection_penalty": 0,
+            })
+            item["extension_history"] = hist
         return {
-            "operation": "request_extension",
+            "operation": op,
             "item_id": iid,
-            "extension_count": item["extension_count"],
-            "new_due_at": new_due,
+            "request_id": request["request_id"],
+            "extension_status": request["state"],
+            "extension_request": copy.deepcopy(request),
+            "extension_count": int(item.get("extension_count") or 0),
+            "due_at": item["due_at"],
+            "new_due_at": item["due_at"] if request["state"] == "accepted" else None,
             "affection_penalty": 0,
             "affection_score_coupled": False,
         }
 
     raise V04NeighborhoodError(
         "INVALID_FIELDS",
-        "operation must be one of ('borrow', 'return', 'request_extension')",
+        "operation must be one of ('borrow', 'return', 'request_extension', 'respond_extension')",
         http_status=400,
     )
 
@@ -5539,12 +8728,78 @@ def _handle_post_public_notice(
     }
 
 
+def _apply_notice_route_claim(
+    journey: dict[str, Any], notice: Mapping[str, Any]
+) -> Optional[str]:
+    """Fold one *read, still-valid* public notice into the subject's route knowledge.
+
+    Ch.39 §三–§四 / Ch.26 §四: a posted paper is someone else's statement, not
+    the subject's observation.  A "blocked" warning may be accepted as a known
+    closure (she can then choose the detour), but a "clear"/"restored" claim must
+    never erase a closure she already knows -- an announcement changing does not
+    mean the road changed, and she cannot verify it from home.  Only physically
+    reaching an open entrance (``_settle_journey_in_place``) corrects the belief.
+
+    Returns the ``related_route_id`` only when a claim was actually taken up;
+    an expired paper, an unlabelled one, or a "clear" claim returns ``None`` so
+    nothing is silently turned into current passability.
+    """
+    if notice.get("expired"):
+        return None
+    rel_route = notice.get("related_route_id")
+    if not rel_route:
+        return None
+    if notice.get("roadblock_claim") == "blocked":
+        _add_discovered_roadblock(journey, rel_route)
+        return str(rel_route)
+    return None
+
+
+def _notice_board_place_ids(state: Mapping[str, Any]) -> set[str]:
+    """Places that really declare a public notice board in this world's own data.
+
+    The board is a physical thing on a place, so the capability is read off
+    ``places[*]["supports"]`` instead of any hardcoded place id or notice title.
+    An empty set means this world has no board anywhere: nobody can read a paper.
+    """
+    places = state.get("places") if isinstance(state.get("places"), Mapping) else {}
+    out: set[str] = set()
+    for pid, place in places.items():
+        if not isinstance(place, Mapping):
+            continue
+        supports = place.get("supports")
+        if isinstance(supports, (list, tuple, set, frozenset)) and "public_notice_board" in supports:
+            out.add(str(pid))
+    return out
+
+
 def _handle_read_public_notice(
     state: dict[str, Any], payload: Mapping[str, Any], *, now_dt: datetime
 ) -> dict[str, Any]:
     notices = state["public_life"]["public_notices"]
     now_str = format_iso(now_dt)
     journey = state["journey"]
+
+    # Ch.42 §三 / Ch.39 §三: a notice is a paper nailed to a board, not a broadcast.
+    # Reading it takes standing at a place whose own data declares a public notice
+    # board.  From home, from anywhere else, or still on the road (where
+    # ``current_place_id`` is None) there is no paper in front of her: refuse
+    # without revealing a body, without marking anything read, and without
+    # touching what she already knows about the roads.
+    board_places = _notice_board_place_ids(state)
+    journey_state = str(journey.get("state") or "").strip().lower()
+    place_now = str(journey.get("current_place_id") or "").strip()
+    at_notice_board = (
+        bool(board_places)
+        and place_now in board_places
+        and journey_state not in ("in_transit", "paused_at_node")
+    )
+    if not at_notice_board:
+        raise V04NeighborhoodError(
+            "NOT_AT_NOTICE_BOARD",
+            "人还没走到有公共告示栏的地方，读不到墙上的那张纸",
+            http_status=409,
+        )
 
     target_notices: list[dict[str, Any]] = []
     if payload.get("notice_id") is not None:
@@ -5567,13 +8822,11 @@ def _handle_read_public_notice(
 
         rel_route = notice.get("related_route_id")
         claim = notice.get("roadblock_claim")
-        if rel_route and not notice["expired"]:
-            if claim == "blocked":
-                _add_discovered_roadblock(journey, rel_route)
-                synced_routes.append(rel_route)
-            elif claim == "clear":
-                _remove_discovered_roadblock(journey, rel_route)
-                synced_routes.append(rel_route)
+        # Expired, unlabelled or "clear" papers never rewrite route knowledge;
+        # only an accepted "blocked" warning can join it here.
+        synced = _apply_notice_route_claim(journey, notice)
+        if synced is not None:
+            synced_routes.append(synced)
 
         read_items.append({
             "notice_id": notice["notice_id"],
@@ -5807,7 +9060,7 @@ def _handle_update_place_booklet(
 def project_second_resident_zero_write(
     day_root: Path | str,
     *,
-    now_iso: str | None = None,
+    now_iso: str | datetime | None = None,
 ) -> dict[str, Any]:
     """Zero-write projection of the second independent neighborhood resident (Saeki Aoi)."""
     root = Path(day_root)
@@ -6181,6 +9434,10 @@ def _maybe_emit_v04_command_episode(
             source_refs=(("encounter_id", item_id), ("resident_id", CAFE_RESIDENT_ID)),
         )
 
+    # A remote request/answer is not a bookstore visit or an affect pulse.
+    if action == "shared_shelf_loan" and result.get("operation") in ("request_extension", "respond_extension"):
+        return None
+
     if action in ("bookstore_service", "shared_shelf_loan"):
         item_id = str(
             result.get("reservation_id")
@@ -6306,6 +9563,11 @@ def _apply_v04_neighborhood_command_locked(
     state, _ = load_state_readonly(root)
 
     action = str(payload["action"]).strip()
+    if action == "shared_shelf_loan":
+        operation = str(payload.get("operation") or "").strip()
+        required_actor = {"request_extension": "subject", "respond_extension": "partner"}.get(operation)
+        if required_actor is not None and actor_side != required_actor:
+            raise V04NeighborhoodError("FORBIDDEN_ACTOR_SIDE", "Invalid side for this loan negotiation", http_status=403)
     op_key: Optional[str] = None
     if payload.get("operation_key") is not None:
         op_key = _clean_text(payload["operation_key"], field_name="operation_key", max_len=128)
@@ -6352,7 +9614,7 @@ def _apply_v04_neighborhood_command_locked(
         projected = project_v04_neighborhood(
             root,
             has_subject_capability=(actor_side == "subject"),
-            now_iso=now_str,
+            now_iso=now_dt,  # keep the wall-clock/absolute-instant spelling intact
             preloaded_state=state,
         )
         return "already_applied", copy.deepcopy(prev.get("result") or {}), projected
@@ -6383,7 +9645,7 @@ def _apply_v04_neighborhood_command_locked(
             projected = project_v04_neighborhood(
                 root,
                 has_subject_capability=(actor_side == "subject"),
-                now_iso=now_str,
+                now_iso=now_dt,  # keep the wall-clock/absolute-instant spelling intact
                 preloaded_state=state,
             )
             return "already_applied", copy.deepcopy(detail or {}), projected
@@ -6400,11 +9662,15 @@ def _apply_v04_neighborhood_command_locked(
 
     # 4. Dispatch domain action
     if action == "set_local_weather":
-        result = _handle_set_local_weather(state, payload, now_dt=now_dt)
+        result = _handle_set_local_weather(state, payload, now_dt=now_dt, root=root)
     elif action == "hang_or_collect_cloth":
-        result = _handle_hang_or_collect_cloth(state, payload, now_dt=now_dt)
+        result = _handle_hang_or_collect_cloth(
+            state, payload, now_dt=now_dt, actor_side=actor_side
+        )
     elif action == "water_or_move_plant":
-        result = _handle_water_or_move_plant(state, payload, now_dt=now_dt)
+        result = _handle_water_or_move_plant(
+            state, payload, now_dt=now_dt, actor_side=actor_side
+        )
     elif action == "set_roadblock":
         result = _handle_set_roadblock(state, payload, now_dt=now_dt)
     elif action == "start_journey":
@@ -6414,9 +9680,13 @@ def _apply_v04_neighborhood_command_locked(
     elif action == "craft_paper_or_box":
         result = _handle_craft_paper_or_box(state, payload, now_dt=now_dt)
     elif action == "bookstore_service":
-        result = _handle_bookstore_service(state, payload, now_dt=now_dt)
+        result = _handle_bookstore_service(
+            state, payload, now_dt=now_dt, root=root, actor_side=actor_side
+        )
     elif action == "shared_shelf_loan":
-        result = _handle_shared_shelf_loan(state, payload, actor_side=actor_side, now_dt=now_dt)
+        result = _handle_shared_shelf_loan(
+            state, payload, actor_side=actor_side, now_dt=now_dt, root=root
+        )
     elif action == "post_public_notice":
         result = _handle_post_public_notice(state, payload, actor_side=actor_side, now_dt=now_dt)
     elif action == "read_public_notice":
@@ -6463,7 +9733,7 @@ def _apply_v04_neighborhood_command_locked(
     projected = project_v04_neighborhood(
         root,
         has_subject_capability=(actor_side == "subject"),
-        now_iso=now_str,
+        now_iso=now_dt,  # keep the wall-clock/absolute-instant spelling intact
         preloaded_state=state,
     )
     return "applied", result, projected
@@ -6793,6 +10063,7 @@ __all__ = [
     "STATE_SCHEMA_VERSION",
     "V04NeighborhoodError",
     "V05_CONSIGNMENT_VENUES",
+    "RAINY_WEATHER_KINDS",
     "WEATHER_KINDS",
     "advance_autonomous_weather_pulse",
     "advance_v04_neighborhood_processes",
@@ -6807,13 +10078,20 @@ __all__ = [
     "load_state_readonly",
     "moisture_to_band",
     "parse_iso_moment",
+    "process_pending_return_boxes_v04",
     "project_concern_tinted_shelf_zero_write",
+    "project_return_handoff_boxes_zero_write",
     "project_second_resident_zero_write",
     "project_v04_neighborhood",
     "read_character_identity_readonly",
+    "read_return_handoff_boxes_zero_write",
     "read_v05_world_moments_zero_write",
+    "recipient_availability_zero_write",
     "record_rare_interlude_check",
+    "record_surface_soak_transition",
     "resolve_now_readonly",
+    "resolve_world_binding_id_zero_write",
+    "resolve_world_id_zero_write",
     "save_state_atomic",
     "schedule_week_with_calm_gate",
     "settle_all_processes_in_place",

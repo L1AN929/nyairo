@@ -72,6 +72,34 @@ MAX_BENCH_VISITS = 12
 MAX_WINDOW_BOOKMARKS = 9
 MAX_WALK_ROUTES = 12
 MAX_ROUTE_STOPS = 6
+#: 一条保存路线可以按停靠站分段走完。进度只记她真正走到的那一站，绝不预先登记
+#: 后面没走过的站；读取路线（含 GET 投影）永远不推进任何一站。
+WALK_STAGE_NOT_STARTED = "not_started"
+WALK_STAGE_AT_STOP = "at_stop"
+WALK_STAGE_COMPLETED = "completed"
+WALK_STAGE_ENDED = "ended"
+WALK_STAGE_STATUSES = frozenset(
+    {WALK_STAGE_NOT_STARTED, WALK_STAGE_AT_STOP, WALK_STAGE_COMPLETED, WALK_STAGE_ENDED}
+)
+MAX_WALK_STAGE_REASON = 40
+#: 真正到达某一站后可留一条现场手记（0.2 / 0.3 第二十七篇）。手记是追加的事实，
+#: 不是按地点覆盖的备注：同一趟同一站可用不同 operation_key 再记一条，下一趟同站另起
+#: 一条，旧的一条原样保留。只认文字，不把文字冒充成照片。
+MAX_WALK_OBSERVATIONS = 24
+MAX_WALK_OBSERVATION_TEXT = 500
+WALK_OBSERVATION_KIND = "text"
+WALK_OBSERVATION_SOURCES = ("text", "place_booklet")
+#: 上一趟旅程的事实快照。重走同一条保存路线时，旧一趟的结局（走完/折返）先归档在这里，
+#: 再开始新一趟；只留最近一趟，不保存无限历史，也不与今天的进度混在一起。
+WALK_JOURNEY_FIELDS = (
+    "status",
+    "reached_stop_index",
+    "reached_place_ids",
+    "started_at",
+    "last_reached_at",
+    "ended_at",
+    "ended_reason",
+)
 MAX_MARKET_WISHES = 9
 MAX_GALLERY_EXHIBITS = 8
 MAX_GALLERY_EXCERPT = 400
@@ -168,59 +196,75 @@ BOOK_BY_CODE: dict[str, dict[str, str]] = {
     entry["book_code"]: dict(entry) for entry in BOOKSTORE_CATALOG
 }
 
-#: 9-stall curated festival market vocabulary (purely virtual budget planning, zero debit).
+#: 9-stall curated festival market vocabulary.  The catalogue itself is
+#: declarative: listing/quoting never debits.  A daily ``market_wish`` purchase
+#: may debit the real v03 wallet at today's quote (see ``market_stall_quote``),
+#: and a stall that explicitly declares finite ``stock_units`` can sell out.
 MARKET_STALL_CATALOG: tuple[dict[str, Any], ...] = (
     {
         "stall_code": "pressed_leaf_bookmark",
         "title": "压花叶脉书签摊",
+        "goods_title": "压花叶脉书签",
         "scene_desc": "透明薄片里夹着银杏和海边小草，适合夹在正在读的那一页。",
         "suggested_virtual_jpy": 220,
+        # A finite, declared stock makes this stall genuinely sell out.  The
+        # count is a catalogue fact only -- never derived from a wish's memo.
+        "stock_units": 1,
     },
     {
         "stall_code": "warm_yuzu_tea_stand",
         "title": "热柚子茶小推车",
+        "goods_title": "一杯热柚子茶",
         "scene_desc": "木勺舀起温热果茶，路过时整个街口都是清爽柑橘香。",
         "suggested_virtual_jpy": 280,
     },
     {
         "stall_code": "sea_glass_windchime",
         "title": "海玻璃风铃手作摊",
+        "goods_title": "海玻璃小风铃",
         "scene_desc": "用磨圆的浅蓝与乳白碎玻璃串成小挂饰，风一吹就轻响。",
         "suggested_virtual_jpy": 540,
     },
     {
         "stall_code": "roasted_chestnut_cart",
         "title": "纸袋糖炒栗子摊",
+        "goods_title": "一纸袋糖炒栗子",
         "scene_desc": "牛皮纸袋装着刚出锅的暖栗子，适合散步时揣在口袋里捂手。",
         "suggested_virtual_jpy": 320,
     },
     {
         "stall_code": "hand_dyed_coaster",
         "title": "草木染布杯垫铺",
+        "goods_title": "草木染布杯垫",
         "scene_desc": "茜草与蓝染拼成的小方垫，摆在书桌或茶几上都很耐看。",
         "suggested_virtual_jpy": 450,
     },
     {
         "stall_code": "mini_lantern_charm",
         "title": "和纸小提灯挂件摊",
+        "goods_title": "和纸小提灯挂件",
         "scene_desc": "掌心大小的折纸提灯，不刺眼，只作节令纪念。",
         "suggested_virtual_jpy": 390,
     },
     {
         "stall_code": "citrus_jam_jar",
         "title": "小瓶季节果酱摊",
+        "goods_title": "一小瓶季节果酱",
         "scene_desc": "试吃勺旁摆着写有采摘月份的手写标签。",
         "suggested_virtual_jpy": 480,
     },
     {
         "stall_code": "sketch_postcard_rack",
         "title": "水彩风景明信片架",
+        "goods_title": "一张水彩风景明信片",
         "scene_desc": "画着本地河岸、灯塔和老街坡道的厚卡纸明信片。",
         "suggested_virtual_jpy": 200,
+        "stock_units": 1,
     },
     {
         "stall_code": "ceramic_chopstick_rest",
         "title": "小陶偶筷架摊",
+        "goods_title": "一对小陶偶筷架",
         "scene_desc": "排成一排的小云朵、贝壳与猫耳陶粒，挑一对也不超预算。",
         "suggested_virtual_jpy": 360,
     },
@@ -451,13 +495,129 @@ def market_stalls_for_date(local_date: str) -> list[dict[str, Any]]:
     stalls: list[dict[str, Any]] = []
     for idx in range(3):
         entry = MARKET_STALL_CATALOG[(offset + idx * 2) % total]
-        stalls.append({
+        row = {
             "stall_code": entry["stall_code"],
             "title": entry["title"],
+            "goods_title": entry["goods_title"],
             "scene_desc": entry["scene_desc"],
             "suggested_virtual_jpy": int(entry["suggested_virtual_jpy"]),
-        })
+        }
+        declared = market_stall_declared_stock(entry["stall_code"])
+        if declared is not None:
+            # Only stalls that really declare a finite stock advertise one.  A
+            # catalogue entry without ``stock_units`` keeps its historical shape
+            # and semantics: no stock claim, no sell-out.
+            row["stock_units"] = declared
+        stalls.append(row)
     return stalls
+
+
+def market_stall_declared_stock(stall_code: Any) -> Optional[int]:
+    """The stall's finite declared stock, or ``None`` for legacy/untracked stalls.
+
+    Stock is a catalogue declaration only.  A missing, non-integer, or
+    non-positive value means "this stall did not declare stock", which keeps the
+    pre-stock behaviour instead of inventing a quantity from a wish's free text.
+    """
+
+    stall = STALL_BY_CODE.get(str(stall_code or "").strip())
+    if stall is None:
+        return None
+    raw = stall.get("stock_units")
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+        return None
+    return int(raw)
+
+
+#: A wish only gets a spendable quote on a day when its declared stall is actually
+#: one of the three festival slots.  Price comes from the finite stall catalog and
+#: is never derived from the wish's own budget cap.
+MARKET_WISH_QUOTE_SOURCE = "market_stall_catalog.daily_slots"
+MARKET_WISH_NOT_OPEN_TODAY = "MARKET_WISH_NOT_OPEN_TODAY"
+#: A stall that declared a finite stock has already sold (reserved) every unit
+#: for this festival day.  Read-only browsing never reaches this; only a real
+#: purchase consumes a unit.
+MARKET_STALL_SOLD_OUT = "MARKET_STALL_SOLD_OUT"
+
+
+def market_stall_quote(stall_code: Any, local_date: str) -> Optional[dict[str, Any]]:
+    """Return today's real declarative quote for a stall, or ``None`` when it is closed.
+
+    This is the only price authority the daily loop may use for a ``market_wish``.
+    Raising a wish's ``budget_cap_jpy`` never changes this quote; the cap is an
+    upper bound for the buy/leave decision, not the price.
+    """
+
+    code = str(stall_code or "").strip()
+    stall = STALL_BY_CODE.get(code)
+    if stall is None:
+        return None
+    for row in market_stalls_for_date(str(local_date or "").strip()):
+        if row.get("stall_code") == code:
+            return {
+                "stall_code": code,
+                "stall_title": str(stall["title"]),
+                "goods_title": str(stall["goods_title"]),
+                "scene_desc": str(stall["scene_desc"]),
+                "price_jpy": int(stall["suggested_virtual_jpy"]),
+                "local_date": str(local_date or "").strip(),
+                "quote_source": MARKET_WISH_QUOTE_SOURCE,
+            }
+    return None
+
+
+#: Declarative SKU → hand-over object template.  Only goods whose real physical
+#: shape this world can honestly hand over are mapped (paper goods today); a
+#: stall without an entry keeps the historical receipt-only delivery.  The label
+#: always comes from the stall catalogue's ``goods_title`` so renaming the
+#: catalogue renames the object without touching any buying logic.
+MARKET_SKU_OBJECT_TEMPLATES: dict[str, dict[str, Any]] = {
+    "pressed_leaf_bookmark": {
+        "item_kind": "paper",
+        "paper_like": True,
+        "material_units": 1,
+    },
+    "sketch_postcard_rack": {
+        "item_kind": "paper",
+        "paper_like": True,
+        "material_units": 1,
+    },
+}
+
+#: A mapped SKU is picked up in person at the real street-corner seasonal market,
+#: never delivered into a place she is not standing in.  The world owner's own
+#: festival projection decides whether that hand-over window is actually open.
+MARKET_SKU_HANDOFF_PLACE_ID = "street_corner"
+MARKET_SKU_HANDOFF_WINDOW = "seasonal_festival_active"
+
+
+def market_sku_object_template(
+    stall_code: Any, *, goods_title: Optional[str] = None
+) -> Optional[dict[str, Any]]:
+    """The declarative hand-over template for a stall's good, or ``None``.
+
+    ``goods_title`` may override the catalogue label (a catalogue rename), but it
+    is never taken from a wish's free-form memo: unmapped goods and self-written
+    wish text can never create a physical object.
+    """
+
+    code = str(stall_code or "").strip()
+    template = MARKET_SKU_OBJECT_TEMPLATES.get(code)
+    if template is None:
+        return None
+    stall = STALL_BY_CODE.get(code) or {}
+    label = str(goods_title or stall.get("goods_title") or "").strip()
+    if not label:
+        return None
+    return {
+        "sku_code": code,
+        "label_cn": label[:60],
+        "item_kind": str(template["item_kind"]),
+        "paper_like": bool(template.get("paper_like")),
+        "material_units": int(template.get("material_units") or 1),
+        "handoff_place_id": MARKET_SKU_HANDOFF_PLACE_ID,
+        "handoff_window": MARKET_SKU_HANDOFF_WINDOW,
+    }
 
 
 def _bench_reason_for_place(place_id: str, name: str, kind: str,
@@ -969,11 +1129,227 @@ def _validate_place_list(raw: Any, reason: str) -> list[str]:
     return cleaned
 
 
+def _default_walk_state() -> dict[str, Any]:
+    """One saved route's staged-walk progress, before she has actually set out.
+
+    ``reached_stop_index == -1`` and an empty ``reached_place_ids`` say exactly what is
+    true: the route is saved and readable, but no stop has been walked to yet.  A plain
+    read never changes this record.
+    """
+
+    return {
+        "status": WALK_STAGE_NOT_STARTED,
+        "reached_stop_index": -1,
+        "reached_place_ids": [],
+        "started_at": None,
+        "last_reached_at": None,
+        "ended_at": None,
+        "ended_reason": None,
+        # 每条保存路线可被重走；journey_seq 只在她明确选择重走时 +1，让上一趟的
+        # 候选/操作在重走后成为过期身份，不能拿来推进新一趟。
+        "journey_seq": 0,
+        # 上一趟走完/折返的事实，与今天这一趟的实时进度分开保存。
+        "last_journey": None,
+    }
+
+
+def _validate_last_journey(raw: Any, place_ids: list[str]) -> Optional[dict[str, Any]]:
+    """Validate the archived previous journey (a completed or turned-back walk).
+
+    This is a *bounded* fact, not a history: only the most recent finished journey is
+    kept.  It must describe a prefix of the route's own stops, exactly like live
+    progress, so an unwalked later stop can never be archived as if it had been walked.
+    """
+
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    if set(raw) - set(WALK_JOURNEY_FIELDS):
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    status = str(raw.get("status") or "").strip()
+    if status not in (WALK_STAGE_COMPLETED, WALK_STAGE_ENDED):
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    reached = raw.get("reached_stop_index")
+    if isinstance(reached, bool) or not isinstance(reached, int) or not -1 <= reached < len(place_ids):
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    prefix = list(place_ids[: reached + 1])
+    reached_ids = raw.get("reached_place_ids")
+    if not isinstance(reached_ids, list) or list(reached_ids) != prefix:
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    if status == WALK_STAGE_COMPLETED and reached != len(place_ids) - 1:
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    reason = raw.get("ended_reason")
+    if reason is not None and (not isinstance(reason, str) or len(reason) > MAX_WALK_STAGE_REASON):
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    return {
+        "status": status,
+        "reached_stop_index": int(reached),
+        "reached_place_ids": prefix,
+        "started_at": _iso_text(raw.get("started_at")),
+        "last_reached_at": _iso_text(raw.get("last_reached_at")),
+        "ended_at": _iso_text(raw.get("ended_at")),
+        "ended_reason": reason.strip() if isinstance(reason, str) and reason.strip() else None,
+    }
+
+
+def _validate_walk_observation(
+    raw: Any, place_ids: list[str], route_id: str
+) -> dict[str, Any]:
+    """Validate one on-site note tied to a stop that was really reached.
+
+    The note carries its own trip identity (``journey_seq``) and stop position, so a
+    later re-walk of the same route cannot overwrite or absorb an earlier note.  It is
+    always a *text* observation: no field can turn a sentence into a generated photo.
+    """
+
+    if not isinstance(raw, Mapping):
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    allowed = {
+        "observation_id",
+        "route_id",
+        "journey_seq",
+        "stop_index",
+        "place_id",
+        "kind",
+        "source",
+        "text",
+        "recorded_at",
+        "reached_at",
+        "visit_id",
+        "operation_key",
+    }
+    if set(raw) - allowed:
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    observation_id = _local_id(raw.get("observation_id"), "ROUTES_MARKET_STATE_INVALID")
+    clean_route = _local_id(raw.get("route_id"), "ROUTES_MARKET_STATE_INVALID")
+    if clean_route != route_id:
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    journey_seq = raw.get("journey_seq")
+    if isinstance(journey_seq, bool) or not isinstance(journey_seq, int) or journey_seq < 0:
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    stop_index = raw.get("stop_index")
+    if (
+        isinstance(stop_index, bool)
+        or not isinstance(stop_index, int)
+        or not 0 <= stop_index < len(place_ids)
+    ):
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    place_id = _place_id(raw.get("place_id"), "ROUTES_MARKET_STATE_INVALID")
+    if place_id != place_ids[stop_index]:
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    if str(raw.get("kind") or "").strip() != WALK_OBSERVATION_KIND:
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    source = str(raw.get("source") or "").strip()
+    if source not in WALK_OBSERVATION_SOURCES:
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    text = _text_field(
+        raw.get("text"), MAX_WALK_OBSERVATION_TEXT, "ROUTES_MARKET_STATE_INVALID"
+    )
+    recorded_at = _iso_text(raw.get("recorded_at"))
+    if recorded_at is None:
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    visit_raw = raw.get("visit_id")
+    visit_id = (
+        None
+        if visit_raw is None
+        else _local_id(visit_raw, "ROUTES_MARKET_STATE_INVALID")
+    )
+    operation_key = _operation_key(raw.get("operation_key"), "ROUTES_MARKET_STATE_INVALID")
+    return {
+        "observation_id": observation_id,
+        "route_id": clean_route,
+        "journey_seq": int(journey_seq),
+        "stop_index": int(stop_index),
+        "place_id": place_id,
+        "kind": WALK_OBSERVATION_KIND,
+        "source": source,
+        "text": text,
+        "recorded_at": recorded_at,
+        "reached_at": _iso_text(raw.get("reached_at")),
+        "visit_id": visit_id,
+        "operation_key": operation_key,
+    }
+
+
+def _validate_walk_observations(
+    raw: Any, place_ids: list[str], route_id: str
+) -> list[dict[str, Any]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_WALK_OBSERVATIONS:
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    observations = [_validate_walk_observation(item, place_ids, route_id) for item in raw]
+    if len({row["observation_id"] for row in observations}) != len(observations):
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    if len({row["operation_key"] for row in observations}) != len(observations):
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    return observations
+
+
+def _validate_walk_state(raw: Any, place_ids: list[str]) -> dict[str, Any]:
+    if raw is None:
+        return _default_walk_state()
+    if not isinstance(raw, Mapping):
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    allowed = {
+        "status",
+        "reached_stop_index",
+        "reached_place_ids",
+        "started_at",
+        "last_reached_at",
+        "ended_at",
+        "ended_reason",
+        "journey_seq",
+        "last_journey",
+    }
+    if set(raw) - allowed:
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    status = str(raw.get("status") or "").strip()
+    if status not in WALK_STAGE_STATUSES:
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    reached = raw.get("reached_stop_index")
+    if isinstance(reached, bool) or not isinstance(reached, int) or not -1 <= reached < len(place_ids):
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    prefix = list(place_ids[: reached + 1])
+    reached_ids = raw.get("reached_place_ids")
+    if not isinstance(reached_ids, list) or list(reached_ids) != prefix:
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    if status == WALK_STAGE_NOT_STARTED and reached != -1:
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    if status in (WALK_STAGE_AT_STOP, WALK_STAGE_COMPLETED) and reached < 0:
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    if status == WALK_STAGE_COMPLETED and reached != len(place_ids) - 1:
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    reason = raw.get("ended_reason")
+    if reason is not None and (not isinstance(reason, str) or len(reason) > MAX_WALK_STAGE_REASON):
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    raw_journey_seq = raw.get("journey_seq", 0)
+    if (
+        isinstance(raw_journey_seq, bool)
+        or not isinstance(raw_journey_seq, int)
+        or raw_journey_seq < 0
+    ):
+        raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
+    return {
+        "status": status,
+        "reached_stop_index": int(reached),
+        "reached_place_ids": prefix,
+        "started_at": _iso_text(raw.get("started_at")),
+        "last_reached_at": _iso_text(raw.get("last_reached_at")),
+        "ended_at": _iso_text(raw.get("ended_at")),
+        "ended_reason": reason.strip() if isinstance(reason, str) and reason.strip() else None,
+        "journey_seq": int(raw_journey_seq),
+        "last_journey": _validate_last_journey(raw.get("last_journey"), place_ids),
+    }
+
+
 def _validate_walk_route(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, Mapping):
         raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
     allowed = {"route_id", "title", "place_ids", "album_artifact_id",
-               "caption", "shared", "created_at", "updated_at"}
+               "caption", "shared", "created_at", "updated_at", "walk_state",
+               "observations"}
     if set(raw) - allowed:
         raise OutingStateError("ROUTES_MARKET_STATE_INVALID")
     route_id = _local_id(raw.get("route_id"), "ROUTES_MARKET_STATE_INVALID")
@@ -993,6 +1369,10 @@ def _validate_walk_route(raw: Any) -> dict[str, Any]:
         "shared": shared,
         "created_at": _iso_text(raw.get("created_at")),
         "updated_at": _iso_text(raw.get("updated_at")),
+        "walk_state": _validate_walk_state(raw.get("walk_state"), place_ids),
+        "observations": _validate_walk_observations(
+            raw.get("observations"), place_ids, route_id
+        ),
     }
 
 
@@ -1156,17 +1536,36 @@ def apply_save_walk_route(
         target_caption = clean_caption if (caption_supplied or route_id is None) \
             else existing["caption"]
         target_shared = existing["shared"] if shared is None else shared
+        # Editing the stops invalidates any staged progress: the record must not keep
+        # claiming she walked to a stop that is no longer at that index.  Any other edit
+        # (title/caption/sharing/photo) keeps the real progress she already made.
+        target_walk_state = (
+            _default_walk_state()
+            if existing["place_ids"] != clean_places
+            else dict(existing["walk_state"])
+        )
+        # Changing the stops invalidates every note's "stop N of this route" claim too;
+        # title/caption/sharing/photo edits keep the real notes she already left.
+        target_observations = (
+            []
+            if existing["place_ids"] != clean_places
+            else list(existing["observations"])
+        )
         if (existing["title"] == clean_title
                 and existing["place_ids"] == clean_places
                 and existing["album_artifact_id"] == target_album
                 and existing["caption"] == target_caption
-                and existing["shared"] == target_shared):
+                and existing["shared"] == target_shared
+                and existing["walk_state"] == target_walk_state
+                and existing["observations"] == target_observations):
             return current, dict(existing), False
         existing["title"] = clean_title
         existing["place_ids"] = clean_places
         existing["album_artifact_id"] = target_album
         existing["caption"] = target_caption
         existing["shared"] = target_shared
+        existing["walk_state"] = target_walk_state
+        existing["observations"] = target_observations
         existing["updated_at"] = _iso_text(now_iso)
         return _bump_routes_market(current, now_iso), dict(existing), True
 
@@ -1182,6 +1581,8 @@ def apply_save_walk_route(
         "shared": False if shared is None else shared,
         "created_at": _iso_text(now_iso),
         "updated_at": _iso_text(now_iso),
+        "walk_state": _default_walk_state(),
+        "observations": [],
     }
     current["routes"].append(entry)
     return _bump_routes_market(current, now_iso), dict(entry), True
@@ -1200,6 +1601,197 @@ def apply_remove_walk_route(
         return current, False
     current["routes"] = kept
     return _bump_routes_market(current, now_iso), True
+
+
+def apply_record_saved_walk_stage(
+    state: Mapping[str, Any],
+    *,
+    route_id: str,
+    status: str,
+    reached_stop_index: int,
+    reached_place_ids: Optional[Iterable[Any]] = None,
+    caption: Optional[str] = None,
+    ended_reason: Optional[str] = None,
+    start_new_journey: bool = False,
+    now_iso: str,
+) -> tuple[dict[str, Any], dict[str, Any], bool]:
+    """Record the one stop she actually walked to on a saved route.
+
+    The owner refuses an out-of-range stage and never derives a progress step from a
+    clock or a restart: the caller must name the stop index that was really reached.
+    ``reached_place_ids`` (when supplied) must be exactly the route's own stop prefix,
+    so an unwalked later stop can never be smuggled into the progress record.
+
+    ``start_new_journey`` is the one explicit re-walk entry: it is only accepted when the
+    previous journey is already ``completed`` or ``ended``, archives that journey's real
+    outcome into ``last_journey`` (replacing any older one -- this is a bounded fact, not
+    a history), bumps ``journey_seq`` and clears live progress before the first stop of
+    the new trip is recorded.  It never runs on a read, a restart, or a clock rollover.
+    """
+
+    current = _validate_routes_market_state(dict(state))
+    clean_id = _local_id(route_id, "ROUTE_ID_INVALID")
+    route = next((r for r in current["routes"] if r["route_id"] == clean_id), None)
+    if route is None:
+        raise OutingStateError("WALK_ROUTE_NOT_FOUND")
+    clean_status = str(status or "").strip()
+    if clean_status not in WALK_STAGE_STATUSES:
+        raise OutingStateError("WALK_STAGE_STATUS_INVALID")
+    if isinstance(reached_stop_index, bool) or not isinstance(reached_stop_index, int):
+        raise OutingStateError("WALK_STAGE_STATUS_INVALID")
+    prefix = list(route["place_ids"][: reached_stop_index + 1])
+    if reached_place_ids is not None:
+        supplied = [str(item) for item in reached_place_ids]
+        if supplied != prefix:
+            raise OutingStateError("WALK_STAGE_STATUS_INVALID")
+    clean_caption = (
+        route["caption"] if caption is None
+        else _optional_text_field(caption, MAX_NOTE, "ROUTE_CAPTION_INVALID")
+    )
+    clean_reason: Optional[str] = None
+    if ended_reason is not None:
+        clean_reason = _text_field(ended_reason, MAX_WALK_STAGE_REASON, "WALK_STAGE_STATUS_INVALID")
+
+    existing = dict(route["walk_state"])
+    previous_journey_seq = int(existing.get("journey_seq") or 0)
+    previous_index = int(existing.get("reached_stop_index") or -1)
+    journey_seq = previous_journey_seq
+    last_journey = existing.get("last_journey")
+    if start_new_journey:
+        if existing.get("status") not in (WALK_STAGE_COMPLETED, WALK_STAGE_ENDED):
+            raise OutingStateError("WALK_STAGE_STATUS_INVALID")
+        if reached_stop_index < 0:
+            raise OutingStateError("WALK_STAGE_STATUS_INVALID")
+        # Archive the just-finished trip before starting the new one.  A turn-back and a
+        # full completion stay distinguishable facts, kept apart from today's progress.
+        last_journey = _validate_last_journey(
+            {key: existing.get(key) for key in WALK_JOURNEY_FIELDS},
+            route["place_ids"],
+        )
+        journey_seq = previous_journey_seq + 1
+        previous_index = -1
+    target = {
+        "status": clean_status,
+        "reached_stop_index": reached_stop_index,
+        "reached_place_ids": prefix,
+        "started_at": None if start_new_journey else existing.get("started_at"),
+        "last_reached_at": None if start_new_journey else existing.get("last_reached_at"),
+        "ended_at": None if start_new_journey else existing.get("ended_at"),
+        "ended_reason": None if start_new_journey else existing.get("ended_reason"),
+        "journey_seq": journey_seq,
+        "last_journey": last_journey,
+    }
+    if reached_stop_index >= 0 and target["started_at"] is None:
+        target["started_at"] = _iso_text(now_iso)
+    if reached_stop_index > previous_index:
+        target["last_reached_at"] = _iso_text(now_iso)
+    if clean_status == WALK_STAGE_ENDED:
+        target["ended_at"] = _iso_text(now_iso)
+        target["ended_reason"] = clean_reason or "changed_mind"
+    elif clean_status != WALK_STAGE_ENDED:
+        target["ended_at"] = None
+        target["ended_reason"] = None
+    target = _validate_walk_state(target, route["place_ids"])
+    changed = target != existing or (
+        clean_caption is not None and route["caption"] != clean_caption
+    )
+    if not changed:
+        return current, dict(route), False
+    route["walk_state"] = target
+    if clean_caption is not None:
+        route["caption"] = clean_caption
+    route["updated_at"] = _iso_text(now_iso)
+    return _bump_routes_market(current, now_iso), dict(route), True
+
+
+def apply_record_saved_walk_observation(
+    state: Mapping[str, Any],
+    *,
+    route_id: str,
+    journey_seq: int,
+    stop_index: int,
+    place_id: str,
+    text: Optional[str],
+    operation_key: str,
+    source: str = "text",
+    visit_id: Optional[str] = None,
+    now_iso: str,
+) -> tuple[dict[str, Any], dict[str, Any], bool]:
+    """Leave one concrete note at the stop she is actually standing at.
+
+    This is an explicit save, never a projection: reading a route, collecting candidates,
+    restarting, a clock rollover or a place name cannot create a note.  The note is only
+    accepted when the route's own persisted progress proves that *this* trip
+    (``journey_seq``) really reached *this* stop and that she has not moved on yet.  It
+    records the then-fact ``reached_at`` and the save time; it never stores the current
+    weather as if it had been observed earlier.
+
+    Notes are append-only facts, keyed by route + journey + stop + operation key, so a
+    later trip to the same stop leaves a new note instead of overwriting the first.  A
+    note is always ``kind == "text"``: text is never presented as a generated photo.
+    """
+
+    current = _validate_routes_market_state(dict(state))
+    clean_id = _local_id(route_id, "ROUTE_ID_INVALID")
+    route = next((r for r in current["routes"] if r["route_id"] == clean_id), None)
+    if route is None:
+        raise OutingStateError("WALK_ROUTE_NOT_FOUND")
+    clean_key = _operation_key(operation_key)
+    # Replay is a ledger hit even after she moved on: the same saved note is returned
+    # once and never appended a second time.
+    for existing in route["observations"]:
+        if existing["operation_key"] == clean_key:
+            return current, dict(existing), False
+
+    if isinstance(journey_seq, bool) or not isinstance(journey_seq, int):
+        raise OutingStateError("WALK_OBSERVATION_JOURNEY_INVALID", conflict=True)
+    walk = dict(route["walk_state"])
+    current_journey = int(walk.get("journey_seq") or 0)
+    if journey_seq != current_journey:
+        raise OutingStateError("WALK_OBSERVATION_STALE_JOURNEY", conflict=True)
+    status = str(walk.get("status") or "")
+    reached = int(walk.get("reached_stop_index") if walk.get("reached_stop_index") is not None else -1)
+    if status not in (WALK_STAGE_AT_STOP, WALK_STAGE_COMPLETED):
+        raise OutingStateError("WALK_OBSERVATION_STOP_NOT_REACHED", conflict=True)
+    if isinstance(stop_index, bool) or not isinstance(stop_index, int):
+        raise OutingStateError("WALK_OBSERVATION_STOP_INVALID", conflict=True)
+    if stop_index != reached or stop_index < 0:
+        raise OutingStateError("WALK_OBSERVATION_STOP_NOT_REACHED", conflict=True)
+    clean_place = _place_id(place_id)
+    if route["place_ids"][stop_index] != clean_place:
+        raise OutingStateError("WALK_OBSERVATION_STOP_MISMATCH", conflict=True)
+
+    clean_source = str(source or "").strip()
+    if clean_source not in WALK_OBSERVATION_SOURCES:
+        raise OutingStateError("WALK_OBSERVATION_SOURCE_INVALID")
+    clean_text = _text_field(
+        text, MAX_WALK_OBSERVATION_TEXT, "WALK_OBSERVATION_TEXT_INVALID"
+    )
+    clean_visit = (
+        None if visit_id is None else _local_id(visit_id, "WALK_OBSERVATION_VISIT_INVALID")
+    )
+    if len(route["observations"]) >= MAX_WALK_OBSERVATIONS:
+        raise OutingStateError("WALK_OBSERVATIONS_FULL", conflict=True)
+
+    observation = {
+        "observation_id": _stable_id(
+            "wobs", clean_id, str(journey_seq), str(stop_index), clean_key
+        ),
+        "route_id": clean_id,
+        "journey_seq": int(journey_seq),
+        "stop_index": int(stop_index),
+        "place_id": clean_place,
+        "kind": WALK_OBSERVATION_KIND,
+        "source": clean_source,
+        "text": clean_text,
+        "recorded_at": _iso_text(now_iso),
+        "reached_at": _iso_text(walk.get("last_reached_at")),
+        "visit_id": clean_visit,
+        "operation_key": clean_key,
+    }
+    route["observations"].append(observation)
+    route["updated_at"] = _iso_text(now_iso)
+    return _bump_routes_market(current, now_iso), dict(observation), True
 
 
 def apply_note_market_wish(
@@ -1347,6 +1939,32 @@ def routes_market_block(
                 "shared": route["shared"],
                 "created_at": route["created_at"],
                 "updated_at": route["updated_at"],
+                # Her own staged-walk progress: which stop she really reached, never the
+                # stops she has not walked to.  Partner view never exposes this field.
+                "walk_state": dict(route["walk_state"]),
+                # On-site notes are her private record.  Each carries the trip identity
+                # and stop it came from, so re-reading the route later names the exact
+                # walk/stop instead of blending every visit into one place note.
+                "observations": [
+                    {
+                        "observation_id": obs["observation_id"],
+                        "journey_seq": obs["journey_seq"],
+                        "stop_index": obs["stop_index"],
+                        "place_id": obs["place_id"],
+                        "stop_name": (
+                            places_by_id[obs["place_id"]]["name"]
+                            if isinstance(places_by_id.get(obs["place_id"]), Mapping)
+                            else obs["place_id"]
+                        ),
+                        "kind": obs["kind"],
+                        "source": obs["source"],
+                        "text": obs["text"],
+                        "recorded_at": obs["recorded_at"],
+                        "reached_at": obs["reached_at"],
+                        "visit_id": obs["visit_id"],
+                    }
+                    for obs in route["observations"]
+                ],
             })
         elif route["shared"]:
             stops_partner = []
@@ -1873,6 +2491,15 @@ __all__ = [
     "VERSION_NOT_DELIVERED",
     "VERSION_NOT_IN_ARTIFACT",
     "VERSION_UNREADABLE",
+    "WALK_STAGE_AT_STOP",
+    "WALK_STAGE_COMPLETED",
+    "WALK_STAGE_ENDED",
+    "WALK_STAGE_NOT_STARTED",
+    "WALK_STAGE_STATUSES",
+    "WALK_OBSERVATION_KIND",
+    "WALK_OBSERVATION_SOURCES",
+    "MAX_WALK_OBSERVATIONS",
+    "MAX_WALK_OBSERVATION_TEXT",
     "apply_archive_blueprint",
     "apply_bookmark_window_book",
     "apply_clear_partner_market_tip",
@@ -1880,6 +2507,8 @@ __all__ = [
     "apply_curate_exhibit",
     "apply_log_bench_visit",
     "apply_note_market_wish",
+    "apply_record_saved_walk_stage",
+    "apply_record_saved_walk_observation",
     "apply_remove_exhibit",
     "apply_remove_walk_route",
     "apply_save_walk_route",
@@ -1897,7 +2526,16 @@ __all__ = [
     "format_exhibit_projection",
     "gallery_blueprint_block",
     "gallery_blueprint_state_path",
+    "market_stall_quote",
     "market_stalls_for_date",
+    "market_sku_object_template",
+    "MARKET_SKU_HANDOFF_PLACE_ID",
+    "MARKET_SKU_HANDOFF_WINDOW",
+    "MARKET_SKU_OBJECT_TEMPLATES",
+    "MARKET_STALL_SOLD_OUT",
+    "MARKET_WISH_NOT_OPEN_TODAY",
+    "MARKET_WISH_QUOTE_SOURCE",
+    "market_stall_declared_stock",
     "read_bench_bookstore_state",
     "read_gallery_blueprint_state",
     "read_routes_market_state",

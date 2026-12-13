@@ -76,6 +76,20 @@ DOMAIN_BOUND_WORK_CLOSEOUT = "bound_work_closeout"
 DOMAIN_MANUSCRIPT_WORK = "manuscript_work"
 DOMAIN_CREATIVE_PROJECT = "creative_project"
 
+#: v0.4 everyday work: a work with at least three immutable versions has an older version that is
+#: **not** the one the automatic earlier-version context already supplies (that one is the head's
+#: immediate parent).  This source may therefore offer, next to the ordinary "continue this work"
+#: item, one offer that names a specific *non-adjacent* older version as the context for continuing
+#: the same work.  The offer carries the owner's own artifact id and version id -- never a title, a
+#: body or a number guessed from anything but that owner read -- and collecting it writes nothing.
+#: The bound is deliberately small: one deliberate offer per work and three per pass, so a workspace
+#: full of long histories cannot push a round over AG-1's candidate budget.
+MAX_REVISIT_OFFERS_PER_WORK = 1
+MAX_REVISIT_OFFERS_TOTAL = 3
+#: How much of the metadata-only history one offer may look at (the head, the head's parent and the
+#: versions just behind them).  Metadata only -- ``list_versions`` never returns a body.
+REVISIT_HISTORY_PAGE = 4
+
 
 def _signal_steps(
     *, domain: str, creative_intensive: Optional[bool],
@@ -230,6 +244,14 @@ class ArtifactContinuationSource(CandidateSourceAdapter):
         self.last_reserved_dedupe_skips: dict[str, str] = {}
         #: What the last discover()/refresh() refused for that reason, per artifact id (report only).
         self.last_paused_skip_reasons: dict[str, str] = {}
+        #: v0.4 everyday work: the *non-adjacent older version* offers the last pass emitted, keyed
+        #: by the candidate id they become.  Each entry is owner-read identity only (artifact id,
+        #: version id, version number, the head it was offered against); it holds no body text, so a
+        #: later reader -- the cycle, when it binds a committed Decision to what it chose -- can
+        #: verify the choice without this source ever carrying the version's prose.
+        self.last_revisit_items: dict[str, dict[str, Any]] = {}
+        #: Versions this pass refused to offer, per artifact id (report only).
+        self.last_revisit_skip_reasons: dict[str, str] = {}
         #: v0.4 research: artifacts the workspace calls material and this source therefore never
         #: offers as work, per artifact id (report only).
         self.last_material_skip_reasons: dict[str, str] = {}
@@ -402,6 +424,7 @@ class ArtifactContinuationSource(CandidateSourceAdapter):
         never create one, and it never hides an artifact opportunity.
         """
         self.last_extra_skip_reasons = {}
+        self.last_extra_items = {}
         provider = self.extra_opportunity_provider
         if provider is None:
             return []
@@ -452,6 +475,7 @@ class ArtifactContinuationSource(CandidateSourceAdapter):
                 "target_refs": targets,
                 "detail": {
                     "title": str(row.get("title") or "")[:120],
+                    "bounded_description": str(row.get("bounded_description") or "")[:160],
                     "kind": str(row.get("kind") or ""),
                     "extra": str(row.get("kind") or "EXTRA"),
                     "due_at": row.get("due_at"),
@@ -566,6 +590,8 @@ class ArtifactContinuationSource(CandidateSourceAdapter):
         self.last_closeout_skip_reasons = {}
         self.last_reserved_dedupe_skips = {}
         self.last_due_dedupe_skips = {}
+        self.last_revisit_items = {}
+        self.last_revisit_skip_reasons = {}
         extra_total = len(extra_items)
         reserved_targets: set[str] = set()
         reserved_refs: set[str] = set()
@@ -640,6 +666,12 @@ class ArtifactContinuationSource(CandidateSourceAdapter):
                     items.append(self._closeout_item_for(point, obs_iso))
                 continue
             items.append(self._item_for(point, obs_iso))
+            # v0.4 everyday work: the same work, offered a second way -- "continue it with *that*
+            # older version in front of me" instead of "continue it with whatever the automatic
+            # context happens to be".  It is bound to one owner-read version of this same artifact
+            # and is appended only where the ordinary continuation item was offered, so a work that
+            # a reserved slot or a due item already carries is not offered a second time.
+            items.extend(self._revisit_items_for(point, obs_iso))
             if closeout_offered:
                 # v0.4 C: the same object, offered as *wrapping up* rather than continuing.  A
                 # second item (not a second source and not a second owner) is what lets the
@@ -668,6 +700,148 @@ class ArtifactContinuationSource(CandidateSourceAdapter):
             "emitted": len(items),
             "rejected": 0,
         }
+
+    # -- v0.4 everyday work: one deliberately chosen older version ---------------------
+
+    @staticmethod
+    def revisit_candidate_id(artifact_id: Any, version_id: Any) -> str:
+        """The deterministic candidate id one *non-adjacent older version* offer becomes.
+
+        The cycle rebuilds this from the committed candidate to find the entry this source
+        recorded, so this is the one pure spelling of that identity instead of a second copy.
+        """
+
+        identity = (f"{SOURCE_PERSONAL_OPPORTUNITY}:revisit:"
+                    f"{str(artifact_id)}:{str(version_id)}")
+        return f"cand:{sha256_hex(identity)[:16]}"
+
+    def _revisit_items_for(
+        self, point: ArtifactResumePoint, obs_iso: str,
+    ) -> list[dict[str, Any]]:
+        """At most one "continue this work *with that older version*" item, or nothing.
+
+        The offer exists only when the work really has a version that is neither the head nor the
+        head's immediate parent -- the head's parent is what the ordinary earlier-version context
+        already supplies, so offering it again would be the same choice spelled twice.  Every id
+        comes from the owner's own metadata page (``list_versions`` returns no bodies), and any
+        failure answers "no offer": an unreachable owner, an unreadable page, a row of another
+        artifact or a missing version id can only withhold this opportunity, never invent it.
+        """
+
+        head_number = int(point.version_number or 0)
+        if head_number < 3:
+            return []
+        if self.reading_artifact_id and point.artifact_id == self.reading_artifact_id:
+            # A material is read, not written: there is no "continue this work" for it at all.
+            return []
+        if len(self.last_revisit_items) >= MAX_REVISIT_OFFERS_TOTAL:
+            return []
+        lister = getattr(self.port, "list_versions", None)
+        if not callable(lister):
+            return []
+        try:
+            page = lister(point.artifact_id, limit=REVISIT_HISTORY_PAGE)
+        except Exception:  # a failed read is reported, never guessed
+            self.last_revisit_skip_reasons[str(point.artifact_id)] = "HISTORY_READ_FAILED"
+            return []
+        entries = page.get("entries") if isinstance(page, Mapping) else page
+        rows: list[dict[str, Any]] = []
+        for row in (entries or []):
+            if not isinstance(row, Mapping):
+                continue
+            version_id = str(row.get("version_id") or "")
+            if not version_id:
+                continue
+            # Identity comes from the owner's own row: a version of another artifact, or one
+            # whose number cannot be read, is never offered through this work's name.
+            if self._bare_id(row.get("artifact_id")) not in ("", self._bare_id(point.artifact_id)):
+                continue
+            number = row.get("version_number")
+            if not isinstance(number, int) or isinstance(number, bool):
+                continue
+            if number >= head_number - 1 or number < 1:
+                continue
+            rows.append({"version_id": version_id, "version_number": number,
+                         "parent_version_id": row.get("parent_version_id"),
+                         "content_chars": row.get("content_chars")})
+        rows.sort(key=lambda item: -int(item["version_number"]))
+        out: list[dict[str, Any]] = []
+        for row in rows[:MAX_REVISIT_OFFERS_PER_WORK]:
+            item = self._revisit_item_for(point, row, obs_iso)
+            self.last_revisit_items[str(item["detail"]["candidate_id"])] = {
+                "artifact_id": point.artifact_id,
+                "version_id": row["version_id"],
+                "version_number": row["version_number"],
+                "source_ref": str(item["source_ref"]),
+                "version_ref": str(item["detail"]["revisit_version_ref"]),
+                "head_version_id": point.head_version_id,
+                "head_version_number": point.version_number,
+            }
+            out.append(item)
+        return out
+
+    def _revisit_item_for(
+        self, point: ArtifactResumePoint, row: Mapping[str, Any], obs_iso: str,
+    ) -> dict[str, Any]:
+        """One raw item that names *this* work and *that* older version, nothing else."""
+
+        bare = self._bare_id(point.artifact_id)
+        artifact_ref = f"artifact:{point.artifact_id}"
+        version_id = str(row["version_id"])
+        version_ref = f"artifactversion:{version_id}"
+        cand_id = self.revisit_candidate_id(point.artifact_id, version_id)
+        return {
+            "opportunity_id": f"opp:revisit:{bare}:{version_id}",
+            "subject_id": self.subject_id,
+            "source_ref": artifact_ref,
+            "source_kind": self.source_kind,
+            "availability": AVAILABILITY_OPEN,
+            "visibility": "PRIVATE",
+            "valid_from": obs_iso,
+            "valid_until": None,
+            #: The head this offer is made against: the work moving makes it stale exactly like the
+            #: ordinary continuation item, so "don't act on a stale read" keeps working.
+            "source_revision": int(point.version_number or 1),
+            "target_refs": [artifact_ref, version_ref],
+            "detail": {
+                "title": point.title,
+                "head_version_id": point.head_version_id,
+                "version_number": point.version_number,
+                "revisit": True,
+                "candidate_id": cand_id,
+                "revisit_version_id": version_id,
+                "revisit_version_number": int(row["version_number"]),
+                "revisit_version_ref": version_ref,
+                "revisit_parent_version_id": row.get("parent_version_id"),
+                "revisit_content_chars": row.get("content_chars"),
+            },
+        }
+
+    def _revisit_version_listed(self, artifact_id: Any, version_id: Any) -> Optional[bool]:
+        """Is that version still listed for that artifact?  ``None`` when it cannot be known.
+
+        Asked only for an offer that named a specific version: a page that no longer lists it, or
+        lists it under another artifact, means the pinned choice is gone.  A read that fails
+        answers "cannot tell" (``None``) and leaves the candidate alone -- the write path re-reads
+        the version through the owner and withholds it anyway.
+        """
+
+        lister = getattr(self.port, "list_versions", None)
+        if not callable(lister):
+            return None
+        try:
+            page = lister(artifact_id, limit=REVISIT_HISTORY_PAGE)
+        except Exception:
+            return None
+        entries = page.get("entries") if isinstance(page, Mapping) else page
+        wanted = str(version_id or "")
+        for row in (entries or []):
+            if not isinstance(row, Mapping):
+                continue
+            if str(row.get("version_id") or "") != wanted:
+                continue
+            return self._bare_id(row.get("artifact_id")) in ("", self._bare_id(artifact_id))
+        return False
 
     def _closeout_item_for(self, point: ArtifactResumePoint, obs_iso: str) -> dict[str, Any]:
         """The wrap-up item for one already-read work (W's plan owns everything after this)."""
@@ -804,6 +978,21 @@ class ArtifactContinuationSource(CandidateSourceAdapter):
         identity = f"{SOURCE_PERSONAL_OPPORTUNITY}:{source_ref}:v{int(revision)}"
         return f"cand:{sha256_hex(identity)[:16]}"
 
+    def describe_candidate(self, candidate: CandidateRecord) -> Optional[str]:
+        """Describe only the exact extra offer most recently discovered/refreshed.
+
+        This is display data, never a new candidate, document body or execution
+        permission. No provider re-read: selection uses the collected descriptor.
+        """
+        item = self.last_extra_items.get(candidate.source_ref)
+        if (not item or candidate.source_kind != self.source_kind
+                or candidate.availability_status != CANDIDATE_STATUS_OPEN
+                or item.get("source_revision") != candidate.source_revision
+                or item.get("target_refs") != candidate.target_refs):
+            return None
+        text = item.get("detail", {}).get("bounded_description")
+        return " ".join(text.split())[:160] if isinstance(text, str) and text.strip() else None
+
     def _extra_candidate(self, item: Mapping[str, Any], *, obs_iso: str,
                          snap_ref: str) -> CandidateRecord:
         """One candidate for a due item / project option (0 LLM, no second source kind)."""
@@ -875,6 +1064,7 @@ class ArtifactContinuationSource(CandidateSourceAdapter):
             # are untouched, byte for byte.
             detail = item.get("detail") if isinstance(item.get("detail"), Mapping) else {}
             closeout_target = str((detail or {}).get("closeout_target") or "")
+            revisit_version_id = str((detail or {}).get("revisit_version_id") or "")
             is_reading = bool(
                 (self.reading_artifact_id and artifact_id == self.reading_artifact_id)
                 or detail.get("reading_state")
@@ -884,11 +1074,18 @@ class ArtifactContinuationSource(CandidateSourceAdapter):
             elif closeout_target:
                 domain, creative_intensive = DOMAIN_BOUND_WORK_CLOSEOUT, True
             else:
+                # A deliberate older-version continuation is still *continuing this work*: same
+                # kind, same target namespace, same legal decisions.  What differs is the pinned
+                # context it names, which lives in its identity and its version target ref.
                 domain, creative_intensive = DOMAIN_BOUND_WORK_CONTINUATION, True
             if closeout_target:
                 cand_id = f"cand:{sha256_hex(f'{self.source_kind}:closeout:{artifact_id}:v{revision}')[:16]}"
                 sem_id = (f"semcand:{sha256_hex(f'{GLOBAL_SUBJECT_ID}:{self.source_kind}:closeout:{artifact_id}')[:16]}")
                 idem_key = f"idem_cand:closeout:{artifact_id}:v{revision}"
+            elif revisit_version_id:
+                cand_id = self.revisit_candidate_id(artifact_id, revisit_version_id)
+                sem_id = (f"semcand:{sha256_hex(f'{GLOBAL_SUBJECT_ID}:{self.source_kind}:revisit:{artifact_id}')[:16]}")
+                idem_key = f"idem_cand:revisit:{artifact_id}:{revisit_version_id}"
             else:
                 cand_id = f"cand:{sha256_hex(f'{self.source_kind}:{artifact_id}:v{revision}')[:16]}"
                 sem_id = f"semcand:{sha256_hex(f'{GLOBAL_SUBJECT_ID}:{self.source_kind}:{artifact_id}')[:16]}"
@@ -1040,9 +1237,26 @@ class ArtifactContinuationSource(CandidateSourceAdapter):
             return self.invalidate(candidate, reason_code="PAUSED_TARGET_REQUIRES_RESUME",
                                    observed_at=obs_iso, new_status=CANDIDATE_STATUS_WITHDRAWN)
         if int(point.version_number or 0) != int(candidate.source_revision):
-            # The work moved since this candidate was built: it is stale, not wrong.
+            # The work moved since this candidate was built: it is stale, not wrong.  This covers
+            # the deliberate older-version offer too -- it was made against one head, and a newer
+            # head means the choice has to be made again rather than reused silently.
             return self.invalidate(candidate, reason_code="ARTIFACT_HEAD_ADVANCED",
                                    observed_at=obs_iso, new_status=CANDIDATE_STATUS_STALE)
+        pinned = [str(ref) for ref in (candidate.target_refs or [])
+                  if str(ref).startswith("artifactversion:")]
+        if pinned:
+            pinned_version = pinned[-1].split(":", 1)[1] if ":" in pinned[-1] else ""
+            if (pinned_version
+                    and str(candidate.candidate_id or "")
+                    == self.revisit_candidate_id(artifact_id, pinned_version)):
+                listed = self._revisit_version_listed(artifact_id, pinned_version)
+                if listed is False:
+                    # The pinned version is no longer part of this artifact's history: the choice
+                    # it spells cannot be honoured, so the offer is withdrawn, not refreshed.
+                    return self.invalidate(candidate,
+                                           reason_code="REVISIT_VERSION_UNAVAILABLE",
+                                           observed_at=obs_iso,
+                                           new_status=CANDIDATE_STATUS_WITHDRAWN)
         if self.reading_artifact_id and artifact_id == self.reading_artifact_id:
             # rc1-C: for the reading material the *progress*, not only the material, decides
             # whether this candidate still describes the offer that was made.  A private-items

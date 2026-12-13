@@ -67,6 +67,11 @@ VISIBILITIES: frozenset[str] = frozenset({"private", "shared"})
 QUESTION_STATUSES: frozenset[str] = frozenset({"open", "answered", "faded"})
 RESOLUTIONS: frozenset[str] = frozenset({"still_curious", "answered_now", "let_fade"})
 IDIOM_STATUSES: frozenset[str] = frozenset({"proposed", "confirmed", "faded"})
+#: Ch.50 §二：同一个说法的含义可以慢慢改，但改意必须由另一方确认才生效。
+#: 待确认期间旧含义仍是唯一有效含义，投影里新旧绝不并列成事实。
+IDIOM_PENDING_NOTE = "改意尚未确认：现在仍按原意理解，不要当成新的共同约定"
+#: 已生效的改意与已被撤回/拒绝的改意各自保留有限历史，旧含义仍可回看。
+MAX_IDIOM_MEANING_HISTORY = 16
 SPARK_FAMILIARITY: frozenset[str] = frozenset({"new", "tried_once", "familiar"})
 SPARK_CRAFT_FIT: frozenset[str] = frozenset({"awkward", "workable", "steady"})
 SPARK_MOOD_PULL: frozenset[str] = frozenset({"low", "curious", "eager"})
@@ -171,6 +176,11 @@ PARTNER_ALLOWED_ACTIONS: frozenset[str] = frozenset({
     "propose_shared_idiom",
     "confirm_shared_idiom",
     "fade_shared_idiom",
+    # Ch.50 §二：双方都能提议改意、另一方确认才生效，任一时刻也能保持原意
+    # （提议者撤回，或另一方不接受）。两边都是这条说法的参与者，故不是主体专属。
+    "propose_idiom_revision",
+    "confirm_idiom_revision",
+    "keep_idiom_meaning",
     "partner_add_divergent_notice",
 })
 
@@ -677,6 +687,51 @@ def _idiom_gate(row: Mapping[str, Any], *, actor_side: str, now_iso: Optional[st
     )
 
 
+def _pending_idiom_revision(row: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """Return the not-yet-confirmed meaning change, or ``None``.
+
+    A pending change is never the effective meaning: until the *other* side
+    confirms it, ``meaning_cn`` stays the only agreed meaning.
+    """
+
+    pending = row.get("pending_revision")
+    return dict(pending) if isinstance(pending, Mapping) else None
+
+
+def _idiom_projection_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Copy one idiom row and make the meaning that is actually in effect explicit.
+
+    ``effective_meaning_cn`` / ``meaning_in_effect`` describe the agreement that
+    holds now.  A pending change is carried in separate keys and is always marked
+    ``pending_meaning_in_effect == False``, so a reader can never mistake the two
+    for simultaneous facts.
+    """
+
+    hit = copy.deepcopy(dict(row))
+    status = str(hit.get("status") or "")
+    hit["effective_meaning_cn"] = str(hit.get("meaning_cn") or "")
+    hit["meaning_in_effect"] = status == "confirmed"
+    pending = _pending_idiom_revision(hit)
+    hit["pending_meaning_in_effect"] = False
+    if pending is not None:
+        hit["pending_meaning_cn"] = str(pending.get("meaning_cn") or "")
+        hit["pending_meaning_note_cn"] = IDIOM_PENDING_NOTE
+        hit["pending_revision_by"] = str(pending.get("proposed_by") or "")
+        hit["pending_revision_since"] = str(pending.get("proposed_at") or "")
+    else:
+        hit["pending_meaning_cn"] = None
+    history = hit.get("meaning_history")
+    hit["superseded_meanings"] = [
+        {
+            "meaning_cn": str(item.get("meaning_cn") or ""),
+            "superseded_at": item.get("superseded_at"),
+        }
+        for item in (history if isinstance(history, list) else [])
+        if isinstance(item, Mapping)
+    ]
+    return hit
+
+
 def _frozen_original_fact_conflict(
     existing_row: Mapping[str, Any], candidate_row: Mapping[str, Any]
 ) -> bool:
@@ -760,7 +815,7 @@ def _project_state(
     questions = _rows(state, "future_self_questions") if subject else _partner_visible_rows(
         state, "future_self_questions", now_iso=observed_at
     )
-    idioms = _rows(state, "shared_idioms")
+    idioms = [_idiom_projection_row(row) for row in _rows(state, "shared_idioms")]
     reinterpretations = _rows(state, "memory_reinterpretations") if subject else _partner_visible_rows(
         state, "memory_reinterpretations", now_iso=observed_at
     )
@@ -1068,6 +1123,19 @@ def match_situational_echoes_zero_write(
         if _mentions(text_norm, row.get("phrase")):
             hit = copy.deepcopy(row)
             hit["obligation_free_note_cn"] = OBLIGATION_FREE_NOTE
+            # Ch.50 §二：实际出现该词时只解释当前有效的约定。``meaning_cn`` 永远是
+            # 已确认的那个含义；待确认的改意单独放在 ``pending_meaning_*`` 里并显式
+            # ``pending_meaning_in_effect=False``。``meaning`` / ``origin`` 是既有
+            # 聊天上下文桥读取的显示键，只映射到当前有效含义与原出处。
+            hit["effective_meaning_cn"] = str(row.get("meaning_cn") or "")
+            hit["meaning"] = hit["effective_meaning_cn"]
+            hit["origin"] = str(row.get("origin_summary_cn") or "")
+            pending = _pending_idiom_revision(row)
+            hit["pending_meaning_in_effect"] = False
+            if pending is not None:
+                hit["pending_meaning_cn"] = str(pending.get("meaning_cn") or "")
+                hit["pending_meaning_note_cn"] = IDIOM_PENDING_NOTE
+                hit["pending_revision_by"] = str(pending.get("proposed_by") or "")
             matched_idioms.append(hit)
 
     matched_questions: list[dict[str, Any]] = []
@@ -1438,6 +1506,165 @@ def _handle_fade_shared_idiom(
     row = _find_row(state, "shared_idioms", "idiom_id", idiom_id, not_found_code="IDIOM_NOT_FOUND")
     row["status"] = "faded"
     row["faded_at"] = obs_iso
+    # 说法整体淡出时，任何未确认的改意也一起放下；旧含义不会被悄悄改写。
+    row["pending_revision"] = None
+
+
+def _handle_propose_idiom_revision(
+    state: dict[str, Any], payload: Mapping[str, Any], actor_side: str, obs_iso: str
+) -> None:
+    """Suggest a new meaning for an already agreed phrase (does not take effect yet)."""
+
+    idiom_id = _require_str(payload.get("idiom_id"), "idiom_id", min_len=1, max_len=64)
+    meaning_cn = _require_str(payload.get("meaning_cn"), "meaning_cn", min_len=2, max_len=120)
+    origin_summary_cn = _optional_str(
+        payload.get("origin_summary_cn"), "origin_summary_cn", max_len=140
+    )
+    note_cn = _optional_str(payload.get("note_cn"), "note_cn", max_len=140)
+
+    row = _find_row(state, "shared_idioms", "idiom_id", idiom_id, not_found_code="IDIOM_NOT_FOUND")
+    status = str(row.get("status") or "")
+    if status == "faded":
+        raise V08ConflictError("IDIOM_FADED", "A faded idiom cannot take a meaning change")
+    if status != "confirmed":
+        raise V08ConflictError(
+            "IDIOM_NOT_CONFIRMED",
+            "The phrase itself is not mutually confirmed yet; confirm or withdraw it first",
+        )
+    if meaning_cn == str(row.get("meaning_cn") or "").strip():
+        raise V08ConflictError(
+            "IDIOM_MEANING_UNCHANGED",
+            "The proposed meaning is identical to the meaning in effect",
+        )
+    pending = _pending_idiom_revision(row)
+    if pending is not None and str(pending.get("proposed_by") or "") != actor_side:
+        # 一次只允许一个待确认改意：另一方必须先确认或保持原意，不能让两版并列待定。
+        raise V08ConflictError(
+            "PENDING_IDIOM_REVISION_EXISTS",
+            "The other side already has a pending meaning change; confirm or keep the original first",
+        )
+
+    row["pending_revision"] = {
+        "revision_id": _allocate_id(state, "idiomrev", idiom_id, meaning_cn, obs_iso),
+        "meaning_cn": meaning_cn,
+        "origin_summary_cn": origin_summary_cn or str(row.get("origin_summary_cn") or ""),
+        "note_cn": note_cn,
+        "proposed_by": actor_side,
+        "proposed_at": obs_iso,
+    }
+    _refresh_envelope(
+        row,
+        author_side=str(row.get("proposed_by") or "subject"),
+        visibility="shared",
+        source_refs=(row.get("origin_ref"),) if row.get("origin_ref") else (),
+    )
+
+
+def _handle_confirm_idiom_revision(
+    state: dict[str, Any], payload: Mapping[str, Any], actor_side: str, obs_iso: str
+) -> None:
+    """The other side agrees: the new meaning becomes the only meaning in effect."""
+
+    idiom_id = _require_str(payload.get("idiom_id"), "idiom_id", min_len=1, max_len=64)
+    row = _find_row(state, "shared_idioms", "idiom_id", idiom_id, not_found_code="IDIOM_NOT_FOUND")
+    if str(row.get("status") or "") == "faded":
+        raise V08ConflictError("IDIOM_FADED", "A faded idiom cannot take a meaning change")
+    pending = _pending_idiom_revision(row)
+    if pending is None:
+        raise V08ConflictError(
+            "NO_PENDING_IDIOM_REVISION", "There is no pending meaning change to confirm"
+        )
+    if str(pending.get("proposed_by") or "") == actor_side:
+        raise V08ConflictError(
+            "SELF_CONFIRM_FORBIDDEN",
+            "The side that proposed a meaning change cannot confirm it; the other side must confirm",
+        )
+
+    old_meaning = str(row.get("meaning_cn") or "")
+    new_meaning = str(pending.get("meaning_cn") or "")
+    revision_id = str(pending.get("revision_id") or "")
+
+    history = row.get("meaning_history")
+    history = list(history) if isinstance(history, list) else []
+    history.append({
+        "meaning_cn": old_meaning,
+        "origin_summary_cn": str(row.get("origin_summary_cn") or ""),
+        "superseded_at": obs_iso,
+        "replaced_by_revision_id": revision_id,
+    })
+    row["meaning_history"] = history[-MAX_IDIOM_MEANING_HISTORY:]
+
+    revisions = row.get("meaning_revisions")
+    revisions = list(revisions) if isinstance(revisions, list) else []
+    revisions.append({
+        "revision_id": revision_id,
+        "meaning_cn": new_meaning,
+        "origin_summary_cn": str(pending.get("origin_summary_cn") or ""),
+        "note_cn": str(pending.get("note_cn") or ""),
+        "proposed_by": str(pending.get("proposed_by") or ""),
+        "proposed_at": str(pending.get("proposed_at") or ""),
+        "confirmed_by": actor_side,
+        "confirmed_at": obs_iso,
+    })
+    row["meaning_revisions"] = revisions[-MAX_IDIOM_MEANING_HISTORY:]
+
+    row["meaning_cn"] = new_meaning
+    if str(pending.get("origin_summary_cn") or "").strip():
+        row["origin_summary_cn"] = str(pending["origin_summary_cn"]).strip()
+    row["confirmed_by"] = actor_side
+    row["confirmed_at"] = obs_iso
+    row["pending_revision"] = None
+    row["last_meaning_change_at"] = obs_iso
+    compact_cue = _build_compact_cue(str(row.get("phrase") or ""), new_meaning)
+    row["compact_cue"] = compact_cue
+    row["compact_bytes"] = len(compact_cue.encode("utf-8"))
+    _refresh_envelope(
+        row,
+        author_side=str(row.get("proposed_by") or "subject"),
+        visibility="shared",
+        source_refs=(row.get("origin_ref"),) if row.get("origin_ref") else (),
+    )
+
+
+def _handle_keep_idiom_meaning(
+    state: dict[str, Any], payload: Mapping[str, Any], actor_side: str, obs_iso: str
+) -> None:
+    """Keep the original meaning: proposer withdraws, or the other side declines."""
+
+    idiom_id = _require_str(payload.get("idiom_id"), "idiom_id", min_len=1, max_len=64)
+    note_cn = _optional_str(payload.get("note_cn"), "note_cn", max_len=140)
+    row = _find_row(state, "shared_idioms", "idiom_id", idiom_id, not_found_code="IDIOM_NOT_FOUND")
+    pending = _pending_idiom_revision(row)
+    if pending is None:
+        raise V08ConflictError(
+            "NO_PENDING_IDIOM_REVISION", "There is no pending meaning change to withdraw or decline"
+        )
+
+    proposer = str(pending.get("proposed_by") or "")
+    kept = row.get("kept_revisions")
+    kept = list(kept) if isinstance(kept, list) else []
+    kept.append({
+        "revision_id": str(pending.get("revision_id") or ""),
+        "meaning_cn": str(pending.get("meaning_cn") or ""),
+        "proposed_by": proposer,
+        "proposed_at": str(pending.get("proposed_at") or ""),
+        "kept_by": actor_side,
+        "kept_at": obs_iso,
+        "decision": (
+            "declined_by_other_side" if proposer != actor_side else "withdrawn_by_proposer"
+        ),
+        "kept_meaning_cn": str(row.get("meaning_cn") or ""),
+        "reason_cn": note_cn,
+    })
+    row["kept_revisions"] = kept[-MAX_IDIOM_MEANING_HISTORY:]
+    row["pending_revision"] = None
+    row["meaning_kept_at"] = obs_iso
+    _refresh_envelope(
+        row,
+        author_side=str(row.get("proposed_by") or "subject"),
+        visibility="shared",
+        source_refs=(row.get("origin_ref"),) if row.get("origin_ref") else (),
+    )
 
 
 def _handle_record_memory_reinterpretation(
@@ -2122,6 +2349,9 @@ _ACTION_HANDLERS = {
     "propose_shared_idiom": _handle_propose_shared_idiom,
     "confirm_shared_idiom": _handle_confirm_shared_idiom,
     "fade_shared_idiom": _handle_fade_shared_idiom,
+    "propose_idiom_revision": _handle_propose_idiom_revision,
+    "confirm_idiom_revision": _handle_confirm_idiom_revision,
+    "keep_idiom_meaning": _handle_keep_idiom_meaning,
     "record_memory_reinterpretation": _handle_record_memory_reinterpretation,
     "share_memory_reinterpretation": _handle_share_memory_reinterpretation,
     "record_cross_domain_spark": _handle_record_cross_domain_spark,

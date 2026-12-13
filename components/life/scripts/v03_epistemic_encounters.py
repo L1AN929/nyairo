@@ -19,6 +19,11 @@
    - 只有显式 ``verified_in_person=True`` 且给出实地说明才算亲眼所见；
    - 顺手帮忙（``suggested``）与真实委托（``adopted``）分开记。
 
+4. ``project_concern_driven_attention_zero_write``（第 23 章 §一）：当下关切改变「同一处先注意到
+   什么」。候选有三个来源——**遇见条目**、**伴侣递来的材料**、以及**当前处所可见线索**
+   （后者只读复用 ``attention_view_projector.build_attention_view``，只含此刻真的在房间里的
+   容器外观 / 台面物件 / 手上物件 / 材料面，关着上锁的抽屉内部与跨房间物件一律不进候选）。
+
 红线保证：全程零外部大模型调用（``llm_calls == 0``）；读视图与背景摘要 100% 零磁盘写入。
 """
 
@@ -494,6 +499,64 @@ def _gather_active_concerns(root: Path | str, explicit: Sequence[str] | None) ->
     return out
 
 
+def _scene_readable_cues(root: Path | str) -> list[dict[str, Any]]:
+    """当前处所真的看得见的线索（只读复用注意投影器，零写盘）。
+
+    * 房间状态文件不存在（或是指向别处的符号链接）时返回 ``[]``：绝不用
+      ``default_attention_stance_containment_state()`` 的默认书桌场景冒充此刻的房间；
+    * 投影上限调高到 ``max_visible_cues=64``，让排序发生在**全部当前可见线索**上，
+      而不是先被投影器截到前 6 条；
+    * 投影器坏了就静默退化为空：读接口永远不该因为注意力线索而 500。
+    """
+
+    root_path = Path(root)
+    stance_path = root_path / "life" / "attention_stance_containment.json"
+    try:
+        if stance_path.is_symlink() or not stance_path.is_file():
+            return []
+    except OSError:
+        return []
+
+    try:
+        try:  # package import (``components.life.scripts``)
+            from . import attention_view_projector as _attn
+        except ImportError:  # pragma: no cover - flat ``components/life/scripts`` import path
+            import attention_view_projector as _attn  # type: ignore[no-redef]
+
+        view = _attn.build_attention_view(
+            root_path,
+            limits={"max_concerns": 0, "max_current_views": 0, "max_visible_cues": 64},
+        )
+        visible_cues = view.get("visible_cues")
+    except Exception:  # noqa: BLE001 - a broken projector degrades to "nothing seen"
+        return []
+    if not isinstance(visible_cues, list):
+        return []
+
+    out: list[dict[str, Any]] = []
+    for cue in visible_cues:
+        if not isinstance(cue, Mapping):
+            continue
+        ref = str(cue.get("ref") or "")
+        title_cn = str(cue.get("title") or cue.get("label") or "")
+        if not ref or not title_cn:
+            continue
+        # A material face with page numbers withheld is only seen as a surface;
+        # nothing on its unread inside is claimed as observed.
+        row: dict[str, Any] = {
+            "ref": ref,
+            "title_cn": title_cn,
+            "cue_kind": str(cue.get("cue_kind") or ""),
+            "place_id": cue.get("place_id"),
+            "observed_scope": "surface_only" if cue.get("unread_pages_withheld") else "visible_now",
+        }
+        for key in ("obtained_pages", "open_state", "interior_visible", "held_in_hand"):
+            if key in cue:
+                row[key] = copy.deepcopy(cue[key])
+        out.append(row)
+    return out
+
+
 def project_concern_driven_attention_zero_write(
     root: Path | str,
     *,
@@ -509,7 +572,13 @@ def project_concern_driven_attention_zero_write(
       翻看封在信封里的 ``excerpt_cn``（Ch.23/30 §3：整份文件在磁盘上不等于全文可先搜）；
     * ``WITHDRAWN`` 的材料整条跳过，绝不参与匹配；
     * 关切来源：显式传入的 ``concerns``、v08 ``open`` 问题与未淡掉的方向、
-      以及 ``QUESTION_DRIVEN_REVISIT`` 阶段的 ``active_question_cn``。
+      以及 ``QUESTION_DRIVEN_REVISIT`` 阶段的 ``active_question_cn``；
+    * 第三个来源是**当前处所可见线索**（``source_kind="visible_cue"``）：由
+      ``attention_view_projector.build_attention_view`` 给出此刻房间里真的看得见的
+      容器外观 / 台面物件 / 手上物件 / 材料面，本透镜只做排序，不改它们的可见性；
+    * 每条 cue 带 ``observed_scope``（``pages_read`` / ``body_read`` /
+      ``surface_only`` / ``visible_now``）——被排到前面不等于被读过，未见页因此绝不
+      写进 ``seen_pages``。
     """
 
     try:
@@ -548,6 +617,13 @@ def project_concern_driven_attention_zero_write(
             "source_kind": "encounter",
             "fields": [str(field) for field in visible_fields if field],
             "sealed": False,
+            "observed": {
+                # Only the pages actually turned are claimed as read; the rest stay withheld.
+                "observed_scope": "pages_read",
+                "seen_pages": [int(p) for p in (row.get("seen_pages") or [])],
+                "total_pages": int(row.get("total_pages") or 0),
+                "unseen_pages_withheld": True,
+            },
         })
         # Authorization already happened above: the lens belongs to the subject,
         # so the shared ranker is fed an already-authorized (shared) copy.
@@ -571,13 +647,22 @@ def project_concern_driven_attention_zero_write(
             # Only after a real open / use may the body text inform attention.
             visible_fields.append(row.get("excerpt_cn"))
         key = len(candidates)
+        body_read = bool(gate["allowed_body"])
         candidates.append({
             "key": key,
             "ref": str(row.get("material_id") or ""),
             "title_cn": str(row.get("title_cn") or ""),
             "source_kind": "shared_material",
             "fields": [str(field) for field in visible_fields if field],
-            "sealed": not gate["allowed_body"],
+            "sealed": not body_read,
+            "observed": (
+                {
+                    "observed_scope": "body_read",
+                    "opened_pages": [int(p) for p in (row.get("opened_pages") or [])],
+                }
+                if body_read
+                else {"observed_scope": "surface_only"}
+            ),
         })
         if gate["allowed_body"]:
             ranking_rows.append({
@@ -589,6 +674,33 @@ def project_concern_driven_attention_zero_write(
             })
         # A sealed row is deliberately absent from ranking_rows: only its title /
         # topic metadata may be compared locally; the sealed body is never ranked.
+
+    for scene_cue in _scene_readable_cues(root):
+        # Authorization already happened inside the attention projector: it only
+        # yields what is visible from this room right now (closed drawers and
+        # other rooms are gone before this loop ever sees them).
+        key = len(candidates)
+        observed = {
+            name: value
+            for name, value in scene_cue.items()
+            if name not in ("ref", "title_cn")
+        }
+        candidates.append({
+            "key": key,
+            "ref": scene_cue["ref"],
+            "title_cn": scene_cue["title_cn"],
+            "source_kind": "visible_cue",
+            "fields": [scene_cue["title_cn"]],
+            "sealed": False,
+            "observed": observed,
+        })
+        ranking_rows.append({
+            "_lens_key": key,
+            "author_side": "subject",
+            "visibility": "shared",
+            "status": "",
+            "_lens_text": scene_cue["title_cn"],
+        })
 
     hit_pairs: set[tuple[int, int]] = set()
     for concern_index, (orig, norm) in enumerate(norm_concerns):
@@ -630,6 +742,9 @@ def project_concern_driven_attention_zero_write(
                 "source_kind": candidate["source_kind"],
                 "matched_concern_cn": matched_concern_cn,
                 "overlap_score": score,
+                # Distinguishes "ranked as a candidate" from "really seen / really read":
+                # ordering never widens what was observed and never touches any state.
+                **candidate["observed"],
             },
         ))
 

@@ -69,6 +69,22 @@ from urllib.parse import quote, unquote
 #: The target namespace this module owns.  Every other prefix is somebody else's.
 BODY_ACTION_REF_PREFIX = "bodyact:"
 
+#: An optional *seat binding* on a POSE/REST target that was chosen at a real seat:
+#:
+#:     bodyact:pose:seated:south;seat=bench_park;place=park
+#:     bodyact:rest:start:rest;seat=bench_park;place=park
+#:
+#: A target without the suffix keeps its old, generic meaning: the World owner alone
+#: decides whether the pose/rest is legal there.  A seat-bound target additionally names
+#: the chair and the place it was chosen for, so the execution boundary can re-check both
+#: against the current world *before* any pose/recovery change.  The binding is part of
+#: the target's identity (and therefore of the step idempotency key), never a guess.
+SEAT_BINDING_SEPARATOR = ";"
+SEAT_PARAM_OBJECT = "seat_object_id"
+SEAT_PARAM_PLACE = "seat_place_id"
+_SEAT_BINDING_FIELDS = (("seat", SEAT_PARAM_OBJECT), ("place", SEAT_PARAM_PLACE))
+_SEAT_BINDING_MAX = 128
+
 POSE_VERB = "POSE"
 REST_VERB = "REST"
 #: Explicit virtual facility use (only an opt-in lived-needs instance exposes it).
@@ -138,8 +154,39 @@ def is_body_action_target(ref: Any) -> bool:
     return str(ref or "").strip().startswith(BODY_ACTION_REF_PREFIX)
 
 
-def encode_pose_target(pose: str, orientation: str) -> str:
-    """``bodyact:pose:<pose>:<orientation>`` -- both parameters, always both."""
+def _seat_binding_suffix(
+    seat_object_id: Any = None, seat_place_id: Any = None
+) -> str:
+    """The optional ``;seat=<id>;place=<id>`` suffix -- both or neither."""
+
+    object_text = str(seat_object_id or "").strip()
+    place_text = str(seat_place_id or "").strip()
+    if not object_text and not place_text:
+        return ""
+    if not object_text or not place_text:
+        raise BodyActionTargetError(
+            "a seat binding needs both seat_object_id and seat_place_id "
+            "(got %r, %r)" % (seat_object_id, seat_place_id))
+    if len(object_text) > _SEAT_BINDING_MAX or len(place_text) > _SEAT_BINDING_MAX:
+        raise BodyActionTargetError(
+            "seat binding values must be at most %d characters" % _SEAT_BINDING_MAX)
+    return "%sseat=%s%splace=%s" % (
+        SEAT_BINDING_SEPARATOR, quote(object_text, safe=""),
+        SEAT_BINDING_SEPARATOR, quote(place_text, safe=""))
+
+
+def encode_pose_target(
+    pose: str,
+    orientation: str,
+    *,
+    seat_object_id: Any = None,
+    seat_place_id: Any = None,
+) -> str:
+    """``bodyact:pose:<pose>:<orientation>`` -- both parameters, always both.
+
+    A caller that chose this pose *at a real seat* may append the seat binding; a
+    generic caller (no seat) keeps exactly the old four-field target.
+    """
 
     pose_text = str(pose or "").strip()
     orientation_text = str(orientation or "").strip()
@@ -150,11 +197,18 @@ def encode_pose_target(pose: str, orientation: str) -> str:
         raise BodyActionTargetError(
             "orientation must be one of %s (got %r)"
             % (list(ORIENTATIONS), orientation_text))
-    return "%s%s:%s:%s" % (BODY_ACTION_REF_PREFIX, POSE_ACTION, pose_text,
-                           orientation_text)
+    return "%s%s:%s:%s%s" % (
+        BODY_ACTION_REF_PREFIX, POSE_ACTION, pose_text, orientation_text,
+        _seat_binding_suffix(seat_object_id, seat_place_id))
 
 
-def encode_rest_target(state: str, mode: str = "rest") -> str:
+def encode_rest_target(
+    state: str,
+    mode: str = "rest",
+    *,
+    seat_object_id: Any = None,
+    seat_place_id: Any = None,
+) -> str:
     """``bodyact:rest:<start|stop>:<rest|sleep_like>`` -- both parameters, always both.
 
     ``sleep_like`` is admitted with ``start`` only: the Resolver itself refuses a mode
@@ -174,7 +228,9 @@ def encode_rest_target(state: str, mode: str = "rest") -> str:
         raise BodyActionTargetError(
             "rest mode %r is only accepted with state=start (got state=%r)"
             % (mode_text, state_text))
-    return "%s%s:%s:%s" % (BODY_ACTION_REF_PREFIX, REST_ACTION, state_text, mode_text)
+    return "%s%s:%s:%s%s" % (
+        BODY_ACTION_REF_PREFIX, REST_ACTION, state_text, mode_text,
+        _seat_binding_suffix(seat_object_id, seat_place_id))
 
 
 def encode_toilet_target(facility_id: str) -> str:
@@ -186,6 +242,61 @@ def encode_toilet_target(facility_id: str) -> str:
             "facility_id must be bounded non-empty text (got %r)" % (facility_text,))
     return "%s%s:%s:%s" % (BODY_ACTION_REF_PREFIX, TOILET_ACTION, TOILET_USE,
                            quote(facility_text, safe=""))
+
+
+def parse_seat_binding(ref: Any) -> Optional[dict[str, str]]:
+    """The seat binding carried by a target, or ``None`` for a generic target.
+
+    Raises :class:`BodyActionTargetError` for a malformed suffix (an empty segment,
+    an unknown key, a duplicate, or half a binding).  The two keys are exactly
+    ``seat_object_id`` and ``seat_place_id``; nothing else is guessed.
+    """
+
+    text = str(ref or "").strip()
+    if not text.startswith(BODY_ACTION_REF_PREFIX):
+        return None
+    _base, separator, raw_binding = text.partition(SEAT_BINDING_SEPARATOR)
+    if not separator:
+        return None
+    values: dict[str, str] = {}
+    for part in raw_binding.split(SEAT_BINDING_SEPARATOR):
+        if not part:
+            raise BodyActionTargetError(
+                "%r: a seat binding has an empty segment" % (text,))
+        key, equals, raw_value = part.partition("=")
+        if not equals:
+            raise BodyActionTargetError(
+                "%r: seat binding segment %r is not key=value" % (text, part))
+        names = dict(_SEAT_BINDING_FIELDS)
+        if key not in names:
+            raise BodyActionTargetError(
+                "%r: unknown seat binding key %r (admitted: %s)"
+                % (text, key, [name for name, _param in _SEAT_BINDING_FIELDS]))
+        param = names[key]
+        if param in values:
+            raise BodyActionTargetError(
+                "%r: seat binding key %r appears twice" % (text, key))
+        decoded = unquote(raw_value).strip()
+        if not decoded or len(decoded) > _SEAT_BINDING_MAX:
+            raise BodyActionTargetError(
+                "%r: seat binding value for %r must be bounded non-empty text"
+                % (text, key))
+        values[param] = decoded
+    missing = [param for _name, param in _SEAT_BINDING_FIELDS if param not in values]
+    if missing:
+        raise BodyActionTargetError(
+            "%r: seat binding is incomplete, missing %s" % (text, missing))
+    return values
+
+
+def _with_seat_binding(
+    params: dict[str, Any], binding: Optional[dict[str, str]]
+) -> dict[str, Any]:
+    if binding is None:
+        return params
+    merged = dict(params)
+    merged.update(binding)
+    return merged
 
 
 def parse_body_action_target(ref: Any) -> Optional[dict[str, Any]]:
@@ -208,7 +319,9 @@ def parse_body_action_target(ref: Any) -> Optional[dict[str, Any]]:
     text = str(ref or "").strip()
     if not text.startswith(BODY_ACTION_REF_PREFIX):
         return None
-    fields = text.split(":")
+    base, _separator, _raw_binding = text.partition(SEAT_BINDING_SEPARATOR)
+    seat_binding = parse_seat_binding(text)
+    fields = base.split(":")
     if len(fields) != 4:
         raise BodyActionTargetError(
             "%r must have exactly 4 colon-separated fields "
@@ -220,6 +333,9 @@ def parse_body_action_target(ref: Any) -> Optional[dict[str, Any]]:
             % (text, action, list(BODY_ACTION_ACTIONS)))
 
     if action == TOILET_ACTION:
+        if seat_binding is not None:
+            raise BodyActionTargetError(
+                "%r: a toilet target cannot carry a seat binding" % (text,))
         if first != TOILET_USE:
             raise BodyActionTargetError(
                 "%r: the only toilet action is %r" % (text, TOILET_USE))
@@ -245,7 +361,8 @@ def parse_body_action_target(ref: Any) -> Optional[dict[str, Any]]:
         return {
             "verb": POSE_VERB,
             "target": text,
-            "params": {"pose": first, "orientation": second},
+            "params": _with_seat_binding(
+                {"pose": first, "orientation": second}, seat_binding),
             "fact_key": FACT_KEY_BODY_POSE,
             "expected_value": POSE_FACT % (first, second),
         }
@@ -263,7 +380,7 @@ def parse_body_action_target(ref: Any) -> Optional[dict[str, Any]]:
     return {
         "verb": REST_VERB,
         "target": text,
-        "params": {"state": first, "mode": second},
+        "params": _with_seat_binding({"state": first, "mode": second}, seat_binding),
         "fact_key": FACT_KEY_BODY_RECOVERY,
         "expected_value": RECOVERY_FACT % (
             RECOVERY_STATE_ACTIVE if first == "start" else RECOVERY_STATE_INACTIVE),
@@ -507,4 +624,5 @@ __all__ = [
     "encode_toilet_target",
     "is_body_action_target",
     "parse_body_action_target",
+    "parse_seat_binding",
 ]

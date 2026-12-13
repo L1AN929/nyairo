@@ -88,6 +88,7 @@ EST_TOKENS_PLAN_TODAY = 950
 EST_TOKENS_REPLAN_MOMENT = 650
 DEFAULT_TIMEOUT_S = 90.0
 DEFAULT_MAX_TOKENS = 16384
+MIN_PLANNER_OUTPUT_TOKENS = 64
 
 SAFE_DAILY_LIVING_LLM_CONTEXT_KEYS: frozenset[str] = frozenset(
     {
@@ -3046,6 +3047,62 @@ def _maybe_record_planner_cost_telemetry(
         pass
 
 
+def _estimate_prompt_tokens(system_prompt: str, user_prompt: str) -> int:
+    total_bytes = len((system_prompt or "").encode("utf-8")) + len((user_prompt or "").encode("utf-8"))
+    return max(1, (total_bytes + 2) // 3 + 16)
+
+
+def _read_remaining_daily_tokens(budget: Any, now_dt: datetime) -> Optional[int]:
+    view_fn = getattr(budget, "view", None)
+    if not callable(view_fn):
+        return None
+    try:
+        snap = view_fn(now=now_dt)
+    except Exception:
+        return None
+    if not isinstance(snap, Mapping):
+        return None
+    cap = snap.get("daily_token_budget")
+    used = snap.get("utc_day_tokens")
+    if isinstance(cap, int) and not isinstance(cap, bool) and isinstance(used, int) and not isinstance(used, bool):
+        return max(0, cap - used)
+    return None
+
+
+def _plan_attempt_budget_tokens(
+    budget: Any,
+    *,
+    est_tokens: int,
+    est_input_tokens: int,
+    now_dt: datetime,
+) -> tuple[Optional[int], int, Optional[str]]:
+    remaining = _read_remaining_daily_tokens(budget, now_dt)
+    desired_output = max(MIN_PLANNER_OUTPUT_TOKENS, int(est_tokens))
+    desired_total = max(int(est_tokens), est_input_tokens + min(DEFAULT_MAX_TOKENS, desired_output))
+    if remaining is None:
+        return None, desired_total, None
+    available_output = remaining - est_input_tokens
+    if available_output < MIN_PLANNER_OUTPUT_TOKENS:
+        lrb_mod = getattr(_adapter, "_lrb", None)
+        reason = str(getattr(lrb_mod, "REASON_DAILY_TOKEN_BUDGET", "REQUEST_BUDGET_DAILY_TOKEN_BUDGET"))
+        return remaining, 0, reason
+    attempt_est = min(remaining, desired_total)
+    return remaining, attempt_est, None
+
+
+def _extract_reserved_tokens(reservation: Any, fallback_est: int) -> int:
+    if isinstance(reservation, Mapping):
+        res_entry = reservation.get("reservation")
+        if isinstance(res_entry, Mapping) and res_entry.get("est_tokens") is not None:
+            try:
+                val = int(res_entry["est_tokens"])
+                if val >= 0:
+                    return val
+            except (TypeError, ValueError):
+                pass
+    return int(fallback_est)
+
+
 def _invoke_with_budget(
     day_root: Path | str,
     *,
@@ -3104,11 +3161,26 @@ def _invoke_with_budget(
         }
 
     budget = _adapter.open_content_request_budget(budget_root, env=env)
+    est_input_tokens = _estimate_prompt_tokens(system_prompt, user_prompt)
     usage: dict[str, Any] = {}
     extracted_chalk_tags: list[str] = []
     if llm_proposal_fn is not None:
+        _, attempt_est, limit_reason = _plan_attempt_budget_tokens(
+            budget,
+            est_tokens=est_tokens,
+            est_input_tokens=est_input_tokens,
+            now_dt=now_dt,
+        )
+        if limit_reason is not None:
+            return {
+                "ok": False,
+                "used_llm": False,
+                "llm_calls": 0,
+                "reason_code": limit_reason,
+                "detail_cn": "今日大模型剩余额度不足，继续按本地自然作息生活",
+            }
         try:
-            reservation = budget.reserve("content", est_tokens=int(est_tokens), now=now_dt)
+            reservation = budget.reserve("content", est_tokens=int(attempt_est), now=now_dt)
         except Exception as exc:
             reason = getattr(exc, "reason_code", "BUDGET_EXCEEDED") or "BUDGET_EXCEEDED"
             return {
@@ -3117,6 +3189,17 @@ def _invoke_with_budget(
                 "llm_calls": 0,
                 "reason_code": str(reason),
                 "detail_cn": "今日大模型请求额度已用完，继续按本地自然作息生活",
+            }
+        actual_reserved = _extract_reserved_tokens(reservation, attempt_est)
+        if actual_reserved - est_input_tokens < MIN_PLANNER_OUTPUT_TOKENS:
+            lrb_mod = getattr(_adapter, "_lrb", None)
+            reason = str(getattr(lrb_mod, "REASON_DAILY_TOKEN_BUDGET", "REQUEST_BUDGET_DAILY_TOKEN_BUDGET"))
+            return {
+                "ok": False,
+                "used_llm": False,
+                "llm_calls": 0,
+                "reason_code": reason,
+                "detail_cn": "今日大模型剩余额度不足，继续按本地自然作息生活",
             }
         try:
             payload = dict(clean_ctx)
@@ -3136,6 +3219,13 @@ def _invoke_with_budget(
                 usage = dict(raw_usage)
             eff_model = str(raw_obj.get("model") or model_name)
         except Exception as exc:
+            _maybe_record_planner_cost_telemetry(
+                day_root,
+                usage={"prompt_tokens": 0, "completion_tokens": 0, "usage_known": False},
+                model_id=model_name,
+                kind_label=f"{kind_label}_failed",
+                now_dt=now_dt,
+            )
             return {
                 "ok": False,
                 "used_llm": False,
@@ -3188,26 +3278,54 @@ def _invoke_with_budget(
     _last_exc: Optional[Exception] = None
     attempt_calls = 0
     reservation = None
+    actual_reserved = 0
+    attempt_max_output = 0
     budget_exc: Optional[Exception] = None
+    budget_limit_reason: Optional[str] = None
     t_res = None
     while True:
+        _, attempt_est, limit_reason = _plan_attempt_budget_tokens(
+            budget,
+            est_tokens=est_tokens,
+            est_input_tokens=est_input_tokens,
+            now_dt=now_dt,
+        )
+        if limit_reason is not None:
+            budget_limit_reason = limit_reason
+            break
         try:
-            reservation = budget.reserve("content", est_tokens=int(est_tokens), now=now_dt)
+            reservation = budget.reserve("content", est_tokens=int(attempt_est), now=now_dt)
         except Exception as exc:
             budget_exc = exc
             break
+        actual_reserved = _extract_reserved_tokens(reservation, attempt_est)
+        reserved_output_allowance = actual_reserved - est_input_tokens
+        if reserved_output_allowance < MIN_PLANNER_OUTPUT_TOKENS:
+            lrb_mod = getattr(_adapter, "_lrb", None)
+            budget_limit_reason = str(
+                getattr(lrb_mod, "REASON_DAILY_TOKEN_BUDGET", "REQUEST_BUDGET_DAILY_TOKEN_BUDGET")
+            )
+            break
+        attempt_max_output = min(DEFAULT_MAX_TOKENS, reserved_output_allowance)
         attempt_calls += 1
         try:
             t_res = transport.complete(
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
                 timeout_s=DEFAULT_TIMEOUT_S,
-                max_output_tokens=DEFAULT_MAX_TOKENS,
+                max_output_tokens=int(attempt_max_output),
             )
             _last_exc = None
             break
         except Exception as exc:
             _last_exc = exc
+            _maybe_record_planner_cost_telemetry(
+                day_root,
+                usage={"prompt_tokens": 0, "completion_tokens": 0, "usage_known": False},
+                model_id=model_name,
+                kind_label=f"{kind_label}_failed",
+                now_dt=now_dt,
+            )
             if (
                 json_mode == "auto"
                 and use_json_object
@@ -3229,8 +3347,8 @@ def _invoke_with_budget(
                 break
             _transient_used += 1
             _sleep_fn(1.0)
-    if budget_exc is not None:
-        reason = getattr(budget_exc, "reason_code", "BUDGET_EXCEEDED") or "BUDGET_EXCEEDED"
+    if budget_exc is not None or budget_limit_reason is not None:
+        reason = budget_limit_reason or getattr(budget_exc, "reason_code", "BUDGET_EXCEEDED") or "BUDGET_EXCEEDED"
         return {
             "ok": False,
             "used_llm": False,
@@ -3287,6 +3405,9 @@ def _invoke_with_budget(
         "model": eff_model,
         "provider": provider,
         "usage": usage,
+        "reserved_tokens": actual_reserved,
+        "est_input_tokens": est_input_tokens,
+        "max_output_tokens": attempt_max_output,
     }
 
 

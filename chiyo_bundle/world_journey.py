@@ -854,6 +854,48 @@ def _projection(
             ),
         )
     error = journey.get("error")
+    # 每段已确认的行走自己声明的起止时刻。投影只复述 owner 已落盘的 travel
+    # 回执，不改路线、不推算时长；下游（例如淋雨暴露）要的是"她真的在外面走了
+    # 多久"，不是按段数拍一个值。拿不到时刻的段不带 elapsed，调用方不得补猜。
+    #
+    # elapsed 不是裸墙钟：``confirmed_at`` 是 owner 真正兑现到达的时刻，宿主停机或
+    # 晚点确认时它可以把"到达后又过了几小时"也带进来。travel 回执自己声明了这一段
+    # 要走的时长（``expected_arrival_at - started_at``），所以已确认段最多按声明值计；
+    # 超出部分不是她走过的路，不能交给淋雨暴露当暴露时长。
+    confirmed_segments: list[dict[str, Any]] = []
+    for item in segments:
+        if item.get("status") != SEGMENT_CONFIRMED:
+            continue
+        elapsed = None
+        started_at = item.get("started_at")
+        confirmed_at = item.get("confirmed_at")
+        expected_arrival_at = item.get("expected_arrival_at")
+        if started_at is not None and confirmed_at is not None:
+            try:
+                wall_seconds = int(
+                    (_instant(confirmed_at) - _instant(started_at)).total_seconds()
+                )
+                if expected_arrival_at is not None:
+                    declared_seconds = int(
+                        (
+                            _instant(expected_arrival_at) - _instant(started_at)
+                        ).total_seconds()
+                    )
+                    if declared_seconds > 0:
+                        wall_seconds = min(wall_seconds, declared_seconds)
+                elapsed = max(0, wall_seconds)
+            except (JourneyError, TypeError, ValueError):
+                elapsed = None
+        confirmed_segments.append(
+            {
+                "index": item.get("index"),
+                "destination_location_id": item["destination_location_id"],
+                "started_at": started_at,
+                "expected_arrival_at": item.get("expected_arrival_at"),
+                "confirmed_at": confirmed_at,
+                "elapsed_seconds": elapsed,
+            }
+        )
     return {
         "kind": JOURNEY_KIND,
         "status": status or journey["status"],
@@ -886,6 +928,7 @@ def _projection(
         "segments_confirmed": sum(
             1 for item in segments if item["status"] == SEGMENT_CONFIRMED
         ),
+        "confirmed_segments": confirmed_segments,
         "location_id": _world_position(home, world, wtd, wf),
         "revision": store["revision"],
         "graph_matches": journey["graph_fingerprint"] == graph_fingerprint(world),

@@ -710,6 +710,18 @@ def _doorstep_recent(cue: Any, at: Any, now_dt: datetime) -> Optional[str]:
     return cue.strip()
 
 
+def read_ambient_lights_zero_write(root: Path | str, *, now_iso: Optional[str] = None) -> dict[str, str]:
+    """Existing ambient light only; never enters matter projection (avoids recursion)."""
+    now_dt, _ = _resolve_now(now_iso, default_noon=True)
+    env = _read_neighborhood_env(root, now_dt=now_dt)
+    state = _read_microzone_state(root)
+    return {spot: _light_quality(
+        spot, hour=now_dt.hour, weather=env["weather"],
+        lamp_on=bool(state["lamp_on"]), lamp_angle=str(state["lamp_angle"]),
+        is_night=now_dt.hour >= 18 or now_dt.hour < 6,
+    ) for spot in SPOT_IDS}
+
+
 def resolve_local_conditions_zero_write(
     root: Path | str,
     *,

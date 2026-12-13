@@ -16,7 +16,8 @@ Responsibilities & Contracts (Master Blueprint §6.1):
      identity / retroactive-fabrication fields cleanly.
    - Partner-allowed actions:
      * ``place_partner_reservation``
-     * ``propose_shared_appointment``
+     * ``propose_shared_appointment`` (persists a pending ``APPOINTMENT_PROPOSAL``;
+       it is *not* a ``SCHEDULED_APPOINTMENT`` until the character explicitly accepts)
      * ``operator_generate_shop_arrivals`` (optional ``generation_mode`` in ``"offline"`` | ``"llm"``,
        default ``"offline"`` with ``llm_calls == 0``)
    - Subject-only actions (``403 FORBIDDEN_ACTOR_SIDE`` without verified capability):
@@ -548,7 +549,9 @@ def mutate_v09_world_commitments_view(
             )
         elif action == "propose_shared_appointment":
             cmd_payload = {k: v for k, v in payload.items() if k != "action"}
-            cmd_payload["kind"] = "SCHEDULED_APPOINTMENT"
+            # A proposed time/place is a pending question, not an appointment.
+            # Only an explicit character response may promote it (engine owner).
+            cmd_payload["kind"] = _wce.APPOINTMENT_PROPOSAL_KIND
             cmd_payload["requested_by"] = side
             action_result = _wce.create_commitment(
                 root,

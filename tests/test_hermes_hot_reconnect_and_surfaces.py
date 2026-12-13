@@ -31,7 +31,7 @@ for _p in (str(REPO_ROOT), str(HERMES_ROOT)):
 FROZEN_ANCHORS: dict[str, tuple[Path, str]] = {
     "autonomous_life_assembly.py": (
         REPO_ROOT / "components" / "life" / "scripts" / "autonomous_life_assembly.py",
-        "f14fe6291e1a604520318ebf69acedb583dfc876bfde42f538d6f91017f37434",
+        "d97c7d0bc6ba34183916d01326a6e1ad8771b264abfe25c8f01ceaaa5d0c7419",
     ),
     "life_sharing_service.py": (
         REPO_ROOT / "components" / "life" / "scripts" / "life_sharing_service.py",

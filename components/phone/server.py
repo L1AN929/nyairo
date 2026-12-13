@@ -313,9 +313,18 @@ REUNION_ACTIONS = frozenset({"capture"})
 
 #: ``/api/phone/home/recipes`` -- the two-person shared recipe cards.  ``author_side`` selects
 #: the write gate (her = CSRF + this serve's capability; partner = CSRF only, and a capability
-#: that *is* presented must still verify).  It never grants her identity.
-RECIPE_FIELDS = frozenset({"action", "recipe_id", "title", "memo", "author_side"})
-RECIPE_ACTIONS = frozenset({"upsert"})
+#: that *is* presented must still verify).  It never grants her identity.  ``record_adjustment``
+#: is her own post-cook note on her own card (capability required); ``suggest_adjustment`` is the
+#: partner's separate advice row and never lands in her authored adjustment.
+RECIPE_FIELDS = frozenset({"action", "recipe_id", "title", "memo", "author_side",
+                           "adjustment_cn", "receipt_object_id", "suggestion_cn"})
+RECIPE_ACTIONS = frozenset({"upsert", "record_adjustment", "suggest_adjustment"})
+RECIPE_ACTION_FIELDS = {
+    "upsert": frozenset({"action", "recipe_id", "title", "memo", "author_side"}),
+    "record_adjustment": frozenset({"action", "recipe_id", "adjustment_cn",
+                                    "receipt_object_id"}),
+    "suggest_adjustment": frozenset({"action", "recipe_id", "suggestion_cn", "author_side"}),
+}
 
 #: ``/api/phone/home/tentative-plans`` -- propose / reschedule / drop only.  There is no generic
 #: status write, no ACCEPTED and no import into core arrangements, Activity or FutureItems.
@@ -3299,7 +3308,12 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
         return self._optional_capability_refusal()
 
     def _post_home_recipes(self, service: phone_service.PhoneService) -> None:
-        """``POST /api/phone/home/recipes``: one explicit create/update of a shared card."""
+        """``POST /api/phone/home/recipes``: explicit card write or an authored adjustment.
+
+        ``upsert`` keeps the existing author gate.  ``record_adjustment`` is her own act on
+        her own card and therefore needs this serve's capability.  ``suggest_adjustment`` is
+        the partner's separate advice row (CSRF only) and is never auto-applied.
+        """
 
         guard = self._guard_mutation()
         if guard is not None:
@@ -3309,25 +3323,57 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
         action = _clean_text(payload.get("action"), 40, "RECIPE_ACTION_REQUIRED").lower()
         if action not in RECIPE_ACTIONS:
             raise PhoneRequestError("RECIPE_ACTION_UNSUPPORTED")
-        extra = sorted(set(payload) - {"action", "recipe_id", "title", "memo", "author_side"})
+        extra = sorted(set(payload) - RECIPE_ACTION_FIELDS[action])
         if extra:
             raise PhoneRequestError("UNKNOWN_FIELD:%s" % ",".join(extra))
+
+        if action == "upsert":
+            author_side = _clean_text(payload.get("author_side"), 20,
+                                      "RECIPE_AUTHOR_REQUIRED").lower()
+            if author_side not in ("her", "partner"):
+                raise PhoneRequestError("RECIPE_AUTHOR_INVALID")
+            refusal = (self._capability_refusal() if author_side == "her"
+                       else self._partner_gate_passed())
+            if refusal is not None:
+                self._send(*refusal)
+                return
+            recipe_id = _optional_local_id(payload.get("recipe_id"), "RECIPE_ID_INVALID")
+            title = _clean_text(payload.get("title"), 40, "RECIPE_TITLE_INVALID")
+            memo = _clean_text(payload.get("memo"), 240, "RECIPE_MEMO_INVALID")
+            self._send_or_map(service.home_recipe_upsert(
+                recipe_id=recipe_id, title=title, memo=memo, author_side=author_side))
+            return
+
+        recipe_id = _optional_local_id(payload.get("recipe_id"), "RECIPE_ID_INVALID")
+        if recipe_id is None:
+            raise PhoneRequestError("RECIPE_ID_REQUIRED")
+
+        if action == "record_adjustment":
+            refusal = self._capability_refusal()
+            if refusal is not None:
+                self._send(*refusal)
+                return
+            adjustment_cn = _clean_text(payload.get("adjustment_cn"), 160,
+                                        "ADJUSTMENT_TEXT_INVALID")
+            receipt_object_id = _clean_text(payload.get("receipt_object_id"), 120,
+                                            "RECEIPT_REQUIRED")
+            self._send_or_map(service.home_recipe_record_adjustment(
+                recipe_id=recipe_id, adjustment_cn=adjustment_cn,
+                receipt_object_id=receipt_object_id, actor_is_her=True))
+            return
+
         author_side = _clean_text(payload.get("author_side"), 20,
                                   "RECIPE_AUTHOR_REQUIRED").lower()
-        if author_side not in ("her", "partner"):
-            raise PhoneRequestError("RECIPE_AUTHOR_INVALID")
-        if author_side == "her":
-            refusal = self._capability_refusal()
-        else:
-            refusal = self._partner_gate_passed()
+        if author_side != "partner":
+            raise PhoneRequestError("SUGGESTION_AUTHOR_INVALID")
+        refusal = self._partner_gate_passed()
         if refusal is not None:
             self._send(*refusal)
             return
-        recipe_id = _optional_local_id(payload.get("recipe_id"), "RECIPE_ID_INVALID")
-        title = _clean_text(payload.get("title"), 40, "RECIPE_TITLE_INVALID")
-        memo = _clean_text(payload.get("memo"), 240, "RECIPE_MEMO_INVALID")
-        self._send_or_map(service.home_recipe_upsert(
-            recipe_id=recipe_id, title=title, memo=memo, author_side=author_side))
+        suggestion_cn = _clean_text(payload.get("suggestion_cn"), 160,
+                                    "SUGGESTION_TEXT_INVALID")
+        self._send_or_map(service.home_recipe_suggest_adjustment(
+            recipe_id=recipe_id, suggestion_cn=suggestion_cn, author_side=author_side))
 
     def _post_home_tentative_plans(self, service: phone_service.PhoneService) -> None:
         """``POST /api/phone/home/tentative-plans``: propose / reschedule / drop."""
@@ -4512,7 +4558,13 @@ class PhoneRequestHandler(BaseHTTPRequestHandler):
     def _post_v04_neighborhood(self, service: phone_service.PhoneService) -> None:
         """``POST /api/phone/v04/neighborhood``: local weather, journey, courtyard, notices, crafts & shelf."""
 
-        self._serve_slice_post(service.v04_neighborhood_action)
+        # A requested-work delivery names the immutable artifact version it hands
+        # over.  The v04 view's own per-action whitelist still accepts that key on
+        # this one service only; every other action keeps refusing it.
+        self._serve_slice_post(
+            service.v04_neighborhood_action,
+            allow_identity_fields=frozenset({"artifact_id"}),
+        )
 
     def _get_v04_builder_trylive(self, service: phone_service.PhoneService) -> None:
         """``GET /api/phone/v04/builder-trylive``: pure zero-write world diagnostics & try-live sandbox projection."""

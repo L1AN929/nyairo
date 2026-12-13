@@ -282,7 +282,18 @@ class TestV09InstallManualZipAndBootstrapParity(unittest.TestCase):
             self.assertTrue(state_file.is_file())
             self.assertEqual(state_file.read_text(encoding="utf-8").strip(), archive_sha)
 
-            # Stub `curl` (serves .sha256, fails hard with exit 99 if .zip is ever fetched!) and stub `uv`.
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+            signing_key = Ed25519PrivateKey.generate()
+            public_key = signing_key.public_key().public_bytes_raw().hex()
+            script = (ROOT / "scripts" / "bootstrap.sh").read_text(encoding="utf-8")
+            script, replacements = re.subn(r'pub=bytes.fromhex\("[0-9a-f]{64}"\)',
+                                           f'pub=bytes.fromhex("{public_key}")', script)
+            self.assertEqual(replacements, 1)
+            installer = base / "bootstrap.sh"
+            installer.write_text(script, encoding="utf-8")
+            signature = base / "checksum.sig"
+            signature.write_bytes(signing_key.sign(f"{archive_sha}  nyairo-{rel_ver}.zip\n".encode("ascii")))
             stub_bin = base / "stub_bin"
             stub_bin.mkdir()
             curl_log = base / "curl.log"
@@ -303,6 +314,10 @@ class TestV09InstallManualZipAndBootstrapParity(unittest.TestCase):
                 '  esac\n'
                 'done\n'
                 f'printf "%s\\n" "$url" >> "{curl_log}"\n'
+                'if [[ "$url" == *.zip.sha256.sig ]]; then\n'
+                f'  cp "{signature}" "$out"\n'
+                '  exit 0\n'
+                'fi\n'
                 'if [[ "$url" == *.zip.sha256 ]]; then\n'
                 f'  printf "{archive_sha}  nyairo-{rel_ver}.zip\\n" > "$out"\n'
                 '  exit 0\n'
@@ -335,7 +350,7 @@ class TestV09InstallManualZipAndBootstrapParity(unittest.TestCase):
 
             boot_env = dict(os.environ, HOME=str(home), PATH=f"{stub_bin}:/usr/bin:/bin")
             boot_res = subprocess.run(
-                ["bash", str(ROOT / "scripts" / "bootstrap.sh"), "--no-setup", "--no-launch"],
+                ["bash", str(installer), "--no-setup", "--no-launch"],
                 cwd=str(release_dir),
                 env=boot_env,
                 stdin=subprocess.DEVNULL,
@@ -349,15 +364,16 @@ class TestV09InstallManualZipAndBootstrapParity(unittest.TestCase):
             self.assertIn("[3/5]", boot_res.stdout)
 
             urls = [u for u in curl_log.read_text(encoding="utf-8").splitlines() if u.strip()]
-            self.assertEqual(len(urls), 1, f"expected only .sha256 check, got {urls}")
+            self.assertEqual(len(urls), 2, f"expected signed checksum only, got {urls}")
             self.assertTrue(urls[0].endswith(f"/nyairo-{rel_ver}.zip.sha256"), urls)
+            self.assertEqual(urls[1], urls[0] + ".sig")
             self.assertFalse((home / ".local" / "share" / "nyairo" / ".install-lock").exists())
 
             # Negative control: removing .source-sha256 MUST trigger the bootstrap.sh:118-122 refusal.
             state_file.unlink()
             sync_marker.unlink()
             neg_res = subprocess.run(
-                ["bash", str(ROOT / "scripts" / "bootstrap.sh"), "--no-setup", "--no-launch"],
+                ["bash", str(installer), "--no-setup", "--no-launch"],
                 cwd=str(release_dir),
                 env=boot_env,
                 stdin=subprocess.DEVNULL,

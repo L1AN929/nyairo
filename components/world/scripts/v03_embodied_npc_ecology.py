@@ -38,8 +38,12 @@ if str(_WORLD_SCRIPTS_DIR) not in sys.path:
 
 try:
     from components.world.scripts import instance_paths as _instance_paths
+    from components.world.scripts import v03_relationship_evidence as _rel_evidence
+    from components.world.scripts import v03_shared_keepsakes as _shared_keepsakes
 except ImportError:  # pragma: no cover - flat script import fallback
     import instance_paths as _instance_paths  # type: ignore[no-redef]
+    import v03_relationship_evidence as _rel_evidence  # type: ignore[no-redef]
+    import v03_shared_keepsakes as _shared_keepsakes  # type: ignore[no-redef]
 
 ECOLOGY_SCHEMA = "world.v03.embodied_npc_ecology.v1"
 STATE_SCHEMA_VERSION = 1
@@ -126,6 +130,8 @@ MAX_PANTRY_ITEMS = 48
 MAX_COOKED_DISHES = 32
 MAX_CONSUMPTION_RECEIPTS = 64
 MAX_DISCARD_RECEIPTS = 32
+MAX_WASH_RECEIPTS = 32
+MAX_WASH_DISHES_PER_OP = 8
 MAX_UNITS_PER_OP = 500
 MAX_PORTIONS_PER_COOK = 12
 
@@ -999,6 +1005,8 @@ def _default_relationship_anchors() -> dict[str, Any]:
                 "daily_care": "steady_everyday_reliance",
                 "quiet_companionship": "comfortable_unhurried_silence",
             },
+            "trust_claims": {},
+            "shared_keepsakes": [],
             "boundaries": [],
             "anchor_objects": [],
             "shared_language": [],
@@ -1034,6 +1042,7 @@ def default_state() -> dict[str, Any]:
             "cooked_dishes": [],
             "consumption_receipts": [],
             "discard_receipts": [],
+            "wash_receipts": [],
             "discarded_tombstones": {},
         },
         "embodied_contact": {
@@ -1145,6 +1154,8 @@ def load_state_readonly(day_root: Path | str) -> dict[str, Any]:
             base["kitchen"]["consumption_receipts"] = copy.deepcopy(k_raw["consumption_receipts"])
         if isinstance(k_raw.get("discard_receipts"), list):
             base["kitchen"]["discard_receipts"] = copy.deepcopy(k_raw["discard_receipts"])
+        if isinstance(k_raw.get("wash_receipts"), list):
+            base["kitchen"]["wash_receipts"] = copy.deepcopy(k_raw["wash_receipts"])
         if isinstance(k_raw.get("discarded_tombstones"), Mapping):
             base["kitchen"]["discarded_tombstones"] = copy.deepcopy(dict(k_raw["discarded_tombstones"]))
 
@@ -1178,6 +1189,8 @@ def load_state_readonly(day_root: Path | str) -> dict[str, Any]:
         ra_raw = raw["relationship_anchors"]
         if isinstance(ra_raw.get("partner"), Mapping):
             base["relationship_anchors"]["partner"].update(copy.deepcopy(dict(ra_raw["partner"])))
+            if not isinstance(base["relationship_anchors"]["partner"].get("trust_claims"), Mapping):
+                base["relationship_anchors"]["partner"]["trust_claims"] = {}
         if isinstance(ra_raw.get("neighbors"), Mapping):
             base["relationship_anchors"]["neighbors"] = copy.deepcopy(dict(ra_raw["neighbors"]))
 
@@ -2042,18 +2055,158 @@ def apply_discard_dish(
     return {"discard_receipt": discard_receipt}
 
 
-def apply_wash_dishes(state: dict[str, Any], *, actor_side: str, now_iso: str) -> dict[str, Any]:
+def apply_wash_dishes(
+    state: dict[str, Any],
+    *,
+    actor_side: str,
+    now_iso: str,
+    dish_ids: Any = None,
+    count: Any = None,
+) -> dict[str, Any]:
+    """Wash the sink: everything (default), or only the part actually picked up.
+
+    Called with neither ``dish_ids`` nor ``count`` the behaviour is unchanged - the
+    whole sink is emptied, which is what the phone entry and older callers expect.
+    With ``dish_ids`` (specific dishes the subject carried over) or ``count`` (that
+    many off the top of the pile) only that part leaves the sink, and the rest keeps
+    its identity, its place and its consequence for the next day.
+
+    Only dishes physically sitting in the sink can be washed.  A dish that merely
+    stands on the table, one never cooked, or one already washed is *not* silently
+    cleaned: the requested id comes back in ``skipped_dish_ids``.  If nothing
+    requested is in the sink the call fails with ``DISHES_NOT_IN_SINK`` so a replay
+    can never be mistaken for a fresh wash or wipe out the remaining batch.
+
+    Washing creates no food, no consumption and no discard: ``recorded_as_intake``
+    stays false, ``energy_mJ`` stays 0, hunger/thirst are untouched and no dirty
+    dish is conjured.
+    """
+    if dish_ids is not None and count is not None:
+        raise EmbodiedEcologyError(
+            "INVALID_FIELDS",
+            "Provide either dish_ids (specific dishes) or count (how many), not both",
+            http_status=400,
+        )
+
     zones = state["kitchen"].setdefault("zones", _default_kitchen_zones())
     sink = zones.setdefault("sink", _default_kitchen_zones()["sink"])
-    washed_count = int(sink.get("dirty_dishes") or 0)
-    washed_ids = list(sink.get("dirty_items") or [])
-    sink["dirty_dishes"] = 0
-    sink["dirty_items"] = []
+    raw_items = sink.get("dirty_items")
+    dirty_ids = [str(x) for x in raw_items] if isinstance(raw_items, list) else []
+    dirty_count = int(sink.get("dirty_dishes") or 0)
+
+    requested_ids: Optional[list[str]] = None
+    count_int: Optional[int] = None
+    mode = "all"
+    if dish_ids is not None:
+        if not isinstance(dish_ids, (list, tuple)) or not dish_ids:
+            raise EmbodiedEcologyError(
+                "INVALID_FIELDS",
+                "dish_ids must be a non-empty list of dish identifiers",
+                http_status=400,
+            )
+        if len(dish_ids) > MAX_WASH_DISHES_PER_OP:
+            raise EmbodiedEcologyError(
+                "INVALID_FIELDS",
+                f"dish_ids accepts at most {MAX_WASH_DISHES_PER_OP} dishes per action",
+                http_status=400,
+            )
+        requested_ids = []
+        for raw in dish_ids:
+            token = _require_id_token(raw, field_name="dish_ids[]", reason_code="DISH_NOT_FOUND")
+            if token not in requested_ids:
+                requested_ids.append(token)
+        mode = "subset"
+    elif count is not None:
+        count_int = _strict_positive_int(
+            count, field_name="count", maximum=MAX_WASH_DISHES_PER_OP
+        )
+        mode = "subset"
+
+    skipped_ids: list[str] = []
+    unlabelled_count = 0
+    if mode == "all":
+        washed_ids = list(dirty_ids)
+        remaining_ids: list[str] = []
+        dirty_after = 0
+    elif requested_ids is not None:
+        washed_ids = [d for d in dirty_ids if d in requested_ids]
+        skipped_ids = [d for d in requested_ids if d not in dirty_ids]
+        if not washed_ids:
+            raise EmbodiedEcologyError(
+                "DISHES_NOT_IN_SINK",
+                "None of "
+                f"{skipped_ids} is waiting in the sink ({dirty_count} dirty dishes there); "
+                "nothing was washed",
+                http_status=409,
+            )
+        remaining_ids = [d for d in dirty_ids if d not in washed_ids]
+        dirty_after = max(0, dirty_count - len(washed_ids))
+    else:
+        washed_ids = dirty_ids[: int(count_int or 0)]
+        remaining_ids = dirty_ids[int(count_int or 0) :]
+        if not washed_ids and dirty_count > 0:
+            # The sink counts dishes that carry no id label (older states); the
+            # authoritative integer still decides how many left, and the receipt
+            # says so instead of inventing dish identities.
+            unlabelled_count = min(int(count_int or 0), dirty_count)
+        dirty_after = max(0, dirty_count - len(washed_ids) - unlabelled_count)
+
+    washed_count = len(washed_ids) + unlabelled_count
+    sink["dirty_dishes"] = dirty_after
+    sink["dirty_items"] = remaining_ids
     sink["last_washed_at"] = now_iso
+
+    dish_index = {
+        str(d.get("dish_id")): d
+        for d in (state["kitchen"].get("cooked_dishes") or [])
+        if isinstance(d, dict) and d.get("dish_id")
+    }
+    washed_details: list[dict[str, Any]] = []
+    for did in washed_ids:
+        dish = dish_index.get(did)
+        detail: dict[str, Any] = {"dish_id": did, "title": None, "serving_kind": None}
+        if dish is not None:
+            dish["dish_washed"] = True
+            dish["dish_washed_at"] = now_iso
+            dish["dish_washed_by"] = actor_side
+            detail["title"] = dish.get("title")
+            detail["serving_kind"] = dish.get("serving_kind")
+        washed_details.append(detail)
+
+    seq = int(state.get("revision") or 0) + 1
+    receipt = {
+        "wash_id": _stable_id("wash", ",".join(washed_ids), washed_count, dirty_after, now_iso, seq),
+        "washed_dish_ids": list(washed_ids),
+        "washed_count": washed_count,
+        "washed_unlabelled_count": unlabelled_count,
+        "washed_details": washed_details,
+        "skipped_dish_ids": skipped_ids,
+        "mode": mode,
+        "dirty_dishes_after": dirty_after,
+        "remaining_dish_ids": list(remaining_ids),
+        "washed_by": actor_side,
+        "washed_at": now_iso,
+        "recorded_as_intake": False,
+        "energy_mJ": 0,
+        "creates_food": False,
+        "counts_as_discard": False,
+    }
+    receipts = state["kitchen"].setdefault("wash_receipts", [])
+    if not isinstance(receipts, list):  # pragma: no cover - defensive
+        receipts = []
+        state["kitchen"]["wash_receipts"] = receipts
+    receipts.append(receipt)
+    if len(receipts) > MAX_WASH_RECEIPTS:
+        del receipts[:-MAX_WASH_RECEIPTS]
+
     return {
         "washed_count": washed_count,
-        "washed_dish_ids": washed_ids,
-        "dirty_dishes_after": 0,
+        "washed_dish_ids": list(washed_ids),
+        "dirty_dishes_after": dirty_after,
+        "remaining_dish_ids": list(remaining_ids),
+        "skipped_dish_ids": skipped_ids,
+        "mode": mode,
+        "wash_receipt": receipt,
         "washed_by": actor_side,
         "washed_at": now_iso,
     }
@@ -3929,12 +4082,22 @@ def apply_record_relationship_anchor(
                 "INVALID_FIELDS", "trust_stance must be a non-numeric qualitative string", http_status=400
             )
         clean_stance = _clean_text(trust_stance, field_name="trust_stance", max_len=80)
+        if clean_target == "partner":
+            existing_claims = bucket.get("trust_claims")
+            if isinstance(existing_claims, Mapping) and domain in existing_claims:
+                raise EmbodiedEcologyError(
+                    "CLAIM_REVISION_REQUIRED",
+                    f"Domain {domain!r} already has a structured trust claim; use revise_relationship_claim with expected_claim_revision",
+                    http_status=409,
+                )
         bucket.setdefault("trust_by_domain", {})[domain] = clean_stance
         return {
             "target_id": clean_target,
             "anchor_category": anchor_category,
             "domain": domain,
             "trust_stance": clean_stance,
+            "basis_verified": False,
+            "source_mode": "legacy_unverified_string",
             "numeric_score_forbidden": True,
         }
 
@@ -4004,6 +4167,176 @@ def apply_record_relationship_anchor(
     return {"target_id": clean_target, "anchor_category": anchor_category, "entry": copy.deepcopy(rec)}
 
 
+def apply_revise_relationship_claim(
+    day_root: Path | str,
+    state: dict[str, Any],
+    *,
+    domain: Any,
+    trust_stance: Any,
+    scope: Any,
+    reason: Any,
+    basis: Any,
+    expected_claim_revision: Any = None,
+    address_dispute: Any = False,
+    resolution_note: Any = None,
+    shared_with_partner: Any = True,
+    now_iso: str,
+) -> dict[str, Any]:
+    """Ch. 01: Subject-only creation or revision of a verified domain trust claim."""
+    try:
+        return _rel_evidence.apply_revise_relationship_claim(
+            day_root,
+            state,
+            domain=domain,
+            trust_stance=trust_stance,
+            scope=scope,
+            reason=reason,
+            basis=basis,
+            expected_claim_revision=expected_claim_revision,
+            address_dispute=address_dispute,
+            resolution_note=resolution_note,
+            shared_with_partner=shared_with_partner,
+            now_iso=now_iso,
+        )
+    except _rel_evidence.RelationshipEvidenceError as exc:
+        raise EmbodiedEcologyError(exc.reason_code, exc.detail, http_status=exc.http_status) from exc
+
+
+def apply_dispute_relationship_basis(
+    day_root: Path | str,
+    state: dict[str, Any],
+    *,
+    domain: Any,
+    reason_note: Any,
+    basis_ref_id: Any = None,
+    expected_claim_revision: Any = None,
+    now_iso: str,
+) -> dict[str, Any]:
+    """Ch. 01: Partner-only flagging of an inaccuracy in a visible domain claim's basis."""
+    try:
+        return _rel_evidence.apply_dispute_relationship_basis(
+            day_root,
+            state,
+            domain=domain,
+            reason_note=reason_note,
+            basis_ref_id=basis_ref_id,
+            expected_claim_revision=expected_claim_revision,
+            now_iso=now_iso,
+        )
+    except _rel_evidence.RelationshipEvidenceError as exc:
+        raise EmbodiedEcologyError(exc.reason_code, exc.detail, http_status=exc.http_status) from exc
+
+
+def apply_propose_shared_keepsake(
+    day_root: Path | str,
+    state: dict[str, Any],
+    *,
+    actor_side: str,
+    meaning: Any,
+    gift_id: Any = None,
+    object_id: Any = None,
+    keepsake_id: Any = None,
+    expected_keepsake_revision: Any = None,
+    shared_with_partner: Any = True,
+    now_iso: str,
+) -> dict[str, Any]:
+    """Ch. 01: Propose a real accepted gift object as a shared keepsake or revise an existing proposal."""
+    try:
+        return _shared_keepsakes.apply_propose_shared_keepsake(
+            day_root,
+            state,
+            actor_side=actor_side,
+            meaning=meaning,
+            gift_id=gift_id,
+            object_id=object_id,
+            keepsake_id=keepsake_id,
+            expected_keepsake_revision=expected_keepsake_revision,
+            shared_with_partner=shared_with_partner,
+            now_iso=now_iso,
+        )
+    except _shared_keepsakes.SharedKeepsakeError as exc:
+        raise EmbodiedEcologyError(exc.reason_code, exc.detail, http_status=exc.http_status) from exc
+
+
+def apply_respond_shared_keepsake(
+    day_root: Path | str,
+    state: dict[str, Any],
+    *,
+    actor_side: str,
+    keepsake_id: Any,
+    decision: Any,
+    expected_keepsake_revision: Any,
+    counter_meaning: Any = None,
+    note: Any = None,
+    now_iso: str,
+) -> dict[str, Any]:
+    """Ch. 01: Counterparty accepts, declines, or counters a shared keepsake proposal."""
+    try:
+        return _shared_keepsakes.apply_respond_shared_keepsake(
+            day_root,
+            state,
+            actor_side=actor_side,
+            keepsake_id=keepsake_id,
+            decision=decision,
+            expected_keepsake_revision=expected_keepsake_revision,
+            counter_meaning=counter_meaning,
+            note=note,
+            now_iso=now_iso,
+        )
+    except _shared_keepsakes.SharedKeepsakeError as exc:
+        raise EmbodiedEcologyError(exc.reason_code, exc.detail, http_status=exc.http_status) from exc
+
+
+def apply_withdraw_shared_keepsake(
+    day_root: Path | str,
+    state: dict[str, Any],
+    *,
+    actor_side: str,
+    keepsake_id: Any,
+    expected_keepsake_revision: Any,
+    note: Any = None,
+    now_iso: str,
+) -> dict[str, Any]:
+    """Ch. 01: Withdraw own consent/proposal from a shared keepsake."""
+    try:
+        return _shared_keepsakes.apply_withdraw_shared_keepsake(
+            day_root,
+            state,
+            actor_side=actor_side,
+            keepsake_id=keepsake_id,
+            expected_keepsake_revision=expected_keepsake_revision,
+            note=note,
+            now_iso=now_iso,
+        )
+    except _shared_keepsakes.SharedKeepsakeError as exc:
+        raise EmbodiedEcologyError(exc.reason_code, exc.detail, http_status=exc.http_status) from exc
+
+
+def apply_dissolve_shared_keepsake(
+    day_root: Path | str,
+    state: dict[str, Any],
+    *,
+    actor_side: str,
+    keepsake_id: Any,
+    expected_keepsake_revision: Any,
+    reason: Any = None,
+    now_iso: str,
+) -> dict[str, Any]:
+    """Ch. 01: Dissolve a shared keepsake link without destroying objects or refunding gifts."""
+    try:
+        return _shared_keepsakes.apply_dissolve_shared_keepsake(
+            day_root,
+            state,
+            actor_side=actor_side,
+            keepsake_id=keepsake_id,
+            expected_keepsake_revision=expected_keepsake_revision,
+            reason=reason,
+            now_iso=now_iso,
+        )
+    except _shared_keepsakes.SharedKeepsakeError as exc:
+        raise EmbodiedEcologyError(exc.reason_code, exc.detail, http_status=exc.http_status) from exc
+
+
 # ---------------------------------------------------------------------------
 # Pure zero-write read projection (subject vs partner_default redaction)
 # ---------------------------------------------------------------------------
@@ -4020,7 +4353,11 @@ def _project_kitchen_zones(
         z = copy.deepcopy(dict(raw_zones.get(zid) or base_zones[zid]))
         if zid == "sink":
             dirty_n = int(z.get("dirty_dishes") or 0)
+            raw_ids = z.get("dirty_items")
+            dirty_ids = [str(x) for x in raw_ids] if isinstance(raw_ids, list) else []
             z["dirty_dishes"] = dirty_n
+            z["dirty_dish_ids"] = dirty_ids
+            z["pending_cleanup_count"] = dirty_n
             z["blocks_new_plating"] = dirty_n >= SINK_DIRTY_DISHES_LIMIT
         elif zid == "chiyo_snack_drawer":
             partner_auth = bool(z.get("partner_authorized"))
@@ -4047,14 +4384,98 @@ def _project_kitchen_zones(
     return out
 
 
+def _project_pending_cleanup(loaded: Mapping[str, Any]) -> dict[str, Any]:
+    """Ch. 13 §三: what is *still* waiting in the sink, in words rather than a score.
+
+    Only dishes physically sitting in the sink are listed.  A dish carried to the
+    sink is not the same fact as a dish that has been washed, and neither is merged
+    into the other: washed dishes appear under ``already_washed_dish_ids`` and never
+    under ``dirty_dish_ids``.
+    """
+    zones = loaded["kitchen"].get("zones")
+    sink = zones.get("sink") if isinstance(zones, Mapping) else None
+    sink = sink if isinstance(sink, Mapping) else {}
+    raw_ids = sink.get("dirty_items")
+    dirty_ids = [str(x) for x in raw_ids] if isinstance(raw_ids, list) else []
+    dirty_n = int(sink.get("dirty_dishes") or 0)
+
+    dish_index: dict[str, Mapping[str, Any]] = {}
+    for dish in loaded["kitchen"].get("cooked_dishes") or []:
+        if isinstance(dish, Mapping) and dish.get("dish_id"):
+            dish_index[str(dish["dish_id"])] = dish
+
+    labels: list[str] = []
+    for did in dirty_ids:
+        dish = dish_index.get(did)
+        title = str(dish.get("title") or "").strip() if isinstance(dish, Mapping) else ""
+        labels.append(title or did)
+    if dirty_n <= 0:
+        note_cn = "水槽是空的，没有留着没洗的餐具"
+    elif labels:
+        note_cn = f"水槽里还放着 {dirty_n} 件没洗的餐具：{'、'.join(labels)}"
+    else:
+        note_cn = f"水槽里还放着 {dirty_n} 件没洗的餐具"
+
+    washed_ids = [
+        did for did, dish in dish_index.items() if bool(dish.get("dish_washed"))
+    ]
+    return {
+        "dirty_dishes": dirty_n,
+        "dirty_dish_ids": dirty_ids,
+        "pending_labels_cn": labels,
+        "already_washed_dish_ids": sorted(washed_ids),
+        "note_cn": note_cn,
+        "blocks_new_plating": dirty_n >= SINK_DIRTY_DISHES_LIMIT,
+        "sink_capacity": SINK_DIRTY_DISHES_LIMIT,
+        "deferral_allowed": True,
+        "auto_failure_score": False,
+        "hunger_penalty": False,
+        "counts_as_intake": False,
+        "partial_cleanup_supported": True,
+    }
+
+
 def _project_relationship_anchors(
     raw_ra: Mapping[str, Any],
     *,
     has_subject_capability: bool,
+    day_root: Optional[Path | str] = None,
 ) -> dict[str, Any]:
     p_raw = dict(raw_ra.get("partner") or _default_relationship_anchors()["partner"])
+    if day_root is not None:
+        projected_claims, projected_tbd, evidence_meta = _rel_evidence.project_partner_trust_claims_live(
+            day_root,
+            p_raw,
+            has_subject_capability=has_subject_capability,
+        )
+        projected_keepsakes, eligible_gifts, legacy_anchors, keepsakes_meta = (
+            _shared_keepsakes.project_shared_keepsakes_live(
+                day_root,
+                p_raw,
+                has_subject_capability=has_subject_capability,
+            )
+        )
+    else:
+        projected_claims, projected_tbd, evidence_meta = _rel_evidence.project_partner_trust_claims_live(
+            Path("__nonexistent_day_root__"),
+            p_raw,
+            has_subject_capability=has_subject_capability,
+        )
+        projected_keepsakes, eligible_gifts, legacy_anchors, keepsakes_meta = (
+            _shared_keepsakes.project_shared_keepsakes_live(
+                Path("__nonexistent_day_root__"),
+                p_raw,
+                has_subject_capability=has_subject_capability,
+            )
+        )
     partner_out = {
-        "trust_by_domain": copy.deepcopy(dict(p_raw.get("trust_by_domain") or {})),
+        "trust_by_domain": projected_tbd,
+        "trust_claims": projected_claims,
+        "relationship_evidence_meta": evidence_meta,
+        "shared_keepsakes": projected_keepsakes,
+        "eligible_gift_objects": eligible_gifts,
+        "legacy_anchor_objects": legacy_anchors,
+        "shared_keepsakes_meta": keepsakes_meta,
         "boundaries": [
             copy.deepcopy(b)
             for b in (p_raw.get("boundaries") or [])
@@ -4171,6 +4592,8 @@ def project_embodied_social_state(
         "cooked_dishes": projected_dishes,
         "consumption_receipts": copy.deepcopy(loaded["kitchen"]["consumption_receipts"]),
         "discard_receipts": copy.deepcopy(loaded["kitchen"]["discard_receipts"]),
+        "wash_receipts": copy.deepcopy(loaded["kitchen"].get("wash_receipts") or []),
+        "pending_cleanup": _project_pending_cleanup(loaded),
     }
 
     # ---- Embodied contact & hand slots projection ----
@@ -4358,6 +4781,7 @@ def project_embodied_social_state(
     relationship_block = _project_relationship_anchors(
         loaded.get("relationship_anchors") or _default_relationship_anchors(),
         has_subject_capability=has_subject_capability,
+        day_root=root,
     )
 
     return {
@@ -4425,12 +4849,15 @@ __all__ = [
     "apply_consume_dish",
     "apply_cook_or_brew",
     "apply_discard_dish",
+    "apply_dispute_relationship_basis",
+    "apply_dissolve_shared_keepsake",
     "apply_exit_copresence",
     "apply_feed_stray_cat",
     "apply_inspect_kitchen_zone",
     "apply_operate_kitchen_appliance",
     "apply_propose_contact",
     "apply_propose_npc_commitment",
+    "apply_propose_shared_keepsake",
     "apply_record_npc_knowledge",
     "apply_record_relationship_anchor",
     "apply_record_style_migration",
@@ -4439,7 +4866,9 @@ __all__ = [
     "apply_release_contact",
     "apply_resolve_npc_commitment",
     "apply_respond_contact",
+    "apply_respond_shared_keepsake",
     "apply_restock_pantry",
+    "apply_revise_relationship_claim",
     "apply_revoke_npc_shared_ref",
     "apply_set_hand_slot",
     "apply_set_partner_presence",
@@ -4448,6 +4877,7 @@ __all__ = [
     "apply_submit_bookstore_card_feedback",
     "apply_tidy_bed",
     "apply_wash_dishes",
+    "apply_withdraw_shared_keepsake",
     "advance_elapsed_kitchen_and_npc",
     "check_elapsed_kitchen_and_npc_due_zero_write",
     "default_state",

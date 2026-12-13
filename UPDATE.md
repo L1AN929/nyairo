@@ -1,28 +1,32 @@
 # 更新 nyairo 和配套 Hermes
 
-Windows 原生桌面端用户可在应用内「设置 → 更新」检查并一键下载更新（只替换 `%LOCALAPPDATA%\Programs\nyairo` 下的客户端文件，不动 WSL 2 内的 `~/.nyairo` 个人数据）。Linux 与 Windows WSL 2 命令行用户可使用统一更新入口 `nyairo update`，整包更新 nyairo 及随包适配的内置 Hermes，不会单独拉取上游未适配的开发分支。
+Windows 原生桌面端用户可在应用内「设置 → 更新」检查并一键下载更新（只替换 `%LOCALAPPDATA%\Programs\nyairo` 下的客户端文件，不动 WSL 2 内的 `~/.nyairo-rc1` 与 `~/.nyairo-day` 个人数据）。Linux 与 Windows WSL 2 命令行用户可使用统一更新入口 `nyairo update`，整包更新 nyairo 及随包适配的内置 Hermes，不会单独拉取上游未适配的开发分支。
 
-Windows 1.1.0 桌面端从官网读取 `latest.json` 和 `latest.json.sig`，使用内置 Ed25519 公钥验证清单，并在私有暂存目录核对大小与 SHA-256；Linux / WSL 端 `nyairo update` 与 `install.sh` 同样先核对 `.sha256.sig` Ed25519 发布签名再下载压缩包。
+Windows 桌面端从官网读取 `latest.json` 和 `latest.json.sig`，使用内置 Ed25519 公钥验证清单，并在私有暂存目录核对大小与 SHA-256；Linux / WSL 端 `nyairo update` 与 `install.sh` 同样先核对 `.sha256.sig` Ed25519 发布签名再下载压缩包。
 
-## 当前稳定版本 v1.1.0
+## 本次预发布版本 v1.1.1
 
-`v1.1.0` 是正式稳定版可信度修复与日常互动体验更新。Windows 桌面安装器为 `nyairo-1.1.0-setup.exe`，Linux / WSL 后端发行包为 `nyairo-v1.1.0.zip`（附 `.sha256` 与 `.sha256.sig`）。本版补齐后台生活离机中断感知、多步调用与重试预算诚实计数、记忆纠正优先不被截断、微信媒体失败如实回传、旅行箱导出/导入诚实回执、桌面共读与正式共读合一、同行邀请确认、未发送草稿保护与流式断联提示，并新增共享表情条、图片点选「这里」提问与单轮注入记忆透明查看，同时完整保留已有个人存档与设置。
+`v1.1.1` 延续虚拟世界与日常生活方向。Windows 桌面安装器为 `nyairo-1.1.1-setup.exe`，Linux / WSL 后端发行包为 `nyairo-v1.1.1.zip`（附 `.sha256` 与 `.sha256.sig`）。详细更新内容以本版 GitHub Release 说明为准。
 
-升级前先退出聊天、消息网关和附加服务，备份原有 `~/.nyairo` 个人目录或导出旅行箱。已登记的 Linux / WSL 用户可运行下面的命令。
+升级前先退出聊天、消息网关和附加服务：Windows 桌面端用户请使用「本地完整快照备份（`.tar.gz`）」或备份 WSL 内的实际 `chat_profile`（默认 `~/.nyairo-rc1`）与 `day_root`（默认 `~/.nyairo-day`）目录；命令行用户备份原有 `~/.nyairo` 个人目录。注意 `.nyairo-suitcase.zip` 旅行箱仅含脱敏选择性切片与 `SOUL.md`，不包含完整聊天数据库与 Native M0 原始记忆库，不能替代完整快照备份。已登记的 Linux / WSL 用户可运行下面的命令。
 
 ```bash
-~/.local/bin/nyairo update --version v1.1.0
+~/.local/bin/nyairo update --version v1.1.1
 ```
 
-Windows 用户可在应用内「设置 → 更新」自动升级，或下载并安装 [v1.1.0 桌面客户端](https://nyairo.com/downloads/nyairo-1.1.0-setup.exe)，核对同名 `.sha256` 校验文件，再确认设置中的运行程序目录指向已升级后端、个人存档目录仍指向原存档。后端需要手动迁移时，沿用下方迁移流程并将 `NEW` 和 ZIP 文件名设为 `v1.1.0`。
+Windows 用户请通过 GitHub 手动下载并安装 [v1.1.1 桌面客户端](https://github.com/L1AN929/nyairo/releases/download/v1.1.1/nyairo-1.1.1-setup.exe)，核对同一 Release 中的 `.sha256` 校验文件，再确认设置中的运行程序目录指向已升级后端、个人存档目录仍指向原存档。后端需要手动迁移时，沿用下方迁移流程并将 `NEW` 和 ZIP 文件名设为 `v1.1.1`。
+
+### 历史发行说明 · v1.1.0
+
+`v1.1.0` 的可信度修复与日常互动更新记录保留在本次之前的发行说明中；该版本的标签与附件不变。
 
 默认 `candidate` 频道包含公开候选版与稳定版。希望只跟随稳定发行时，运行 `nyairo update --channel stable`。`v1.0.2`、`v1.0.1`、`v1.0.0`、`v0.9.2` 及更早版本的标签、ZIP、安装器和历史说明继续保留。
 
 ## 历史升级说明 · v0.9.2
 
-`v0.9.2` 是当前 GitHub prerelease 公开测试版（不是正式稳定版）。默认频道 `candidate` 会选到最新公开测试版；`--channel stable` 会跳过预发布版本。历史版本（`v0.9.1`、`v0.9.0`、`v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3`）标签、ZIP 与安装包保持原样归档；如需固定安装某一历史版本，可使用 `~/.local/bin/nyairo update --version v0.8.0`。
+`v0.9.2` 是历史 GitHub prerelease 公开测试版（不是正式稳定版）。默认频道 `candidate` 会选到最新公开测试版；`--channel stable` 会跳过预发布版本。历史版本（`v0.9.1`、`v0.9.0`、`v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3`）标签、ZIP 与安装包保持原样归档；如需固定安装某一历史版本，可使用 `~/.local/bin/nyairo update --version v0.8.0`。
 
-升级前请先按下面「更新过程中会保留什么」一节备份 `~/.nyairo` 个人数据目录（或在桌面端导出便携旅行箱 `.nyairo-suitcase.zip`），升级完成后确认聊天、人设与长期记忆正常可用。
+升级前请先按下面「更新过程中会保留什么」一节备份实际个人数据目录（命令行用户为 `~/.nyairo`；Windows 桌面端默认分为 `~/.nyairo-rc1` 与 `~/.nyairo-day`，注意桌面端内置 `.tar.gz` 快照排除 `.env`/`config.yaml` 等凭据，跨机恢复后需重填密钥，而 `.nyairo-suitcase.zip` 仅含脱敏选择性切片与 `SOUL.md`、不含完整聊天库与 Native M0 记忆库，不能替代完整快照），升级完成后确认聊天、人设与长期记忆正常可用。
 
 ### Windows 桌面端从 v0.9.0 升到 v0.9.2
 

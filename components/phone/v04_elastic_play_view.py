@@ -116,6 +116,7 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "experiment_id",
         "title",
         "question",
+        "work_versions",
         "original_snippet",
         "candidate_snippet",
         "take_text",
@@ -149,6 +150,8 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "rule_summary",
         "turn_text",
         "keepsake_title",
+        "real_prop_object_id",
+        "nickname",
         "fictional_prop_object_id",
         "fictional_role_cn",
     }),
@@ -173,6 +176,10 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "purpose_cn",
         "medium_kind",
         "linked_work_ref",
+        "work_version",
+        "sound_card",
+        "walk_observation",
+        "entry_id",
         "next_step_cn",
         "claimed_real_audio_recording",
         "place_id",
@@ -237,6 +244,8 @@ _OPTIONAL_BLANKABLE_FIELDS: frozenset[str] = frozenset({
     "divergence_memo_cn",
     "fictional_prop_object_id",
     "fictional_role_cn",
+    "real_prop_object_id",
+    "nickname",
     "active_step_ref",
     "preserve_draft_note",
     "offline_gap_note",
@@ -319,6 +328,25 @@ def _validate_request_payload(payload: Any, *, actor_side: str) -> str:
             raise ep_engine.V04ValidationError("INVALID_FIELDS", f"Blank string not allowed: {k}")
 
     return action
+
+
+def _compose_project_source_resolver(day_root: Path | str, resolver):
+    """Let a project page resolve her own saved route notes from the route owner.
+
+    Work versions and sound cards stay with the injected Supply/card resolver.  A
+    walk-note reference is read locally from ``phone/routes_market.json`` through the
+    same read adapter that guards its trip/stop identity; the partner view never
+    resolves a route note, even for a shared page.
+    """
+
+    from . import walk_observation_view as walk_view
+
+    def _resolve(**ref):
+        if "observation_id" in ref and "route_id" in ref:
+            return walk_view.personal_project_walk_observation_source(day_root, **ref)
+        return resolver(**ref) if resolver is not None else None
+
+    return _resolve
 
 
 def _compose_envelope(
@@ -452,6 +480,8 @@ def read_v04_elastic_play_view(
     *,
     has_subject_capability: bool = False,
     now_iso: Optional[str] = None,
+    work_source_resolver=None,
+    project_source_resolver=None,
 ) -> tuple[int, dict[str, Any]]:
     try:
         barrier = _rlf.load_unified_forget_barrier_readonly(day_root)
@@ -460,6 +490,8 @@ def read_v04_elastic_play_view(
                 day_root,
                 has_subject_capability=bool(has_subject_capability),
                 now_iso=now_iso,
+                work_source_resolver=work_source_resolver,
+                project_source_resolver=_compose_project_source_resolver(day_root, project_source_resolver),
             ),
             barrier,
         )
@@ -474,6 +506,8 @@ def mutate_v04_elastic_play_view(
     *,
     actor_side: str = "partner",
     now_iso: Optional[str] = None,
+    work_source_resolver=None,
+    project_source_resolver=None,
 ) -> tuple[int, dict[str, Any]]:
     try:
         _validate_request_payload(payload, actor_side=actor_side)
@@ -482,6 +516,8 @@ def mutate_v04_elastic_play_view(
             payload,
             actor_side=actor_side,
             now_iso=now_iso,
+            work_source_resolver=work_source_resolver,
+            project_source_resolver=_compose_project_source_resolver(day_root, project_source_resolver),
         )
         return 200, _compose_envelope(projected, read_only=False, command_status=cmd_status)
     except ep_engine.V04ElasticPlayError as exc:

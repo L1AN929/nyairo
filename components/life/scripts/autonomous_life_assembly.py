@@ -1539,6 +1539,14 @@ def runner_tick(assembled: dict[str, Any], *, act: bool = True,
     #       records exactly one transport result per event.
     contacts = assembled.get("contact_port")
     contact_step = contacts.tick() if contacts is not None else None
+    # v0.4 Ch.48 §九: the contact pass runs before the decision window, so an ordinary visit's
+    # transport row is already PROCESSED when the round reads ``contact.pending``.  Hand the
+    # bounded, body-free observation to the cycle so the very next decision can see that someone
+    # came by this tick.  It authorizes nothing: the visit stays OBSERVATION_ONLY and only the
+    # Decision can continue, set the work down or answer.
+    note_contact_tick = getattr(assembled.get("cycle"), "note_contact_tick", None)
+    if callable(note_contact_tick):
+        note_contact_tick(contact_step)
     if contact_step and int(contact_step.get("llm_calls") or 0) > 0:
         # The invitation already used this tick's fresh decision. Leave feeds untouched so
         # their events remain available to the next normal tick, rather than asking twice.

@@ -61,6 +61,7 @@ PARTNER_ALLOWED_ACTIONS: frozenset[str] = frozenset({
 
 SUBJECT_ALLOWED_ACTIONS: frozenset[str] = PARTNER_ALLOWED_ACTIONS | frozenset({
     "record_choice_episode",
+    "record_choice_outcome",
     "record_exposure_satiation",
     "park_or_resolve_conflict",
     "record_regret_reflection",
@@ -108,9 +109,13 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "chosen",
         "options",
         "choice_mode",
+        "social_context",
         "forgone_cost",
         "note_cn",
         "shared",
+    }),
+    "record_choice_outcome": COMMON_COMMAND_FIELDS | frozenset({
+        "episode_id", "expected_outcome_revision", "assessment", "summary_cn", "feedback_stage", "shared",
     }),
     "record_exposure_satiation": COMMON_COMMAND_FIELDS | frozenset({
         "domain",

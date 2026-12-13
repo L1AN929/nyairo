@@ -17,7 +17,8 @@ life scene never needs a bespoke verb or a bespoke state machine:
   ``PLACE_OR_MOVE`` / ``INTRODUCE_ITEM`` / ``TRANSFORM_CREATE`` /
   ``CONSUME_PORTION`` / ``CLEAN_SURFACE_OR_VESSEL`` / ``DISCARD_ITEM`` /
   ``OBSERVE_OBJECT`` / ``SPLIT_MATERIAL`` / ``ASSEMBLE_OR_DETACH_PART`` /
-  ``TRANSCRIBE_TO_PAPER`` / ``PATCH_OR_REPAIR`` / ``BORROW_NEIGHBORHOOD_ITEM`` /
+  ``CHECK_PART_FIT`` / ``TRANSCRIBE_TO_PAPER`` / ``PATCH_OR_REPAIR`` /
+  ``BORROW_NEIGHBORHOOD_ITEM`` /
   ``RETURN_BORROWED_ITEM`` / ``DELIVER_CARD_TO_PUBLIC_BOARD``.  The last three are
   the v0.4 Ch.42 cross-ring handoff (shared shelf / bookstore / public board); the
   borrowed thing is one real home object with an honest ``loan_meta``, never a
@@ -59,6 +60,7 @@ from typing import Any, Optional
 
 try:  # ``components/life/scripts`` is on sys.path in tests and the life service
     from state_tx_guard import (  # type: ignore[import-not-found]
+        replace_after_transient_reader,
         reconcile_evicted_or_active_op,
         stamp_receipt,
         state_file_lock,
@@ -69,11 +71,23 @@ except ImportError:  # pragma: no cover - world service bootstrap
     if str(_LIFE_SCRIPTS) not in sys.path:
         sys.path.insert(0, str(_LIFE_SCRIPTS))
     from state_tx_guard import (  # type: ignore[import-not-found,no-redef]
+        replace_after_transient_reader,
         reconcile_evicted_or_active_op,
         stamp_receipt,
         state_file_lock,
         trim_receipts_by_op_seq,
     )
+
+try:
+    from components.world.scripts import v08_general_object_use as _general_use
+    from components.world.scripts import v08_object_resources as _object_resources
+    from components.world.scripts import v08_object_timers as _object_timers
+    from components.world.scripts import v08_open_act_checkpoints as _act_checkpoints
+except ImportError:  # pragma: no cover - flat world/scripts import path
+    import v08_general_object_use as _general_use  # type: ignore[no-redef]
+    import v08_object_resources as _object_resources
+    import v08_object_timers as _object_timers
+    import v08_open_act_checkpoints as _act_checkpoints
 
 SCHEMA_VERSION = "world.v08.universal_matter.v1"
 VIEW_SCHEMA = "nyairo.v08.matter_space.v1"
@@ -107,6 +121,9 @@ _SUBJECT_SNAPSHOT_FIELDS: tuple[str, ...] = (
     "loan_meta",
     "material_units",
     "assembly_role",
+    "fit_size_class",
+    "accepts_insert_size_classes",
+    "fit_attempted_host_id",
     "assembled_into_id",
     "fit_status",
     "transcribed_source",
@@ -135,6 +152,8 @@ _SUBJECT_SNAPSHOT_FIELDS: tuple[str, ...] = (
     "water_smudged",
     "plate_lid_covered",
     "ring_dry_center_ratio",
+    "use_profile",
+    "use_state",
 )
 
 #: Primitives where the subject's own body must physically reach a named object.
@@ -155,12 +174,19 @@ _REACH_OBJECT_FIELDS: dict[str, tuple[str, ...]] = {
     "DISCARD_ITEM": ("object_id",),
     "SPLIT_MATERIAL": ("object_id",),
     "ASSEMBLE_OR_DETACH_PART": ("host_object_id", "part_object_id"),
+    "CHECK_PART_FIT": ("part_object_id", "host_object_id"),
     "TRANSCRIBE_TO_PAPER": ("object_id",),
     "PATCH_OR_REPAIR": ("object_id",),
     "RETURN_BORROWED_ITEM": ("object_id",),
     "DELIVER_CARD_TO_PUBLIC_BOARD": ("object_id",),
     "PACK_FOR_OUTING": ("carrier_id",),
     "COVER_WITH_PLATE_LID": ("object_id",),
+    "USE_OBJECT": ("object_id",),
+    "TRANSFER_RESOURCE": ("object_id", "source_object_id"),
+    # Reading a written slip is a real look at that physical object: she must be
+    # where it really is, and no shut lid may stand between them.  A note taken
+    # away before she looks is never read from a stale cue.
+    "READ_INSCRIBED_NOTE": ("object_id",),
 }
 
 OPEN_PRIMITIVES: tuple[str, ...] = (
@@ -180,13 +206,18 @@ OPEN_PRIMITIVES: tuple[str, ...] = (
     "OBSERVE_OBJECT",
     "SPLIT_MATERIAL",
     "ASSEMBLE_OR_DETACH_PART",
+    "CHECK_PART_FIT",
     "TRANSCRIBE_TO_PAPER",
     "PATCH_OR_REPAIR",
     "BORROW_NEIGHBORHOOD_ITEM",
     "RETURN_BORROWED_ITEM",
     "DELIVER_CARD_TO_PUBLIC_BOARD",
+    "RECEIVE_BOOKSHOP_OFFCUT",
     "PACK_FOR_OUTING",
     "COVER_WITH_PLATE_LID",
+    "USE_OBJECT",
+    "TRANSFER_RESOURCE",
+    "READ_INSCRIBED_NOTE",
 )
 
 #: Bounded relational posture for matter that sits *on* or *in* a carrier.
@@ -293,6 +324,16 @@ ASSEMBLY_ROLES: tuple[str, ...] = ("none", "host_frame", "insert_part")
 #: Whether an insert currently sits in a host (``fitted``), is honestly too big
 #: for it (``oversized_unfitted``) or is not part of any assembly (``none``).
 FIT_STATUSES: tuple[str, ...] = ("none", "fitted", "oversized_unfitted")
+#: The whole of the world pack's declared size vocabulary.  This is a coarse
+#: category, not a physical measurement engine: a part is compared by category
+#: against what a host explicitly says it accepts.
+SIZE_CLASSES: tuple[str, ...] = ("small", "medium", "large")
+_SIZE_CLASS_ORDER: dict[str, int] = {name: index for index, name in enumerate(SIZE_CLASSES)}
+#: The finite vocabulary of what an honest measuring tool can check.  A tool
+#: only compares declarations the world already carries; it never invents a
+#: size for an undeclared piece.  ``fit_size_class`` is the category comparison
+#: the assembly path already uses.
+MEASURE_KINDS: tuple[str, ...] = ("fit_size_class",)
 #: Honest visible wear: untouched, a loose edge, or a real past repair.
 WEAR_STATES: tuple[str, ...] = ("intact", "loose_edge", "patched")
 
@@ -425,6 +466,13 @@ _ERROR_STATUS: dict[str, int] = {
     "NOT_A_LOAN_ITEM": 409,
     "LOAN_EXTENSION_UNSUPPORTED": 409,
     "CARD_NOT_INSCRIBED": 409,
+    "CAPABILITY_NOT_SUPPORTED": 409,
+    "CAPABILITY_AMBIGUOUS": 409,
+    "NO_READABLE_CONTENT": 409,
+    "END_OF_READABLE": 409,
+    "INVALID_MODE": 409,
+    "COOLDOWN_ACTIVE": 409,
+    "RESOURCE_EXHAUSTED": 409,
     "NEIGHBORHOOD_UNAVAILABLE": 503,
 }
 
@@ -730,6 +778,104 @@ def _default_zones() -> dict[str, dict[str, Any]]:
     return {row["zone_id"]: row for row in rows}
 
 
+def _normalize_size_classes(value: Any) -> list[str]:
+    """Keep only the world pack's declared size categories, in canonical order."""
+
+    if isinstance(value, str) or not isinstance(value, Sequence):
+        return []
+    seen: set[str] = set()
+    out: list[str] = []
+    for entry in value:
+        name = str(entry or "").strip().lower()
+        if name in SIZE_CLASSES and name not in seen:
+            seen.add(name)
+            out.append(name)
+    return sorted(out, key=lambda name: _SIZE_CLASS_ORDER[name])
+
+
+def _declared_size_fields(source: Mapping[str, Any]) -> tuple[Optional[str], list[str]]:
+    """Read a step's finite size declarations, rejecting unknown categories."""
+
+    size_class: Optional[str] = None
+    if source.get("fit_size_class") is not None:
+        size_class = _choice(source.get("fit_size_class"), SIZE_CLASSES, field="fit_size_class")
+    accepted: list[str] = []
+    raw_accepts = source.get("accepts_insert_size_classes")
+    if raw_accepts is not None:
+        if isinstance(raw_accepts, str) or not isinstance(raw_accepts, Sequence):
+            raise V08MatterError(
+                "INVALID_FIELDS", "accepts_insert_size_classes must be a list of size classes"
+            )
+        for entry in raw_accepts:
+            name = str(entry or "").strip().lower()
+            if name not in SIZE_CLASSES:
+                raise V08MatterError(
+                    "INVALID_FIELDS", "accepts_insert_size_classes contains an unknown size class"
+                )
+            if name not in accepted:
+                accepted.append(name)
+        accepted = sorted(accepted, key=lambda name: _SIZE_CLASS_ORDER[name])
+    return size_class, accepted
+
+
+def _normalize_measure_kinds(value: Any) -> list[str]:
+    """Keep only the world pack's declared measuring kinds, in canonical order."""
+
+    if value is None:
+        return []
+    if isinstance(value, str):
+        raw = [value]
+    elif isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        raw = list(value)
+    else:
+        return []
+    out: list[str] = []
+    for entry in raw:
+        name = str(entry or "").strip().lower()
+        if name in MEASURE_KINDS and name not in out:
+            out.append(name)
+    return out
+
+
+def _declared_measure_fields(source: Mapping[str, Any]) -> list[str]:
+    """Read a step's measuring declarations, rejecting unknown kinds."""
+
+    raw = source.get("measure_kinds")
+    if raw is None:
+        return []
+    if isinstance(raw, str) or not isinstance(raw, Sequence):
+        raise V08MatterError(
+            "INVALID_FIELDS", "measure_kinds must be a list of measuring kinds"
+        )
+    out: list[str] = []
+    for entry in raw:
+        name = str(entry or "").strip().lower()
+        if name not in MEASURE_KINDS:
+            raise V08MatterError(
+                "INVALID_FIELDS", "measure_kinds contains an unknown measuring kind"
+            )
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def _declared_insert_fit(host: Mapping[str, Any], part: Mapping[str, Any]) -> Optional[bool]:
+    """Return the pack's verdict for a fully declared pair, else ``None``.
+
+    ``None`` means "not enough declarations": the caller keeps the old explicit
+    ``part_fits`` semantics instead of inventing a measurement.
+    """
+
+    part_class = str(part.get("fit_size_class") or "").strip().lower()
+    accepted = host.get("accepts_insert_size_classes")
+    if part_class not in SIZE_CLASSES or not isinstance(accepted, Sequence) or isinstance(accepted, str):
+        return None
+    accepted_classes = {str(name).strip().lower() for name in accepted}
+    if not accepted_classes:
+        return None
+    return part_class in accepted_classes
+
+
 def _object_row(
     object_id: str,
     label_cn: str,
@@ -741,9 +887,14 @@ def _object_row(
     visibility: str = "shared",
     material_units: int = 1,
     assembly_role: str = "none",
+    fit_size_class: Optional[str] = None,
+    accepts_insert_size_classes: Sequence[str] = (),
+    measure_kinds: Sequence[str] = (),
 ) -> dict[str, Any]:
     role = str(assembly_role or "none").strip().lower()
     units = int(material_units)
+    size_class = str(fit_size_class or "").strip().lower()
+    accepted = _normalize_size_classes(accepts_insert_size_classes)
     return {
         "object_id": object_id,
         "label_cn": label_cn,
@@ -752,6 +903,11 @@ def _object_row(
         "capacity_slots": int(capacity_slots),
         "material_units": max(1, min(24, units)),
         "assembly_role": role if role in ASSEMBLY_ROLES else "none",
+        "fit_size_class": size_class if size_class in SIZE_CLASSES else None,
+        "accepts_insert_size_classes": accepted,
+        # What this real thing can honestly check, never a general "smart tool".
+        "measure_kinds": _normalize_measure_kinds(measure_kinds),
+        "fit_attempted_host_id": None,
         "assembled_into_id": None,
         "fit_status": "none",
         "transcribed_source": None,
@@ -849,6 +1005,8 @@ def _default_state() -> dict[str, Any]:
         "recent_acts": [],
         "operations": {},
         "discards": [],
+        "pending_body_reliefs": [],
+        "open_act_checkpoints": {},
     }
 
 
@@ -872,21 +1030,19 @@ def _write_locked(func):
     return wrapper
 
 
-def _read_state_zero_write(root: Path | str) -> dict[str, Any]:
+def _read_state_zero_write(root: Path | str, *, parsed_snapshot: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """Parse the state file without creating anything.  Missing/corrupt reads as defaults."""
 
     path = state_path(root)
     state = _default_state()
-    try:
-        if not path.is_file() or path.is_symlink():
+    parsed = parsed_snapshot
+    if parsed is None:
+        try:
+            if not path.is_file() or path.is_symlink():
+                return state
+            parsed = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
             return state
-        raw = path.read_text(encoding="utf-8")
-    except OSError:
-        return state
-    try:
-        parsed = json.loads(raw)
-    except (ValueError, TypeError):
-        return state
     if not isinstance(parsed, Mapping):
         return state
 
@@ -991,6 +1147,8 @@ def _read_state_zero_write(root: Path | str) -> dict[str, Any]:
 
     if isinstance(parsed.get("recent_acts"), list):
         state["recent_acts"] = copy.deepcopy(parsed["recent_acts"])
+    if isinstance(parsed.get("open_act_checkpoints"), Mapping):
+        state["open_act_checkpoints"] = copy.deepcopy(dict(parsed["open_act_checkpoints"]))
     if isinstance(parsed.get("operations"), Mapping):
         state["operations"] = copy.deepcopy(dict(parsed["operations"]))
     if isinstance(parsed.get("discards"), list):
@@ -1015,7 +1173,49 @@ def _read_state_zero_write(root: Path | str) -> dict[str, Any]:
             for rk, rv in parsed["micro_renovations"].items()
             if isinstance(rk, str) and rk.strip() and isinstance(rv, Mapping)
         }
+    if isinstance(parsed.get("pending_body_reliefs"), list):
+        state["pending_body_reliefs"] = [
+            copy.deepcopy(dict(row))
+            for row in parsed["pending_body_reliefs"][-64:]
+            if isinstance(row, Mapping) and str(row.get("receipt_id") or "").strip()
+        ]
+    _align_shared_loan_metadata_zero_write(root, state)
     return state
+
+
+def _align_shared_loan_metadata_zero_write(root: Path | str, state: dict[str, Any]) -> None:
+    """The lender owns dates; custody metadata is a read-through, not a second clock.
+
+    No cross-owner write or reverse lock acquisition is needed after an answer.
+    Old snapshots without a negotiated request keep their historical metadata.
+    """
+
+    module = _neighborhood()
+    if not module or not module.state_file_path(root).is_file():
+        return
+    try:
+        neighborhood, _exists = module.load_state_readonly(root)
+    except Exception as exc:
+        if getattr(exc, "reason_code", None) is not None:
+            raise V08MatterError(str(exc.reason_code), str(exc.detail), status_code=int(exc.http_status)) from exc
+        raise
+    shelf = neighborhood["public_life"]["shared_shelf"]["items"]
+    for obj in state["matter_objects"].values():
+        meta = obj.get("loan_meta")
+        if not isinstance(meta, dict) or meta.get("source_ring") != "shared_shelf" or not _is_active(obj):
+            continue
+        item = shelf.get(str(meta.get("neighborhood_item_id") or ""))
+        if not isinstance(item, Mapping) or item.get("status") != "borrowed" or item.get("holder") != "subject":
+            continue
+        if meta.get("loan_id") is not None and meta["loan_id"] != item.get("loan_id"):
+            continue
+        request = item.get("extension_request")
+        if not isinstance(request, Mapping) or request.get("loan_id") != item.get("loan_id"):
+            continue
+        meta["due_at"] = item.get("due_at")
+        meta["extension_count"] = int(item.get("extension_count") or 0)
+        meta["extension_status"] = request.get("state")
+        meta["affection_score_coupled"] = False
 
 
 def _atomic_write_state(root: Path | str, state: Mapping[str, Any]) -> None:
@@ -1037,7 +1237,7 @@ def _atomic_write_state(root: Path | str, state: Mapping[str, Any]) -> None:
             os.chmod(tmp_name, 0o600)
         except OSError:
             pass
-        os.replace(tmp_name, str(path))
+        replace_after_transient_reader(tmp_name, str(path))
     finally:
         try:
             if os.path.exists(tmp_name):
@@ -1215,6 +1415,8 @@ def _refresh_subject_belief(live: dict[str, Any]) -> None:
 
     live["subject_last_seen_parent"] = live.get("parent_id")
     live["subject_last_seen_snapshot"] = _capture_subject_snapshot(live)
+    live.pop("subject_unobserved_use_state", None)
+    live.pop("subject_search_miss_at", None)
     live["impression_stale"] = False
     live["not_at_believed_spot"] = False
     live["last_miss_parent"] = None
@@ -1240,8 +1442,10 @@ def _record_subject_reach_miss(
     live["last_miss_parent"] = believed_parent
     # Clear the believed spot: she no longer asserts it is anywhere in particular.
     # (Legacy state may still carry ``SUBJECT_MISSING_SPOT``; the guard accepts it.)
+    # Only *that* spot is negated: her frozen last impression of the thing itself
+    # stays as the memory it always was -- an empty spot says nothing about a
+    # thing having moved, been taken, or been given a new home.
     live["subject_last_seen_parent"] = ""
-    live["subject_last_seen_snapshot"] = None
     return spot, label
 
 
@@ -1271,7 +1475,123 @@ def _object_is_hidden_from_subject(
     return _object_is_hidden_from_subject(objects, parent_id, _depth=_depth + 1)
 
 
-def _subject_believed_state(state: Mapping[str, Any]) -> dict[str, Any]:
+#: Resting *on* a closed lid is not resting inside it: these postures stay in
+#: plain sight even when the carrier itself is shut.
+_OPEN_SIDED_RELATIONS: frozenset[str] = frozenset({
+    "on", "draped_on", "leaning_on", "attached_to",
+})
+
+
+def _object_obscured_by_container(
+    objects: Mapping[str, Any], object_id: str, *, _depth: int = 0
+) -> bool:
+    """True when a shut (or not-yet-opened) container puts the thing out of sight.
+
+    This is the ordinary *lid* fact, one step weaker than a seal: a closed drawer,
+    a lidded tin, a shut pencil box, an unopened bag.  The thing is still really
+    where it is -- only her eye and her hand are stopped at the lid until she
+    really opens it.  Only real ancestors count, so a book's own closed cover
+    never hides the book itself.
+    """
+
+    if _depth > 8:
+        return False
+    obj = objects.get(object_id)
+    if not isinstance(obj, Mapping):
+        return False
+    if str(obj.get("placement_relation") or "") in _OPEN_SIDED_RELATIONS:
+        return False
+    parent_id = str(obj.get("parent_id") or "")
+    parent = objects.get(parent_id) if parent_id else None
+    if not isinstance(parent, Mapping):
+        return False
+    if _is_sealed_from_subject(parent) or _object_open_state(parent) != "open":
+        return True
+    return _object_obscured_by_container(objects, parent_id, _depth=_depth + 1)
+
+
+def _subject_holds_or_carries(
+    objects: Mapping[str, Any], object_id: str, *, max_depth: int = MAX_CARRIER_CHAIN_DEPTH
+) -> bool:
+    """True when the thing itself, or any carrier holding it, is in her hand.
+
+    A thing physically in her hand (or in a container she is carrying) travels
+    with her, so it is never "somewhere else" no matter which place she is
+    standing in.  Pure read of real ``held_by``/``parent_id`` rows; never
+    invents a carried state.
+    """
+
+    cur = str(object_id or "")
+    seen: set[str] = set()
+    for _ in range(max(1, int(max_depth))):
+        if not cur or cur in seen:
+            return False
+        seen.add(cur)
+        obj = objects.get(cur)
+        if not isinstance(obj, Mapping):
+            return False
+        if str(obj.get("held_by") or "") == "subject":
+            return True
+        cur = str(obj.get("parent_id") or "")
+    return False
+
+
+def _subject_presence_gate(
+    state: Mapping[str, Any], root: Path | str, object_id: str
+) -> Optional[str]:
+    """Whether the thing is out of her physical reach right now, and why.
+
+    Returns ``"not_here"`` when she is genuinely elsewhere (or mid-walk) and the
+    thing is not travelling with her, ``"not_visible"`` when a shut/sealed
+    container stands between them, or ``None`` when she can reach it.  Never
+    names the real parent, the container or the other place.
+    """
+
+    objects = state.get("matter_objects") or {}
+    presence = _subject_presence_zero_write(root)
+    with_her = False
+    if presence["known"]:
+        loc = _derive_effective_location_readonly(
+            object_id,
+            objects,
+            zones_by_id=state.get("zones") or {},
+            perspective="actual",
+            journey_doc=_read_neighborhood_journey_zero_write(root),
+        )
+        with_her = bool(loc.get("carried_on_journey")) or _subject_holds_or_carries(
+            objects, object_id
+        )
+        if not with_her:
+            if presence["in_transit"]:
+                return "not_here"
+            if str(loc.get("effective_place_id") or "home") != str(
+                presence.get("place_id") or "home"
+            ):
+                return "not_here"
+    if _object_is_hidden_from_subject(objects, object_id):
+        return "not_visible"
+    if _object_obscured_by_container(objects, object_id):
+        return "not_visible"
+    return None
+
+
+def _subject_perception_block(
+    state: Mapping[str, Any], root: Path | str, object_id: str
+) -> Optional[str]:
+    """Why *now* she cannot see or touch this object, or ``None`` when she can.
+
+    Two real facts, both already owned elsewhere: the distance between where she
+    actually is and where the thing actually is (a thing in her hand or in a
+    carrier she is carrying is always with her), and a container between her eye
+    and the thing (sealed / not opened / closed).  Never returns the real parent,
+    the container or the other place -- only the bare fact that it is not here in
+    front of her.
+    """
+
+    return _subject_presence_gate(state, root, object_id)
+
+
+def _subject_believed_state(state: Mapping[str, Any], *, now_dt: Optional[datetime] = None) -> dict[str, Any]:
     """Rebuild the space as the subject believes it, with zero pre-miss truth.
 
     Every stale object is projected back to ``subject_last_seen_parent`` using its
@@ -1319,6 +1639,13 @@ def _subject_believed_state(state: Mapping[str, Any]) -> dict[str, Any]:
 
         if _is_sealed_from_subject(obj):
             obj["inscribed_text_cn"] = None
+        # A mode/page change does not imply a location miss. Keep only the old
+        # use state until an actual observation, independently of physical moves.
+        prior_use = obj.get("subject_unobserved_use_state")
+        if isinstance(prior_use, Mapping):
+            obj["use_state"] = copy.deepcopy(dict(prior_use))
+        if now_dt is not None:
+            _object_timers.settle_object_timers(obj, now_dt)
 
     return believed
 
@@ -1490,8 +1817,11 @@ def _validate_placement(
             # A capacity-0 carrier is furniture/surface: something may sit
             # plainly on it or be leant/draped/attached on its *outside* --
             # that uses no interior slot and is not container nesting.
-            # Inside/tucked placement still needs a real container/pocket.
-            if carrier_relation in exterior_relations or carrier_relation == "on":
+            # A page marker tucked between pages also takes no interior slot,
+            # and ``_validate_carrier_relation`` still proves the target really
+            # has pages/pocket/container before that is allowed.  Inside
+            # placement still needs a real container/pocket.
+            if carrier_relation in exterior_relations or carrier_relation in ("on", "tucked_in"):
                 return
             raise V08MatterError("INVALID_CONTAINMENT", "target cannot contain another object")
     if target_zone is not None and target_zone.get("surface_cleanliness") == "soiled" and obj.get("paper_like"):
@@ -1525,7 +1855,9 @@ def _carrier_capabilities(obj: Mapping[str, Any]) -> dict[str, bool]:
     caps = {
         "container": capacity > 0 or str(obj.get("item_kind") or "") == "vessel",
         "pocketable": False,
-        "readable": False,
+        # A declarative readable capability is the generic "this thing has
+        # pages" fact; it is never inferred from a title or goods name.
+        "readable": _general_use.declares_readable_capability(obj),
         "surface": True,
     }
     for source in (obj, profile):
@@ -1672,6 +2004,79 @@ def _read_neighborhood_journey_zero_write(root: Path | str) -> Optional[dict[str
     return dict(journey) if isinstance(journey, Mapping) else None
 
 
+#: Where each real lender's hand-over physically happens (v0.4 Ch.39 §三 出行 /
+#: Ch.42 §三 借还).  A shelf item lives at the street corner; a book lives in the
+#: bookshop.  Borrowing is a hand-over at that spot, never a remote delivery.
+_LOAN_HANDOVER_PLACES: dict[str, str] = {
+    "shared_shelf": "street_corner",
+    "bookstore": "bookstore",
+}
+#: Where a real return can be handed back.  A closed bookshop still takes the
+#: book at its porch return box (Ch.42 §三), so the doorstep counts for books.
+_LOAN_RETURN_PLACES: dict[str, frozenset[str]] = {
+    "shared_shelf": frozenset({"street_corner"}),
+    "bookstore": frozenset({"bookstore", "porch"}),
+}
+#: Zones that physically sit inside the flat.  Acting on them from the street or
+#: mid-walk would be a teleport, so a home-bound act needs her to be home.
+_HOME_ZONE_IDS: frozenset[str] = frozenset({
+    "home_desk", "home_staging_corner", "home_fridge", "home_fridge_door",
+    "kitchen_counter", "kitchen_stove", "dining_table", "kitchen_sink",
+    "subject_private_drawer", "window_side", "window_sill", "home_rack",
+})
+
+#: How long one honest look that came up empty keeps the same search out of her
+#: daily candidates.  Not finding something is a real ending: she may let it be
+#: for a while and pick it up later instead of being handed it every round.
+SUBJECT_SEARCH_BACKOFF_MINUTES = 120
+
+
+def _subject_search_is_resting(obj: Mapping[str, Any], now_dt: datetime) -> bool:
+    """True while a look that already failed is still fresh enough to leave be."""
+
+    last = _parse_iso(obj.get("subject_search_miss_at"))
+    if last is None:
+        return False
+    return now_dt < (last + timedelta(minutes=SUBJECT_SEARCH_BACKOFF_MINUTES))
+
+
+def _subject_presence_zero_write(root: Path | str) -> dict[str, Any]:
+    """Where the subject really is right now, read zero-write from the journey.
+
+    ``known`` stays False on an instance that never ran the v0.4 neighborhood, so
+    a pure matter world is never blocked by a place it does not have.  ``place_id``
+    is ``None`` while she is genuinely walking between places -- mid-transit is a
+    real state, not a place, and nothing at either end may be touched from it.
+    """
+
+    journey = _read_neighborhood_journey_zero_write(root)
+    if journey is None:
+        return {"known": False, "in_transit": False, "place_id": None, "state": None}
+    state_label = str(journey.get("state") or "").strip().lower()
+    place_raw = str(journey.get("current_place_id") or "").strip()
+    if state_label in ("in_transit", "paused_at_node") and not place_raw:
+        return {"known": True, "in_transit": True, "place_id": None, "state": state_label}
+    place_id = place_raw or "home"
+    return {"known": True, "in_transit": False, "place_id": place_id, "state": state_label}
+
+
+#: A borrowed thing only lends a hand with cutting when it really can cut: a
+#: ruler's steel edge, a blade, a pair of scissors.  A pack of spring clips is a
+#: perfectly good borrowed tool and a perfectly useless knife, so it never turns
+#: into one just because it happens to be on loan.
+_CUTTING_TOOL_TOKENS: tuple[str, ...] = (
+    "刀", "剪", "尺", "裁", "刃", "锯",
+    "knife", "scissor", "cutter", "ruler", "blade", "shears", "saw",
+)
+
+
+def _object_cuts_paper(obj: Mapping[str, Any]) -> bool:
+    """Does this real object plausibly serve as a cutting edge?"""
+
+    haystack = _object_haystack(obj).lower()
+    return any(token in haystack for token in _CUTTING_TOOL_TOKENS)
+
+
 def _believed_parent_of(obj: Mapping[str, Any]) -> str:
     """The carrier the subject may act on -- never the God-view real parent."""
 
@@ -1764,8 +2169,20 @@ def _derive_effective_location_readonly(
         raw_carried = journey.get("carried_item_ids")
         if isinstance(raw_carried, (list, tuple)):
             carried_ids = [str(item) for item in raw_carried if str(item or "").strip()]
+    # The v0.4 journey records the *lender* item id on borrow (e.g. ``paper_ruler``),
+    # while the home mirror is ``nb_<ring>_<item>``.  Additive only: a borrowed
+    # mirror also counts as carried when its lender id is on the journey, so the
+    # two id spaces line up without touching the v0.4 ledger.
+    carried_lookup = list(([oid] + chain))
+    self_obj = objects.get(oid)
+    if isinstance(self_obj, Mapping):
+        self_meta = self_obj.get("loan_meta")
+        if isinstance(self_meta, Mapping):
+            nb_id = str(self_meta.get("neighborhood_item_id") or "")
+            if nb_id:
+                carried_lookup.append(nb_id)
     carried_on_journey = bool(carried_ids) and any(
-        candidate in carried_ids for candidate in ([oid] + chain)
+        candidate in carried_ids for candidate in carried_lookup
     )
     if carried_on_journey and journey is not None:
         journey_state = str(journey.get("state") or "")
@@ -1956,6 +2373,26 @@ def _zone_id_for(state: Mapping[str, Any], obj: Mapping[str, Any]) -> Optional[s
             return None
         parent_id = parent.get("parent_id")
     return None
+
+
+def _object_lights(state: Mapping[str, Any], root: Path | str, now_text: str,
+                   *, actor_side: str) -> dict[str, str]:
+    from components.world.scripts import v08_microzone_ecology as microzone
+    from components.world.scripts.v08_object_lighting import lighting_at_objects
+
+    objects = {oid: obj for oid, obj in _active_objects(state).items()
+               if not obj.get("_subject_hidden")
+               and not (actor_side == "partner" and _is_private_object(state, obj))}
+    ambient = microzone.read_ambient_lights_zero_write(root, now_iso=now_text)
+    zone_lights = {}
+    for zid, zone in (state.get("zones") or {}).items():
+        spot = _ZONE_TO_MICROZONE_SPOT.get(zid)
+        # Existing indoor surfaces share room ambient light; unrecognised outdoor
+        # locations stay unknown, never gain light from an object name.
+        if spot is None and zone.get("ambient_zone") == "room":
+            spot = "desk_inner"
+        zone_lights[zid] = ambient.get(spot, "unknown")
+    return lighting_at_objects(objects, state.get("zones") or {}, zone_lights)
 
 
 def _note_familiar_contact(
@@ -2841,8 +3278,9 @@ def _settle_state(
         obj = objects[oid]
         if not isinstance(obj, dict) or not _is_active(obj):
             continue
+        timed_change = _object_timers.settle_object_timers(obj, now_dt)
         flags = _settle_object(state, obj, now_dt, now_text, env_context=env_context)
-        if flags["dirty"]:
+        if flags["dirty"] or timed_change:
             counts["settled_items"] += 1
         if flags["cooled"]:
             counts["cooled"] += 1
@@ -2945,16 +3383,74 @@ def note_legibility(obj: Mapping[str, Any]) -> Optional[str]:
     return "clear"
 
 
-def _inscription_suffix(obj: Mapping[str, Any]) -> str:
-    """A short, bounded hint that the item carries a written note."""
+def _inscription_suffix(obj: Mapping[str, Any], *, visible: bool = True) -> str:
+    """A short, bounded hint that the item carries a written note.
+
+    ``visible=False`` is the character's unread view: the paper physically has
+    writing, but the words on it are not yet hers to know.  The hint says only
+    that much -- never a snippet that would read the note for her.
+    """
 
     text = _inscription_text(obj)
     if not text:
         return ""
+    if not visible:
+        return "（上面有字，还没细看）"
     snippet = text if len(text) <= 24 else text[:23] + "…"
     if note_legibility(obj) == "smudged":
         return f"（上面隐约写着：{snippet}）"
     return f"（写着：{snippet}）"
+
+
+def _inscription_digest(text: str) -> int:
+    """A cheap fingerprint of the exact words currently on the paper.
+
+    Only a fingerprint is stored next to the read fact -- the note itself stays
+    the one and only copy of its words, never a second stored transcription.
+    """
+
+    return zlib.crc32(text.encode("utf-8")) & 0xFFFFFFFF
+
+
+def note_read_state(obj: Mapping[str, Any]) -> Optional[str]:
+    """What the subject has really done with this written slip, from live facts.
+
+    ``None`` when the object carries no inscription.  ``"unread"`` means no real
+    look happened yet; ``"looked_unreadable"`` means she looked while the ink was
+    smudged and did not get the whole message; ``"read"`` means she looked at a
+    clear slip and the words she saw are still the words on it.  Having read it
+    once is a fact, not a daily check-in: there is no streak or counter.
+    """
+
+    text = _inscription_text(obj)
+    if not text:
+        return None
+    digest = _inscription_digest(text)
+    read_at = obj.get("subject_note_read_at")
+    read_digest = obj.get("subject_note_read_digest")
+    if (
+        isinstance(read_at, str)
+        and read_at
+        and isinstance(read_digest, int)
+        and read_digest == digest
+    ):
+        return "read"
+    looked_at = obj.get("subject_note_looked_at")
+    looked_digest = obj.get("subject_note_looked_digest")
+    if isinstance(looked_at, str) and looked_at:
+        # A look at these very words that did not finish; a look at other words
+        # (the slip was rewritten) says nothing about the new text.
+        if looked_digest is None or (
+            isinstance(looked_digest, int) and looked_digest == digest
+        ):
+            return "looked_unreadable"
+    return "unread"
+
+
+def _faint_inscription_text(text: str) -> str:
+    """What remains faintly recognizable on damp, smudged paper (bounded)."""
+
+    return text if len(text) <= 24 else text[:23] + "…"
 
 
 def _craft_role_decoration(state: Mapping[str, Any], obj: Mapping[str, Any]) -> tuple[str, str]:
@@ -2987,15 +3483,19 @@ def _craft_role_decoration(state: Mapping[str, Any], obj: Mapping[str, Any]) -> 
     return prefix, suffix
 
 
-def derived_role_cn(state: Mapping[str, Any], obj: Mapping[str, Any]) -> str:
+def derived_role_cn(
+    state: Mapping[str, Any], obj: Mapping[str, Any], *, inscription_visible: bool = True
+) -> str:
     """Derive a human-visible role from live state alone."""
 
-    base = _base_role_cn(state, obj)
+    base = _base_role_cn(state, obj, inscription_visible=inscription_visible)
     prefix, suffix = _craft_role_decoration(state, obj)
     return prefix + base + suffix
 
 
-def _base_role_cn(state: Mapping[str, Any], obj: Mapping[str, Any]) -> str:
+def _base_role_cn(
+    state: Mapping[str, Any], obj: Mapping[str, Any], *, inscription_visible: bool = True
+) -> str:
 
     kind = str(obj.get("item_kind") or "everyday")
     suffix = _proposed_suffix(obj)
@@ -3062,7 +3562,7 @@ def _base_role_cn(state: Mapping[str, Any], obj: Mapping[str, Any]) -> str:
         return base + portions + suffix
 
     if kind == "paper":
-        inscription = _inscription_suffix(obj)
+        inscription = _inscription_suffix(obj, visible=inscription_visible)
         if inscription:
             if note_legibility(obj) == "smudged":
                 return "沾水晕开的纸片" + inscription + suffix
@@ -3073,8 +3573,8 @@ def _base_role_cn(state: Mapping[str, Any], obj: Mapping[str, Any]) -> str:
     if kind == "tool":
         return "可用的工具" + suffix
     if kind == "keepsake":
-        return "留下的纪念小物" + _inscription_suffix(obj) + suffix
-    return "日常小物" + _inscription_suffix(obj) + suffix
+        return "留下的纪念小物" + _inscription_suffix(obj, visible=inscription_visible) + suffix
+    return "日常小物" + _inscription_suffix(obj, visible=inscription_visible) + suffix
 
 
 # ---------------------------------------------------------------------------
@@ -3183,7 +3683,7 @@ def _apply_neighborhood_command(root: Path | str, payload: dict[str, Any], *, no
                 str(reason), str(getattr(exc, "detail", "") or reason), status_code=int(http_status)
             ) from exc
         raise
-    return {"result": result, "projected": projected}
+    return {"status_label": _status, "result": result, "projected": projected}
 
 
 # ---------------------------------------------------------------------------
@@ -3357,6 +3857,11 @@ def _normalize_custom_matter_profile(value: Any) -> dict[str, Any]:
     for key in ("paper_like", "water_source", "portable"):
         if isinstance(value.get(key), bool):
             out[key] = value[key]
+    # An authored object may declare that it legitimately belongs inside a
+    # container (a filter, a lid, any legal accessory).  Without this it is
+    # treated like any other solid occupying the interior.
+    if isinstance(value.get("container_compatible"), bool):
+        out["container_compatible"] = value["container_compatible"]
     shelf_life = value.get("shelf_life_hours")
     if isinstance(shelf_life, (int, float)) and not isinstance(shelf_life, bool) and float(shelf_life) > 0:
         out["shelf_life_hours"] = float(shelf_life)
@@ -3372,6 +3877,14 @@ def _normalize_custom_matter_profile(value: Any) -> dict[str, Any]:
     role = str(value.get("assembly_role") or "").strip().lower()
     if role in ASSEMBLY_ROLES:
         out["assembly_role"] = role
+    size_class = str(value.get("fit_size_class") or "").strip().lower()
+    if size_class in SIZE_CLASSES:
+        out["fit_size_class"] = size_class
+    # A host may declare, in the same finite vocabulary, which insert categories
+    # it accepts.  Absent or empty means the old explicit-only semantics.
+    accepted = _normalize_size_classes(value.get("accepts_insert_size_classes"))
+    if accepted:
+        out["accepts_insert_size_classes"] = accepted
     return out
 
 
@@ -3410,6 +3923,15 @@ def _custom_world_row(
         explicit_portable = bool(obj.get("portable"))
     if explicit_portable is None and placement is not None and isinstance(placement.get("portable"), bool):
         explicit_portable = bool(placement.get("portable"))
+    if "fit_size_class" not in profile:
+        raw_size = obj.get("fit_size_class")
+        size_class = str(raw_size or "").strip().lower()
+        if size_class in SIZE_CLASSES:
+            profile["fit_size_class"] = size_class
+    if "accepts_insert_size_classes" not in profile:
+        accepted = _normalize_size_classes(obj.get("accepts_insert_size_classes"))
+        if accepted:
+            profile["accepts_insert_size_classes"] = accepted
     item_kind = str(profile.get("item_kind") or "everyday")
     capacity = int(profile.get("capacity_slots") or 0)
     handheld_vessel = (
@@ -3421,7 +3943,10 @@ def _custom_world_row(
         or profile.get("water_source") is True
         or (capacity > 0 and not handheld_vessel)
     )
-    return {
+    raw_use_profile = obj.get("use_profile")
+    if raw_use_profile is None and isinstance(raw_profile, Mapping):
+        raw_use_profile = raw_profile.get("use_profile")
+    out_row: dict[str, Any] = {
         "object_id": object_id,
         "label_cn": name,
         "kind": kind,
@@ -3433,6 +3958,12 @@ def _custom_world_row(
         "portable": explicit_portable is not False,
         "is_zone": is_zone,
     }
+    if raw_use_profile is not None:
+        out_row["use_profile"] = copy.deepcopy(raw_use_profile)
+    raw_parent = str(obj.get("parent_id") or "").strip()
+    if raw_parent and not raw_parent.lower().startswith("subject_private"):
+        out_row["preferred_parent_id"] = raw_parent
+    return out_row
 
 
 def _custom_world_rows(root: Path | str) -> list[dict[str, Any]]:
@@ -3519,6 +4050,8 @@ def _object_from_custom_world(
 ) -> dict[str, Any]:
     profile = row.get("matter_profile") if isinstance(row.get("matter_profile"), Mapping) else {}
     object_id = str(row.get("object_id") or "")
+    pref_parent = str(row.get("preferred_parent_id") or "").strip()
+    effective_parent = pref_parent if pref_parent in _default_zones() and pref_parent != "subject_private_drawer" else parent_id
     item_kind = str(profile.get("item_kind") or "everyday")
     if item_kind not in ITEM_KINDS:
         item_kind = "everyday"
@@ -3530,13 +4063,17 @@ def _object_from_custom_world(
         object_id,
         str(row.get("label_cn") or object_id)[:60],
         item_kind=item_kind,
-        parent_id=parent_id,
+        parent_id=effective_parent,
         capacity_slots=min(24, int(capacity)),
         paper_like=paper_like,
         material_units=int(profile.get("material_units") or 1),
         assembly_role=str(profile.get("assembly_role") or "none"),
+        fit_size_class=profile.get("fit_size_class"),
+        accepts_insert_size_classes=profile.get("accepts_insert_size_classes") or (),
     )
     obj["from_custom_world"] = True
+    if profile.get("container_compatible") is True:
+        obj["container_compatible"] = True
     shelf_life = profile.get("shelf_life_hours")
     if isinstance(shelf_life, (int, float)) and not isinstance(shelf_life, bool) and float(shelf_life) > 0:
         obj["shelf_life_hours"] = float(shelf_life)
@@ -3547,6 +4084,19 @@ def _object_from_custom_world(
     if isinstance(portions, int) and not isinstance(portions, bool) and portions >= 1:
         obj["portions_total"] = min(99, int(portions))
         obj["portions_left"] = min(99, int(portions))
+    raw_use_profile = row.get("use_profile") if row.get("use_profile") is not None else profile.get("use_profile")
+    if raw_use_profile is not None:
+        try:
+            normalized_up = _general_use.normalize_use_profile(raw_use_profile)
+            obj["use_profile"] = normalized_up
+            obj["use_state"] = _general_use.initial_use_state(normalized_up)
+            if obj.get("portions_left") is None and any(
+                c.get("kind") == "consume" for c in normalized_up.get("capabilities") or ()
+            ):
+                obj["portions_total"] = 1
+                obj["portions_left"] = 1
+        except _general_use.GeneralUseValidationError:
+            pass
     return obj
 
 
@@ -3562,7 +4112,10 @@ def _discover_custom_world(root: Path | str) -> tuple[list[dict[str, Any]], list
     for row in rows:
         if row.get("is_zone"):
             zones.append(_custom_zone_from_row(row))
-        else:
+        if not row.get("is_zone") or row.get("use_profile"):
+            # Facilities already have a structural surface projection. An
+            # authored use rule also needs the existing operational object,
+            # otherwise the legacy affordance fallback silently loses it.
             objects.append(row)
     return zones, objects
 
@@ -3624,7 +4177,7 @@ def _extras_for_view(state: Mapping[str, Any], root: Path | str) -> list[dict[st
     profiled_ids = {
         str(row.get("object_id") or "").strip()
         for row in custom_objects
-        if row.get("has_matter_profile")
+        if row.get("has_matter_profile") or row.get("use_profile")
     }
     for row in _discover_open_objects(root):
         oid = str(row.get("object_id") or "").strip()
@@ -3636,7 +4189,7 @@ def _extras_for_view(state: Mapping[str, Any], root: Path | str) -> list[dict[st
         extras.append(_object_from_affordance(row))
     for row in custom_objects:
         oid = str(row.get("object_id") or "").strip()
-        if not oid or oid in known_zones or oid in known_objects or oid in seen:
+        if not oid or (oid in known_zones and not row.get("use_profile")) or oid in known_objects or oid in seen:
             continue
         seen.add(oid)
         extras.append(_object_from_custom_world(row))
@@ -3670,7 +4223,7 @@ def _ensure_object(
         if str(row.get("object_id") or "").strip() == oid:
             custom_row = row
             break
-    if custom_row is not None and custom_row.get("has_matter_profile"):
+    if custom_row is not None and (custom_row.get("has_matter_profile") or custom_row.get("use_profile")):
         obj = _object_from_custom_world(custom_row)
         state.setdefault("matter_objects", {})[oid] = obj
         if now_text is not None:
@@ -3809,9 +4362,22 @@ def _object_projection(
     subject_view: bool = False,
     journey_doc: Optional[Mapping[str, Any]] = None,
     now_dt: Optional[datetime] = None,
+    withhold_unread_inscription: bool = False,
 ) -> dict[str, Any]:
     object_id = str(obj.get("object_id") or "")
     actor_side = "subject" if subject_view else "partner"
+    # The words on a slip are not the subject's knowledge until she really read
+    # them.  When the engine can tell where she is, an unread inscription is a
+    # physical fact ("the paper has writing") but not readable content: the
+    # projection still shows the paper, the legibility and the honest read state,
+    # while the characters themselves stay off her ordinary surfaces.  The
+    # partner/author projection and the local editor/admin read keep the words.
+    note_state = note_read_state(obj)
+    inscription_visible = not (
+        subject_view
+        and withhold_unread_inscription
+        and note_state != "read"
+    )
     children = _visible_children_ids(state, object_id, actor_side=actor_side)
     association = obj.get("subject_association")
     reading_mark = obj.get("reading_mark")
@@ -3846,8 +4412,14 @@ def _object_projection(
         "portions_left": obj.get("portions_left"),
         "portions_total": obj.get("portions_total"),
         "paper_like": bool(obj.get("paper_like")),
-        "inscribed_text_cn": _inscription_text(obj),
+        "inscribed_text_cn": _inscription_text(obj) if inscription_visible else None,
         "note_legibility": note_legibility(obj),
+        # Whether *she* has really looked and read it: an honest fact beside the
+        # paper's own words, never a replacement for them.  Admin/author views
+        # keep the inscription itself exactly as before.
+        "note_read_state": note_state,
+        "subject_note_read_at": obj.get("subject_note_read_at"),
+        "subject_note_looked_at": obj.get("subject_note_looked_at"),
         "requires_cooking": bool(obj.get("requires_cooking")),
         "lent_by": obj.get("lent_by"),
         # v0.4 Ch.42: a borrowed neighborhood item keeps its honest loan record on
@@ -3859,11 +4431,16 @@ def _object_projection(
         "assembled_into_id": obj.get("assembled_into_id"),
         "assembled_parts_ids": _visible_assembled_parts_of(state, object_id, actor_side=actor_side),
         "fit_status": obj.get("fit_status") or "none",
+        "fit_size_class": obj.get("fit_size_class"),
+        "accepts_insert_size_classes": list(obj.get("accepts_insert_size_classes") or []),
+        "fit_attempted_host_id": obj.get("fit_attempted_host_id"),
         "transcribed_source": copy.deepcopy(obj.get("transcribed_source")),
         "wear_state": obj.get("wear_state") or "intact",
         "patch_note_cn": obj.get("patch_note_cn"),
         "visibility": obj.get("visibility") or "shared",
-        "derived_role_cn": derived_role_cn(state, obj),
+        "derived_role_cn": derived_role_cn(
+            state, obj, inscription_visible=inscription_visible
+        ),
         "subject_last_seen_parent": obj.get("subject_last_seen_parent"),
         "impression_stale": bool(obj.get("impression_stale")),
         "last_observed_at": obj.get("last_observed_at"),
@@ -3914,6 +4491,7 @@ def _object_projection(
         "is_water_ring",
         "ring_dry_center_ratio",
         "ring_dry_minutes",
+        "gift_meta",
     ):
         if opt_key in obj:
             row[opt_key] = copy.deepcopy(obj[opt_key])
@@ -3932,6 +4510,10 @@ def _object_projection(
         row["not_at_believed_spot"] = bool(obj.get("not_at_believed_spot"))
     if obj.get("from_open_affordance"):
         row["from_open_affordance"] = True
+    up_proj, us_proj = _general_use.project_use_profile_and_state(obj, now_dt=now_dt)
+    if up_proj is not None:
+        row["use_profile"] = up_proj
+        row["use_state"] = us_proj
     return row
 
 
@@ -4441,6 +5023,352 @@ def _project_staging_corner(state: Mapping[str, Any], *, actor_side: str) -> dic
     }
 
 
+def read_object_provenance_zero_write(
+    root: Path | str,
+    object_id: Any,
+    *,
+    actor_side: str = "partner",
+) -> dict[str, Any]:
+    """Read one world object's physical existence and visibility with zero writes.
+
+    Distinguishes ``source_missing``, ``source_corrupt``, and ``source_symlink_refused``
+    without falling back to default state, and withholds private details when
+    ``actor_side == "partner"`` and the object is private or hidden in a private zone.
+    """
+
+    if actor_side not in ("subject", "partner"):
+        raise V08MatterError("FORBIDDEN_ACTOR_SIDE", f"unknown actor_side: {actor_side!r}")
+
+    clean_oid = str(object_id or "").strip()
+    if not clean_oid:
+        return {
+            "source_state": "invalid_object_id",
+            "exists": False,
+            "active": False,
+            "visible": False,
+            "visible_to_partner": False,
+            "object_id": "",
+        }
+
+    raw_root = Path(root)
+    path = state_path(raw_root)
+    try:
+        if raw_root.is_symlink() or path.parent.is_symlink() or path.is_symlink():
+            return {
+                "source_state": "source_symlink_refused",
+                "exists": False,
+                "active": False,
+                "visible": False,
+                "visible_to_partner": False,
+                "object_id": clean_oid,
+            }
+    except OSError:
+        return {
+            "source_state": "source_corrupt",
+            "exists": False,
+            "active": False,
+            "visible": False,
+            "visible_to_partner": False,
+            "object_id": clean_oid,
+        }
+
+    if not path.exists():
+        return {
+            "source_state": "source_missing",
+            "exists": False,
+            "active": False,
+            "visible": False,
+            "visible_to_partner": False,
+            "object_id": clean_oid,
+        }
+    if not path.is_file():
+        return {
+            "source_state": "source_corrupt",
+            "exists": False,
+            "active": False,
+            "visible": False,
+            "visible_to_partner": False,
+            "object_id": clean_oid,
+        }
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+        parsed = json.loads(raw_text)
+    except (OSError, UnicodeDecodeError, ValueError, TypeError):
+        return {
+            "source_state": "source_corrupt",
+            "exists": False,
+            "active": False,
+            "visible": False,
+            "visible_to_partner": False,
+            "object_id": clean_oid,
+        }
+    if not isinstance(parsed, Mapping):
+        return {
+            "source_state": "source_corrupt",
+            "exists": False,
+            "active": False,
+            "visible": False,
+            "visible_to_partner": False,
+            "object_id": clean_oid,
+        }
+
+    raw_objects = parsed.get("matter_objects")
+    if raw_objects is None:
+        raw_objects = parsed.get("objects")
+    if raw_objects is None:
+        objects_map: dict[str, Mapping[str, Any]] = {}
+    elif isinstance(raw_objects, Mapping):
+        objects_map = {
+            str(k): v
+            for k, v in raw_objects.items()
+            if isinstance(k, str) and k.strip() and isinstance(v, Mapping)
+        }
+    elif isinstance(raw_objects, list):
+        objects_map = {
+            str(v.get("object_id")): v
+            for v in raw_objects
+            if isinstance(v, Mapping) and isinstance(v.get("object_id"), str) and str(v.get("object_id")).strip()
+        }
+    else:
+        return {
+            "source_state": "source_corrupt",
+            "exists": False,
+            "active": False,
+            "visible": False,
+            "visible_to_partner": False,
+            "object_id": clean_oid,
+        }
+
+    zones_map: dict[str, dict[str, Any]] = _default_zones()
+    if isinstance(parsed.get("zones"), Mapping):
+        for zid, zrow in parsed["zones"].items():
+            if isinstance(zrow, Mapping) and str(zid).strip():
+                zcopy = copy.deepcopy(dict(zrow))
+                zcopy.setdefault("zone_id", str(zid))
+                zones_map[str(zid)] = zcopy
+    custom_zones, _ = _discover_custom_world(raw_root)
+    for zrow in custom_zones or []:
+        if isinstance(zrow, Mapping) and zrow.get("zone_id"):
+            zones_map.setdefault(str(zrow["zone_id"]), copy.deepcopy(dict(zrow)))
+
+    normalized_state = {"zones": zones_map, "matter_objects": objects_map}
+    obj = objects_map.get(clean_oid)
+    if obj is None:
+        return {
+            "source_state": "ok",
+            "exists": False,
+            "active": False,
+            "visible": False,
+            "visible_to_partner": False,
+            "object_id": clean_oid,
+        }
+
+    active = _is_active(obj)
+    is_priv_to_partner = _is_private_object(normalized_state, obj)
+    visible_to_partner = bool(active and not is_priv_to_partner)
+    hidden_from_subject = _object_is_hidden_from_subject(objects_map, clean_oid)
+    visible_to_caller = visible_to_partner if actor_side == "partner" else bool(active and not hidden_from_subject)
+
+    if not active or not visible_to_caller:
+        return {
+            "source_state": "ok",
+            "exists": True,
+            "active": bool(active),
+            "consumed": bool(obj.get("consumed")),
+            "discarded": bool(obj.get("discarded")),
+            "returned_out": bool(obj.get("returned_out")),
+            "visible": False,
+            "visible_to_partner": visible_to_partner,
+            "object_id": clean_oid,
+            "label_cn": None,
+            "item_kind": None,
+            "paper_like": False,
+            "inscribed_text_cn": None,
+            "current_zone_id": None,
+            "current_zone_cn": None,
+            "parent_id": None,
+            "wear_state": None,
+            "lent_by": obj.get("lent_by"),
+        }
+
+    journey_doc = _read_neighborhood_journey_zero_write(raw_root)
+    location = _derive_effective_location_readonly(
+        clean_oid,
+        objects_map,
+        zones_by_id=zones_map,
+        perspective="subject" if actor_side == "subject" else "partner",
+        journey_doc=journey_doc,
+    )
+    eff_zone_id = location.get("effective_zone_id")
+    zone_row = zones_map.get(str(eff_zone_id or "")) if eff_zone_id else None
+    zone_label = str(zone_row.get("label_cn") or "") if isinstance(zone_row, Mapping) else ""
+    return {
+        "source_state": "ok",
+        "exists": True,
+        "active": True,
+        "consumed": False,
+        "discarded": False,
+        "returned_out": False,
+        "visible": True,
+        "visible_to_partner": visible_to_partner,
+        "object_id": clean_oid,
+        "label_cn": str(obj.get("label_cn") or ""),
+        "item_kind": str(obj.get("item_kind") or ""),
+        "paper_like": bool(obj.get("paper_like")),
+        "inscribed_text_cn": _inscription_text(obj),
+        "current_zone_id": eff_zone_id,
+        "current_zone_cn": zone_label or None,
+        "parent_id": obj.get("parent_id"),
+        "wear_state": str(obj.get("wear_state") or "intact"),
+        "lent_by": obj.get("lent_by"),
+    }
+
+
+def read_builder_object_zero_write(root: Path | str, object_id: str, *, now_iso: Optional[str] = None) -> dict[str, Any]:
+    """Local editor/admin only: actual and believed projections from one snapshot.
+
+    This read deliberately includes private matter. It is never a phone/tool or
+    character context port. Missing/corrupt archives are not replaced by defaults.
+    """
+    path = state_path(root)
+    if Path(root).is_symlink() or path.parent.is_symlink() or path.is_symlink():
+        raise V08MatterError("SOURCE_UNAVAILABLE", "生活存档路径不可用")
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise V08MatterError("SOURCE_UNAVAILABLE", "生活存档缺失或无法读取；不会用默认状态代替") from exc
+    if not isinstance(raw, Mapping) or not isinstance(raw.get("matter_objects", raw.get("objects")), (Mapping, list)):
+        raise V08MatterError("SOURCE_UNAVAILABLE", "生活存档格式不可读")
+    now_dt, now_text = _resolve_now(now_iso)
+    recorded = _read_state_zero_write(root, parsed_snapshot=raw)
+    state = _project_state(recorded, now_dt, now_text, root=root)
+    oid = str(object_id)
+    actual = (state.get("matter_objects") or {}).get(oid)
+    if actual is None:
+        raise V08MatterError("NOT_FOUND", "生活存档里没有这件物品的独立记录；它可能尚未使用，或只是场景设施")
+    if not _is_active(actual):
+        raise V08MatterError("OBJECT_INACTIVE", "这件物品已消耗、丢弃或归还，不能继续显示旧状态")
+    journey = _read_neighborhood_journey_zero_write(root)
+    actual_row = _object_projection(state, actual, journey_doc=journey, now_dt=now_dt)
+    believed = _subject_believed_state(state, now_dt=now_dt)
+    known = (believed.get("matter_objects") or {}).get(oid)
+    character = None
+    if known is not None and not known.get("_subject_hidden"):
+        # The "character" row is what she believes, not the author's copy.  When
+        # the day has a real journey, unread written words stay off it; the
+        # actual/raw rows above remain the author/admin view.
+        character = _object_projection(
+            believed, known, subject_view=True, journey_doc=journey, now_dt=now_dt,
+            withhold_unread_inscription=journey is not None,
+        )
+    zones = state.get("zones") or {}
+    for row in (actual_row, character):
+        if row is not None:
+            zone = zones.get(str(row.get("effective_zone_id") or "")) or {}
+            row["zone_label_cn"] = zone.get("label_cn")
+    raw_obj = (recorded.get("matter_objects") or {}).get(oid) or {}
+    return {"actual": actual_row, "character": character, "raw_object": raw_obj,
+            "history": {"operations": raw.get("operations", {}), "recent_acts": raw.get("recent_acts", [])},
+            "zone": zones.get(str(actual_row.get("effective_zone_id") or "")) or {}, "at": now_text}
+
+
+def read_matter_use_context_zero_write(root: Path | str, *, now_iso: Optional[str] = None) -> dict[str, Any]:
+    """Four recently used capabilities, as the subject knows them, for decisions.
+
+    Reuse the room's belief/timer and capability projections. This is current
+    state, not a new experience ledger or proof of understanding a read page.
+    Never include page/inscription text, hidden partner changes or new objects.
+    """
+    out: dict[str, Any] = {"status": "unavailable", "basis": "subject_known_state",
+                          "not_for_sharing": True, "items": []}
+    path = state_path(root)
+    if path.is_symlink():
+        return out
+    if not path.is_file():
+        out["status"] = "absent"
+        return out
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(parsed, Mapping):
+            return out
+        from components.life.scripts import v02_representation_lease_forget as rlf
+        barrier = rlf.load_unified_forget_barrier_readonly(root)
+        if barrier.get("fail_closed"):
+            return out
+        now_dt, now_text = _resolve_now(now_iso)
+        state = _subject_believed_state(_project_state(
+            _read_state_zero_write(root, parsed_snapshot=parsed), now_dt, now_text, root=root), now_dt=now_dt)
+        rows: list[dict[str, Any]] = []
+        for oid, obj in (state.get("matter_objects") or {}).items():
+            if (not _is_active(obj) or obj.get("_subject_hidden")
+                    or rlf.is_entity_forget_blocked(oid, barrier)):
+                continue
+            profile, use = _general_use.project_use_profile_and_state(obj, now_dt=now_dt)
+            if not profile or not use:
+                continue
+            for cap in profile.get("capabilities") or ():
+                if "subject" not in cap.get("allowed_actors", ["subject"]):
+                    continue
+                cid = str(cap.get("capability_id") or "")
+                st = (use.get("by_capability") or {}).get(cid) or {}
+                if not st.get("use_count"):
+                    continue
+                kind = cap.get("kind")
+                facts: dict[str, Any] = {"use_count": st["use_count"]}
+                if kind == "readable":
+                    facts.update(current_page=st["current_page"], total_pages=st["total_pages"],
+                                 at_last_page=st["current_page"] >= st["total_pages"] > 0)
+                elif kind == "device":
+                    for key in ("current_mode", "resource_left", "cooldown_active", "cooldown_until_iso",
+                                "timer_status", "mode_deadline_at", "timer_next_mode",
+                                "last_auto_transition_at", "last_auto_transition_to"):
+                        if key in st:
+                            facts[key] = st[key]
+                elif kind == "consume":
+                    facts["portions_left"] = obj.get("portions_left")
+                rows.append({"object_id": str(oid)[:64], "label": str(obj.get("label_cn") or oid)[:40],
+                             "capability_id": cid[:64], "kind": kind,
+                             "private": _is_private_object(state, obj),
+                             "known_use_at": str(st.get("last_read_at") or st.get("last_used_at") or "")[:40],
+                             "state": facts})
+        rows.sort(key=lambda row: (row["known_use_at"], row["object_id"], row["capability_id"]), reverse=True)
+        out.update(status="available", items=rows[:4], omitted_count=max(0, len(rows) - 4))
+    except (OSError, ValueError, TypeError, KeyError):
+        # A failed read supplies no invented state and no old cached result.
+        pass
+    return out
+
+
+def read_open_act_targets_zero_write(root: Path | str, *, now_iso: str) -> dict[str, Any]:
+    """Return only currently observable, usable targets for a subject draft."""
+    if not _state_file_exists(root):
+        return {}
+    presence = _subject_presence_zero_write(root)
+    if presence["known"] and (presence["in_transit"] or presence.get("place_id") != "home"):
+        return {}
+    now_dt, now_text = _resolve_now(now_iso)
+    state = _project_state(_read_state_zero_write(root), now_dt, now_text, root=root)
+    zones = [
+        {"zone_id": zone_id, "label_cn": zone.get("label_cn"), "visibility": zone.get("visibility")}
+        for zone_id, zone in state["zones"].items() if not _is_private_zone(zone)
+    ]
+    objects = []
+    for object_id, obj in _active_objects(state).items():
+        if (obj.get("impression_stale") or obj.get("not_at_believed_spot")
+                or obj.get("subject_last_seen_parent") != obj.get("parent_id")
+                or _is_private_object(state, obj) or _is_sealed_from_subject(obj)
+                or _subject_perception_block(state, root, object_id)):
+            continue
+        capabilities = (obj.get("use_profile") or {}).get("capabilities", [])
+        if capabilities and not any("subject" in cap.get("allowed_actors", ["subject"]) for cap in capabilities):
+            continue
+        objects.append({
+            "object_id": object_id, "label_cn": obj.get("label_cn"),
+            "parent_id": obj.get("parent_id"), "visibility": obj.get("visibility"),
+        })
+    return {"zones": zones, "objects": objects}
+
+
 def read_matter_space_view(
     root: Path | str,
     *,
@@ -4458,10 +5386,14 @@ def read_matter_space_view(
     now_dt, now_text = _resolve_now(now_iso)
     live_state = _project_state(_read_state_zero_write(root), now_dt, now_text, root=root)
     subject_view = actor_side == "subject"
-    state = _subject_believed_state(live_state) if subject_view else live_state
     # Ch.39 §六: the real journey record is read strictly zero-write and only
     # used to derive where a carried carrier currently is.
     journey_doc = _read_neighborhood_journey_zero_write(root)
+    # A pure matter instance that never ran a v0.4 journey has no "away" and no
+    # real look to distinguish: keep its historical projection.  Once the engine
+    # knows where she is, unread words are withheld from her own surfaces.
+    withhold_unread_inscription = bool(subject_view and journey_doc is not None)
+    state = _subject_believed_state(live_state, now_dt=now_dt) if subject_view else live_state
 
     nickname_rows, nickname_by_zone = _project_zone_nicknames(state, actor_side=actor_side)
 
@@ -4503,7 +5435,8 @@ def read_matter_space_view(
             continue
         objects_out.append(
             _object_projection(
-                state, obj, subject_view=subject_view, journey_doc=journey_doc, now_dt=now_dt
+                state, obj, subject_view=subject_view, journey_doc=journey_doc, now_dt=now_dt,
+                withhold_unread_inscription=withhold_unread_inscription,
             )
         )
     for extra in _extras_for_view(state, root):
@@ -4513,9 +5446,15 @@ def read_matter_space_view(
             continue
         objects_out.append(
             _object_projection(
-                state, extra, subject_view=subject_view, journey_doc=journey_doc, now_dt=now_dt
+                state, extra, subject_view=subject_view, journey_doc=journey_doc, now_dt=now_dt,
+                withhold_unread_inscription=withhold_unread_inscription,
             )
         )
+
+    lights = _object_lights(state, root, now_text, actor_side=actor_side)
+    for row in objects_out:
+        if row.get("use_profile"):
+            row["local_light"] = lights.get(str(row.get("object_id")), "unknown")
 
     recent_acts = copy.deepcopy(state.get("recent_acts") or [])
     if actor_side == "partner":
@@ -4528,6 +5467,7 @@ def read_matter_space_view(
         "schema": VIEW_SCHEMA,
         "actor_side": actor_side,
         "generated_at": now_text,
+        "revision": int(live_state.get("revision") or 0),
         "subject_view_revision": int(live_state.get("subject_view_revision") or 0),
         "zones": zones_out,
         "objects": objects_out,
@@ -4538,6 +5478,10 @@ def read_matter_space_view(
             state, actor_side=actor_side, subject_view=subject_view
         ),
         "recent_acts": recent_acts,
+        "open_act_continuations": _act_checkpoints.project(
+            live_state, root=root, subject=subject_view,
+            is_private_ref=lambda ref: _is_private_zone(_zone(live_state, ref) or {}) or (
+                _object(live_state, ref) is not None and _is_private_object(live_state, _object(live_state, ref)))),
         # Ch.16: an absent familiar thing only becomes a calm "空着" cue when
         # that spot is genuinely witnessed empty; occluded spots stay unknown.
         "familiar_absence_cues": project_familiar_absence_cues_zero_write(
@@ -4563,6 +5507,11 @@ def read_matter_space_view(
             copy.deepcopy(list(live_state["fridge_duplicate_collisions"]))
             if isinstance(live_state.get("fridge_duplicate_collisions"), list)
             else []
+        ),
+        "pending_body_relief_count": (
+            len(live_state.get("pending_body_reliefs") or [])
+            if actor_side == "subject"
+            else 0
         ),
         "llm_calls": 0,
     }
@@ -4654,6 +5603,24 @@ def _apply_place_or_move(
 
     if relation not in CARRIER_BOUND_RELATIONS and not posture_given:
         posture = _intrinsic_posture(posture)
+
+    target_live = _object(state, target_id)
+    if relation == "tucked_in" and isinstance(target_live, Mapping):
+        # A page marker only goes into a carrier that is still really here:
+        # a returned loan or a book shut inside a closed container cannot be
+        # reached by its ledger id.
+        if not _is_active(target_live):
+            raise V08MatterError("OBJECT_NOT_FOUND", f"unknown target: {target_id}")
+        if _object_obscured_by_container(state.get("matter_objects") or {}, target_id):
+            raise V08MatterError(
+                "INVALID_CONTAINMENT",
+                "那本书收在关着的地方，先打开再夹页。",
+            )
+        if anchor_page is None:
+            # "Tuck it where I already am": the page she has really reached.
+            # A book that was never opened has no acquired page, so nothing is
+            # invented and the marker simply carries no page number.
+            anchor_page = _general_use.readable_page_position(target_live)
 
     _validate_placement(state, obj, target_id, carrier_relation=relation)
     _validate_carrier_relation(state, target_id, relation, anchor_page)
@@ -4922,6 +5889,8 @@ def _apply_introduce_item(
     assembly_role = _choice(
         step.get("assembly_role"), ASSEMBLY_ROLES, field="assembly_role", default="none"
     )
+    fit_size_class, accepts_insert_size_classes = _declared_size_fields(step)
+    measure_kinds = _declared_measure_fields(step)
 
     object_id = _optional_text(step.get("object_id"), max_len=64, field="object_id")
     if object_id is None:
@@ -4939,8 +5908,19 @@ def _apply_introduce_item(
         visibility=visibility,
         material_units=material_units,
         assembly_role=assembly_role,
+        fit_size_class=fit_size_class,
+        accepts_insert_size_classes=accepts_insert_size_classes,
+        measure_kinds=measure_kinds,
     )
     obj["inscribed_text_cn"] = inscription
+    if inscription is not None:
+        # She is the one introducing this written paper, so its words are hers
+        # already; this is authorship, not a partner slip she has yet to read.
+        _digest = _inscription_digest(inscription)
+        obj["subject_note_read_at"] = now_text
+        obj["subject_note_read_digest"] = _digest
+        obj["subject_note_looked_at"] = now_text
+        obj["subject_note_looked_digest"] = _digest
     obj["thermal"] = _choice(step.get("thermal"), THERMAL_STATES, field="thermal", default="room")
     obj["cook_state"] = _choice(step.get("cook_state"), COOK_STATES, field="cook_state", default="none")
     if step.get("moisture") is not None:
@@ -4966,6 +5946,18 @@ def _apply_introduce_item(
         obj["ring_dry_center_ratio"] = 0.0 if str(obj.get("moisture") or "dry") in ("wet", "damp") else 1.0
     obj["portions_total"] = portions_total
     obj["portions_left"] = portions_left
+    if step.get("use_profile") is not None:
+        try:
+            normalized_up = _general_use.normalize_use_profile(step.get("use_profile"))
+        except _general_use.GeneralUseValidationError as exc:
+            raise V08MatterError(exc.reason_code, exc.message) from exc
+        obj["use_profile"] = normalized_up
+        obj["use_state"] = _general_use.initial_use_state(normalized_up)
+        if obj["portions_left"] is None and any(
+            c.get("kind") == "consume" for c in normalized_up.get("capabilities") or ()
+        ):
+            obj["portions_total"] = 1
+            obj["portions_left"] = 1
     obj["placed_at"] = now_text
     obj["last_thermal_at"] = now_text
     obj["last_moisture_at"] = now_text
@@ -5387,6 +6379,17 @@ def _apply_transform_create(
     for raw in raw_sources:
         sources.append(_ensure_object(state, root, raw, actor_side="subject", now_text=now_text))
     for source in sources:
+        # A source taken away (consumed / discarded) or with nothing left is a
+        # hard refusal: the act never quietly reaches for a different ingredient.
+        if not _is_active(source):
+            raise V08MatterError(
+                "OBJECT_NOT_FOUND", f"a source is no longer here: {_public_label(source)}"
+            )
+        portions_left = source.get("portions_left")
+        if isinstance(portions_left, int) and portions_left <= 0:
+            raise V08MatterError(
+                "INSUFFICIENT_PORTIONS", f"a source has no portion left: {_public_label(source)}"
+            )
         if str(source.get("freshness") or "") == "spoiled":
             raise V08MatterError("ITEM_SPOILED", f"a source has spoiled: {_public_label(source)}")
 
@@ -5481,6 +6484,9 @@ def _apply_transform_create(
             step.get("plate_lid_covered"), field="plate_lid_covered"
         )
     _mark_scalding(output, scalding, now_dt)
+    # The finished product keeps its real origin; "tasted"/"eaten" is never
+    # inferred here -- only the source identities are recorded.
+    output["made_from_object_ids"] = [str(source.get("object_id")) for source in sources]
 
     _validate_capacity(state, output_parent_id)
     output["placement_relation"] = _default_placement_relation(state, output_parent_id)
@@ -5505,12 +6511,134 @@ def _apply_transform_create(
     }
 
 
+def _content_report(
+    state: Mapping[str, Any],
+    container_id: Any,
+    *,
+    objects: Optional[Mapping[str, Any]] = None,
+) -> dict[str, Any]:
+    """What really sits inside one container, judged by declared facts only.
+
+    ``objects`` lets a caller pass an already-authorized (private-filtered) view
+    so a partner-facing cue can never name matter it must not see.
+    """
+
+    if isinstance(objects, Mapping):
+        rows: Mapping[str, Any] = objects
+    else:
+        live = state.get("matter_objects")
+        rows = live if isinstance(live, Mapping) else {}
+    return _general_use.container_content_report(rows, str(container_id or ""))
+
+
+def _content_use_block(state: Mapping[str, Any], obj: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """Generic occupancy judgement for one vessel/edible row (never by name)."""
+
+    objects = state.get("matter_objects")
+    if not isinstance(objects, Mapping):
+        objects = {}
+    return _general_use.content_use_block(objects, obj)
+
+
+def _content_takeout_steps(
+    state: Mapping[str, Any],
+    vessel: Mapping[str, Any],
+    content_ids: Sequence[str],
+    *,
+    root: Optional[Path | str] = None,
+) -> Optional[list[dict[str, Any]]]:
+    """Real steps that take content out of a container onto a surface with room.
+
+    Returns ``None`` when no real surface can honestly receive it -- offering a
+    wash that would silently drop things is exactly what must not happen.
+    """
+
+    ids = [str(cid) for cid in content_ids if str(cid)]
+    if not ids:
+        return []
+    # Taking things out means laying them down right here; while she is away
+    # that is not a real option, so no cue is offered instead of a bogus move.
+    if root is not None:
+        presence = _subject_presence_zero_write(root)
+        if presence["known"] and (
+            presence["in_transit"] or presence.get("place_id") != "home"
+        ):
+            return None
+    candidates: list[str] = []
+    here = _zone_id_for(state, dict(vessel))
+    if here:
+        candidates.append(here)
+    for zone_id in ("home_staging_corner", "dining_table", "kitchen_counter", "home_desk"):
+        if zone_id not in candidates:
+            candidates.append(zone_id)
+    for zone_id in candidates:
+        zone = _zone(state, zone_id)
+        if zone is None:
+            continue
+        free = int(zone.get("capacity_slots") or 0) - len(_children_of(state, zone_id))
+        if free >= len(ids):
+            return [
+                {"op": "PLACE_OR_MOVE", "object_id": cid, "target_parent_id": zone_id}
+                for cid in ids
+            ]
+    return None
+
+
+def _occupied_vessel_candidate(
+    state: Mapping[str, Any],
+    objects: Mapping[str, Any],
+    *,
+    root: Optional[Path | str] = None,
+) -> Optional[dict[str, Any]]:
+    """One honest cue when a container's own use is really impeded by content.
+
+    Only fires when something she could otherwise take in is still inside
+    (declared edible content) and incompatible solids are in the way.  A cup
+    merely being used as a pen holder while nothing is blocked stays quiet --
+    that arrangement is hers, not a chore.
+    """
+
+    for vessel_id in sorted(objects):
+        vessel = objects.get(vessel_id)
+        if not isinstance(vessel, Mapping) or str(vessel.get("item_kind") or "") != "vessel":
+            continue
+        report = _content_report(state, vessel_id, objects=objects)
+        if not report["blocked"] or not report["edible_ids"]:
+            continue
+        steps = _content_takeout_steps(state, vessel, report["incompatible_ids"], root=root)
+        if not steps or len(steps) > 3:
+            continue
+        labels = "、".join(report["incompatible_labels"][:3])
+        vessel_label = str(vessel.get("label_cn") or "容器")
+        inside = "、".join(report["edible_labels"][:2])
+        return {
+            "target_ref": f"v08_matter:free_vessel:{vessel_id}",
+            "title_hint": f"「{vessel_label}」里还插着{labels}，先把它们拿出来就能喝到里面的{inside}"[:120],
+            "availability_basis": "MATTER_VESSEL_CONTENT_OCCUPIED",
+            "open_act_payload": {
+                "intent_cn": f"把{labels}从{vessel_label}里拿出来，先搁在旁边"[:120],
+                "steps": steps,
+            },
+        }
+    return None
+
+
 def _resolve_edible(state: Mapping[str, Any], obj: Mapping[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
     """Return (edible object, host vessel or None).
 
     A vessel is never itself eaten: it delegates to an edible child.  An empty
-    vessel, or one holding tools/paper, is a refusal.
+    vessel, or one holding tools/paper, is a refusal.  Real occupancy comes
+    first: incompatible solids inside a drinking vessel (or around the drink
+    itself) key the refusal even when an edible child exists.
     """
+
+    block = _content_use_block(state, obj)
+    if block is not None:
+        labels = "、".join(block.get("blocking_labels") or []) or "别的小物"
+        raise V08MatterError(
+            "VESSEL_OCCUPIED_OR_SOILED",
+            f"这里面还占着「{labels}」，得先把它们拿出来才能喝",
+        )
 
     if str(obj.get("item_kind")) == "vessel":
         children = [_object(state, cid) for cid in _children_of(state, obj.get("object_id"))]
@@ -5528,6 +6656,104 @@ def _resolve_edible(state: Mapping[str, Any], obj: Mapping[str, Any]) -> tuple[d
     return obj, None
 
 
+def _somatic_comfort_module() -> Optional[Any]:
+    try:
+        from components.phone import somatic_comfort_view as _sc
+        return _sc
+    except Exception:
+        try:
+            import somatic_comfort_view as _sc  # type: ignore[no-redef]
+            return _sc
+        except Exception:
+            return None
+
+
+def _flush_pending_body_reliefs_locked(
+    state: dict[str, Any],
+    root: Path | str,
+    *,
+    now_text: str,
+) -> dict[str, Any]:
+    """Idempotently flush queued consume reliefs to the Body owner.
+
+    Leaves entries queued on transient failures so a retry or a new process can
+    recover without double-deducting portions or double-relieving Body needs.
+    """
+    pending = state.get("pending_body_reliefs")
+    if not isinstance(pending, list) or not pending:
+        return {"status": "none", "flushed": [], "remaining": 0, "errors": []}
+
+    sc_mod = _somatic_comfort_module()
+    if sc_mod is None:
+        return {
+            "status": "pending_retry",
+            "flushed": [],
+            "remaining": len(pending),
+            "errors": [{"reason_code": "BODY_OWNER_UNAVAILABLE"}],
+        }
+
+    snap = sc_mod.read_lived_needs_snapshot(root)
+    snap_status = str(snap.get("status") or "unconfigured")
+    if snap_status == "unconfigured":
+        state["pending_body_reliefs"] = []
+        return {"status": "not_enabled", "flushed": [], "remaining": 0, "errors": []}
+    if snap_status == "corrupt":
+        return {
+            "status": "pending_retry",
+            "flushed": [],
+            "remaining": len(pending),
+            "errors": [{"reason_code": "LIVED_NEEDS_CORRUPT"}],
+        }
+
+    kept: list[dict[str, Any]] = []
+    flushed: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    for raw_entry in pending:
+        if not isinstance(raw_entry, Mapping):
+            continue
+        entry = dict(raw_entry)
+        rid = str(entry.get("receipt_id") or "").strip()
+        if not rid:
+            continue
+        try:
+            res = sc_mod.apply_lived_needs_relief(
+                root,
+                hunger_relief=float(entry.get("hunger_relief") or 0.0),
+                thirst_relief=float(entry.get("thirst_relief") or 0.0),
+                toilet_relief=float(entry.get("toilet_relief") or 0.0),
+                receipt_id=rid,
+                now_iso=str(entry.get("occurred_at") or now_text),
+                auto_initialize=False,
+            )
+        except Exception as exc:  # noqa: BLE001 - keep queued for retry
+            kept.append(entry)
+            errors.append({"receipt_id": rid, "error": str(exc)[:120]})
+            continue
+
+        if isinstance(res, Mapping) and (bool(res.get("applied")) or bool(res.get("replayed"))):
+            flushed.append({
+                "receipt_id": rid,
+                "replayed": bool(res.get("replayed")),
+                "after_levels": copy.deepcopy(res.get("after_levels")),
+                "after_bands": copy.deepcopy(res.get("after_bands")),
+            })
+        elif isinstance(res, Mapping) and str(res.get("reason_code") or "") == "LIVED_NEEDS_NOT_ENABLED":
+            flushed.append({"receipt_id": rid, "skipped_disabled": True})
+        else:
+            kept.append(entry)
+            errors.append({
+                "receipt_id": rid,
+                "reason_code": str((res or {}).get("reason_code") or "BODY_SYNC_FAILED"),
+            })
+
+    state["pending_body_reliefs"] = kept[-64:]
+    if kept:
+        return {"status": "pending_retry", "flushed": flushed, "remaining": len(kept), "errors": errors}
+    if any(not f.get("skipped_disabled") for f in flushed):
+        return {"status": "synced", "flushed": flushed, "remaining": 0, "errors": []}
+    return {"status": "not_enabled", "flushed": flushed, "remaining": 0, "errors": []}
+
+
 def _apply_consume_portion(
     state: dict[str, Any],
     root: Path | str,
@@ -5535,9 +6761,19 @@ def _apply_consume_portion(
     *,
     now_text: str,
     now_dt: datetime,
+    step_index: int = 0,
+    act_seq: int = 0,
+    pending_reliefs_out: Optional[list[dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     obj = _ensure_object(state, root, step.get("object_id"), actor_side="subject", now_text=now_text)
     edible, host = _resolve_edible(state, obj)
+    # The lower-level intake primitive must not bypass configured prerequisites.
+    for cap in (edible.get("use_profile") or {}).get("capabilities", ()):
+        if cap.get("kind") == "consume":
+            try:
+                _general_use.require_capability_conditions(edible, cap)
+            except _general_use.GeneralUseValidationError as exc:
+                raise V08MatterError(exc.reason_code, exc.message, status_code=exc.status_code) from exc
     if str(edible.get("item_kind")) not in ("prepared_food", "drink", "ingredient"):
         raise V08MatterError("INVALID_TARGET", "that object is not edible")
     if str(edible.get("freshness") or "") == "spoiled":
@@ -5562,7 +6798,10 @@ def _apply_consume_portion(
     if portions_left < portions:
         raise V08MatterError("INSUFFICIENT_PORTIONS", "not enough portions left")
     portions_left -= portions
-    receipt = {
+
+    need_effects, warmth_effect = _general_use.resolve_consume_need_effects(live, portions=portions)
+    body_receipt_id = f"v08_consume:{act_seq}:{edible_id}:{step_index}"[:96]
+    receipt: dict[str, Any] = {
         "op": "CONSUME_PORTION",
         "status": "applied",
         "object_id": edible_id,
@@ -5570,7 +6809,13 @@ def _apply_consume_portion(
         "portions_consumed": portions,
         "portions_left": max(0, portions_left),
         "counted_as_intake": True,
+        "body_receipt_id": body_receipt_id,
     }
+    if need_effects:
+        receipt["need_effects"] = dict(need_effects)
+    if warmth_effect:
+        receipt["warmth_effect"] = warmth_effect
+
     if portions_left <= 0:
         live["portions_left"] = 0
         live["consumed"] = True
@@ -5586,10 +6831,222 @@ def _apply_consume_portion(
         live["portions_left"] = portions_left
         receipt["consumed_fully"] = False
 
+    if need_effects and pending_reliefs_out is not None:
+        pending_reliefs_out.append({
+            "receipt_id": body_receipt_id,
+            "object_id": edible_id,
+            "hunger_relief": float(need_effects.get("hunger") or 0.0),
+            "thirst_relief": float(need_effects.get("thirst") or 0.0),
+            "toilet_relief": float(need_effects.get("toilet") or 0.0),
+            "occurred_at": now_text,
+            "step_index": int(step_index),
+        })
+
     hints = _lived_need_relief_hints(root, str(edible.get("item_kind")))
-    if hints:
+    if need_effects and hints:
+        receipt["lived_need_relief_hints"] = dict(need_effects)
+    elif hints:
         receipt["lived_need_relief_hints"] = hints
     return receipt
+
+
+def _tucked_page_markers(state: Mapping[str, Any], book_id: str) -> list[dict[str, Any]]:
+    """Every physical page marker really tucked between this carrier's pages.
+
+    A marker is an active, unheld child in ``tucked_in`` posture with a real
+    integer ``anchor_page``.  Nothing is inferred from a label or a goods name:
+    the row's own tucked posture *is* the physical fact.
+    """
+
+    markers: list[dict[str, Any]] = []
+    for cid in _children_of(state, book_id):
+        child = _object(state, cid)
+        if not isinstance(child, Mapping) or child.get("held_by"):
+            continue
+        if str(child.get("placement_relation") or "") != "tucked_in":
+            continue
+        page = child.get("anchor_page")
+        if isinstance(page, bool) or not isinstance(page, int) or page < 1:
+            continue
+        markers.append({
+            "object_id": cid,
+            "anchor_page": int(page),
+            "label_cn": child.get("label_cn"),
+        })
+    return markers
+
+
+def _page_marker_for_reading(
+    markers: Sequence[Mapping[str, Any]], current_page: Optional[int]
+) -> Optional[dict[str, Any]]:
+    """The marker that belongs to her reading place, chosen deterministically.
+
+    A marker exactly at the breakpoint is "her place"; otherwise the nearest
+    one behind it; when she has not read past any marker, the earliest one.
+    This only chooses which physical marker to report -- it never flips a page.
+    """
+
+    if not markers:
+        return None
+    page = int(current_page) if isinstance(current_page, int) else None
+    if page is not None:
+        at_place = [m for m in markers if int(m["anchor_page"]) == page]
+        if at_place:
+            return dict(sorted(at_place, key=lambda m: str(m["object_id"]))[0])
+        behind = [m for m in markers if int(m["anchor_page"]) < page]
+        if behind:
+            return dict(max(behind, key=lambda m: (int(m["anchor_page"]), str(m["object_id"]))))
+    return dict(min(markers, key=lambda m: (int(m["anchor_page"]), str(m["object_id"]))))
+
+
+def _step_opens_readable_capability(obj: Mapping[str, Any], step: Mapping[str, Any]) -> bool:
+    """Whether this step will use a declared readable capability."""
+
+    profile = obj.get("use_profile")
+    if not isinstance(profile, Mapping):
+        return False
+    caps = [c for c in (profile.get("capabilities") or []) if isinstance(c, Mapping)]
+    req = step.get("capability_id")
+    if req is not None:
+        return any(
+            str(c.get("capability_id")) == str(req)
+            and str(c.get("kind") or "").lower() == "readable"
+            for c in caps
+        )
+    return len(caps) == 1 and str(caps[0].get("kind") or "").lower() == "readable"
+
+
+def _apply_use_object(
+    state: dict[str, Any],
+    root: Path | str,
+    step: Mapping[str, Any],
+    *,
+    now_text: str,
+    now_dt: datetime,
+    step_index: int = 0,
+    act_seq: int = 0,
+    pending_reliefs_out: Optional[list[dict[str, Any]]] = None,
+) -> dict[str, Any]:
+    obj = _ensure_object(state, root, step.get("object_id"), actor_side="subject", now_text=now_text)
+    oid = str(obj.get("object_id") or "")
+    live = state["matter_objects"].get(oid)
+    if not isinstance(live, dict):
+        raise V08MatterError("OBJECT_NOT_FOUND", f"unknown object: {oid}")
+    # A returned, consumed or discarded row is no longer physically here.  The
+    # real hand-over that ended a loan cannot be undone by paging the same id.
+    if not _is_active(live):
+        raise V08MatterError("OBJECT_NOT_FOUND", f"unknown object: {oid}")
+    # An older save may hold a borrowed bookstore book from before the readable
+    # binding existed.  Bind it lazily from the same real book row on first use;
+    # the shared-shelf path binds nothing.
+    borrowed_book_read = False
+    loan = live.get("loan_meta")
+    if isinstance(loan, Mapping) and str(loan.get("source_ring") or "") == "bookstore":
+        borrowed_book_read = True
+        if not isinstance(live.get("use_profile"), Mapping):
+            profile = _borrowed_book_use_profile(
+                root, "bookstore", str(loan.get("neighborhood_item_id") or "")
+            )
+            if profile is not None:
+                live["use_profile"] = copy.deepcopy(profile)
+                _general_use.ensure_use_state(live)
+    markers = _tucked_page_markers(state, oid)
+    current_page = _general_use.readable_page_position(live)
+    page_marker = _page_marker_for_reading(markers, current_page)
+    plain_open = step.get("page") is None and step.get("step_pages") is None
+    use_step: Mapping[str, Any] = step
+    if (
+        page_marker is not None
+        and current_page is not None
+        and int(page_marker["anchor_page"]) == int(current_page)
+        and plain_open
+        and _step_opens_readable_capability(live, step)
+    ):
+        # Re-opening a book whose marker sits exactly at the breakpoint returns
+        # to that page instead of advancing past it.  A marker ahead of the
+        # breakpoint is never followed: pages she has not read are not turned
+        # for her.
+        use_step = dict(step)
+        use_step["page"] = int(current_page)
+    try:
+        res = _general_use.apply_use_object(
+            live,
+            use_step,
+            actor_side="subject",
+            now_dt=now_dt,
+            now_text=now_text,
+            reading_light=_object_lights(state, root, now_text, actor_side="subject").get(oid),
+            consume_executor=lambda: _apply_consume_portion(
+                state,
+                root,
+                step,
+                now_text=now_text,
+                now_dt=now_dt,
+                step_index=step_index,
+                act_seq=act_seq,
+                pending_reliefs_out=pending_reliefs_out,
+            ),
+        )
+    except _general_use.GeneralUseValidationError as exc:
+        raise V08MatterError(exc.reason_code, exc.message, status_code=exc.status_code) from exc
+    if res.get("capability_kind") == "readable" and page_marker is not None:
+        # The physical marker and the reading breakpoint are separate facts:
+        # report where the marker really sits, even when it is not the page
+        # just read.  Nothing here grants the marker page's text.
+        res["bookmark_page"] = int(page_marker["anchor_page"])
+        res["bookmark_object_id"] = str(page_marker["object_id"])
+        if page_marker.get("label_cn"):
+            res["bookmark_label_cn"] = str(page_marker["label_cn"])
+    if borrowed_book_read and res.get("capability_kind") == "readable":
+        # The real source is one trial excerpt page, never the full book: name
+        # the scope so no receipt can be read as "finished the whole book".
+        res["reading_scope"] = "sample_excerpt"
+        res["full_text_available"] = False
+        res["book_complete_claimed"] = False
+    _note_familiar_contact(state, live, zone_id=_zone_id_for(state, live))
+    _refresh_subject_belief(live)
+    return res
+
+
+def _apply_transfer_resource(state: dict[str, Any], root: Path | str, payload: Mapping[str, Any], *, actor_side: str, now_text: str) -> dict[str, Any]:
+    if _general_use._FORBIDDEN_CALLER_RESULT_KEYS & set(payload):
+        raise V08MatterError("INVALID_FIELDS", "caller cannot override resource results")
+    ids = [_text(payload.get(key), min_len=1, max_len=96, field=key) for key in ("source_object_id", "object_id")]
+    objects = []
+    for oid in ids:
+        if actor_side == "subject":
+            _ensure_object(state, root, oid, actor_side=actor_side, now_text=now_text)
+        else:
+            if _object(state, oid) is None:
+                for extra in _extras_for_view(state, root):
+                    if str(extra.get("object_id")) == oid and not _is_private_object(state, extra):
+                        state.setdefault("matter_objects", {})[oid] = copy.deepcopy(extra)
+                        break
+            _partner_private_or_missing(state, oid)
+        obj = state["matter_objects"].get(oid)
+        if not isinstance(obj, dict) or not _is_active(obj):
+            raise V08MatterError("OBJECT_NOT_FOUND", "no such usable object")
+        for ancestor in _ancestor_object_ids(state["matter_objects"], oid):
+            if _object_open_state(state["matter_objects"][ancestor]) != "open":
+                raise V08MatterError("RESOURCE_CONTAINER_CLOSED", "请先取出物品或打开容器。")
+        objects.append(obj)
+    source, target = objects
+    if not source.get("parent_id") or source.get("parent_id") != target.get("parent_id"):
+        raise V08MatterError("RESOURCE_NOT_COLOCATED", "请先把来源和目标放在同一处。")
+    # Freeze only knowledge, not location; failures below never save this copy.
+    if actor_side == "partner":
+        for obj in objects:
+            if obj.get("subject_last_seen_parent") and "subject_unobserved_use_state" not in obj:
+                seen = obj.get("subject_last_seen_snapshot") if obj.get("impression_stale") else obj
+                obj["subject_unobserved_use_state"] = copy.deepcopy((seen or {}).get("use_state") or {})
+    try:
+        result = _object_resources.transfer(source, target, payload, actor_side=actor_side)
+    except _general_use.GeneralUseValidationError as exc:
+        raise V08MatterError(exc.reason_code, exc.message, status_code=exc.status_code) from exc
+    if actor_side == "subject":
+        for obj in objects:
+            _refresh_subject_belief(obj)
+    return result
 
 
 def _apply_clean(
@@ -5625,8 +7082,16 @@ def _apply_clean(
     obj = _object(state, target_id)
     if obj is None:
         raise V08MatterError("INVALID_TARGET", f"unknown target: {target_id}")
-    if _children_of(state, target_id):
-        raise V08MatterError("CONTAINER_NOT_EMPTY", "empty the container before washing it")
+    inner_ids = _children_of(state, target_id)
+    if inner_ids:
+        inner = [_object(state, cid) for cid in inner_ids]
+        labels = "、".join(
+            str((row or {}).get("label_cn") or "").strip() for row in inner if row
+        )
+        raise V08MatterError(
+            "CONTAINER_NOT_EMPTY",
+            f"里面还放着「{labels}」，得先拿出来再洗" if labels else "empty the container before washing it",
+        )
 
     is_vessel = str(obj.get("item_kind")) == "vessel" or int(obj.get("capacity_slots") or 0) > 0
     _known_cup_ids = frozenset({"ceramic_mug", "ceramic_cup_01", "pen_cup", "desk_cup", "travel_mug"})
@@ -5723,11 +7188,36 @@ def _apply_observe(
     *,
     now_text: str,
 ) -> dict[str, Any]:
+    """Look at something: the one honest way a moved thing is found again.
+
+    Looking is not a query against the world file.  She has to be where the thing
+    really is, and nothing shut may stand between them; only then does what she
+    sees replace what she believed.  A look that comes up empty is recorded as
+    exactly that -- an empty look, not knowledge -- and never names the real
+    parent, the container it is shut inside, or the other place it is at.
+    """
+
     obj = _ensure_object(state, root, step.get("object_id"), actor_side="subject", now_text=now_text)
     object_id = str(obj.get("object_id"))
     live = state["matter_objects"].get(object_id)
     if not isinstance(live, dict):
         raise V08MatterError("OBJECT_NOT_FOUND", f"unknown object: {object_id}")
+    block = _subject_perception_block(state, root, object_id)
+    if block is not None:
+        label = _public_label(live)
+        if block == "not_here":
+            # She is not standing where the thing is, so she has not searched
+            # that spot at all.  Record no miss and leave her belief untouched:
+            # a stale stretch of road is not "I looked there and it was gone".
+            raise V08MatterError(
+                "OBJECT_NOT_AT_EXPECTED_SPOT",
+                f"你人不在那儿，隔着一段路，看不见「{label}」",
+            )
+        live["subject_search_miss_at"] = now_text
+        raise V08MatterError(
+            "OBJECT_NOT_AT_EXPECTED_SPOT",
+            f"你四下看了看，眼前没有「{label}」的影子",
+        )
     previous_seen = live.get("subject_last_seen_parent")
     observed_parent = live.get("parent_id")
     moved = str(previous_seen) != str(observed_parent)
@@ -5741,6 +7231,73 @@ def _apply_observe(
         "moved_since_last_seen": moved,
         "previous_seen_parent": previous_seen,
         "observed_parent": observed_parent,
+    }
+
+
+def _apply_read_inscribed_note(
+    state: dict[str, Any],
+    root: Path | str,
+    step: Mapping[str, Any],
+    *,
+    now_text: str,
+) -> dict[str, Any]:
+    """Read whatever is really written on the slip in front of her.
+
+    The reach guard has already refused a slip that is elsewhere or shut away,
+    so by here she is genuinely looking at it.  A clear slip yields its real
+    words word-for-word; a damp, smudged one yields only the faint part still
+    visible -- never the whole message on her behalf.  Nothing is auto-replied,
+    thanked or accepted: the words are the partner's, and any next act is hers.
+    """
+
+    obj = _ensure_object(state, root, step.get("object_id"), actor_side="subject", now_text=now_text)
+    object_id = str(obj.get("object_id"))
+    live = state["matter_objects"].get(object_id)
+    if not isinstance(live, dict) or not _is_active(live):
+        raise V08MatterError("OBJECT_NOT_FOUND", f"unknown object: {object_id}")
+    text = _inscription_text(live)
+    if not text:
+        raise V08MatterError("NO_READABLE_CONTENT", "这张纸上没有能读的字")
+
+    legibility = note_legibility(live) or "clear"
+    previous_state = note_read_state(live)
+    # A real look happened, whether or not the ink was clear enough to finish.
+    # The look is tied to these exact words: if the slip is later rewritten,
+    # the new words are not something she has seen.
+    live["subject_note_looked_at"] = now_text
+    live["subject_note_looked_legibility"] = legibility
+    live["subject_note_looked_digest"] = _inscription_digest(text)
+    if legibility == "clear":
+        live["subject_note_read_at"] = now_text
+        live["subject_note_read_digest"] = _inscription_digest(text)
+        visible_text: Optional[str] = text
+        read_complete = True
+        note_cn = "纸上的字看清楚了。"
+    else:
+        # Only what is actually still recognizable is claimed.  The full message
+        # is not known to her and is not stored on her behalf.
+        visible_text = _faint_inscription_text(text)
+        read_complete = False
+        note_cn = "纸上沾了水，字迹晕开，只隐约认得出一点。"
+
+    # Looking at it is a real sighting of the slip wherever it really is.
+    live["last_observed_at"] = now_text
+    _refresh_subject_belief(live)
+    _note_familiar_contact(state, live, zone_id=_zone_id_for(state, live))
+    return {
+        "op": "READ_INSCRIBED_NOTE",
+        "status": "applied",
+        "object_id": object_id,
+        "legibility": legibility,
+        # ``text_cn`` is the complete written message, and only a clear slip
+        # earns it.  ``visible_text_cn`` is exactly what her eye could make out.
+        "text_cn": text if read_complete else None,
+        "visible_text_cn": visible_text,
+        "read_complete": read_complete,
+        "first_read": read_complete and previous_state != "read",
+        "note_read_state": note_read_state(live),
+        "note_cn": note_cn,
+        "at": now_text,
     }
 
 
@@ -5771,6 +7328,58 @@ def _apply_split_material(
             "take_units must be smaller than the source's remaining material",
         )
 
+    # Cutting paper on the home desk needs her to be home.  Mid-walk or standing
+    # at the street corner, the flat is not reachable, so this is a named
+    # refusal and not a silent success (v0.4 Ch.39 §三).
+    presence = _subject_presence_zero_write(root)
+    if presence["known"] and (
+        presence["in_transit"] or presence["place_id"] != "home"
+    ):
+        here = _derive_effective_location_readonly(
+            source_id,
+            state.get("matter_objects") or {},
+            zones_by_id=state.get("zones") or {},
+            perspective="actual",
+        )
+        if str(here.get("effective_zone_id") or "") in _HOME_ZONE_IDS:
+            raise V08MatterError(
+                "SUBJECT_NOT_PRESENT",
+                "人不在家，家里桌上这叠料现在够不着",
+                status_code=409,
+            )
+
+    # Optional at-hand tool: a split may be *done with* something already in the
+    # same spot (a borrowed cutter, a ruler).  It is strictly opt-in -- the plain
+    # split keeps working with no tool -- and it never invents wear or a debt.
+    # The tool must genuinely be here beside the material, else a named refusal.
+    helper_id = _optional_text(step.get("helper_object_id"), max_len=64, field="helper_object_id")
+    helper_label_cn: Optional[str] = None
+    if helper_id:
+        helper = _object(state, helper_id)
+        if helper is None or not _is_active(helper):
+            raise V08MatterError("TOOL_NOT_AT_HAND", "the tool is not here", status_code=409)
+        if str(helper.get("item_kind")) != "tool":
+            raise V08MatterError(
+                "TOOL_NOT_AT_HAND", "only a tool can be used to cut material", status_code=409
+            )
+        if str(helper.get("parent_id") or "") != str(live.get("parent_id") or ""):
+            raise V08MatterError(
+                "TOOL_NOT_AT_HAND", "the tool must be right beside the material", status_code=409
+            )
+        helper_loan = helper.get("loan_meta")
+        if (
+            isinstance(helper_loan, Mapping)
+            and str(helper_loan.get("loan_status") or "") == "borrowed"
+            and not _object_cuts_paper(helper)
+        ):
+            raise V08MatterError(
+                "TOOL_NOT_AT_HAND",
+                "这件借来的东西裁不了纸：它本来的用处不是这个",
+                status_code=409,
+            )
+        label_val = helper.get("label_cn")
+        helper_label_cn = str(label_val) if isinstance(label_val, str) and label_val.strip() else helper_id
+
     output_label = _text(step.get("output_label_cn"), min_len=1, max_len=60, field="output_label_cn")
     raw_target = step.get("target_parent_id")
     target_id = _validate_target_exists(
@@ -5791,6 +7400,7 @@ def _apply_split_material(
     assembly_role = _choice(
         step.get("assembly_role"), ASSEMBLY_ROLES, field="assembly_role", default="none"
     )
+    fit_size_class, accepts_insert_size_classes = _declared_size_fields(step)
 
     output_id = _optional_text(step.get("output_object_id"), max_len=64, field="output_object_id")
     if output_id is None:
@@ -5808,9 +7418,15 @@ def _apply_split_material(
         paper_like=paper_like,
         material_units=take_units,
         assembly_role=assembly_role,
+        fit_size_class=fit_size_class,
+        accepts_insert_size_classes=accepts_insert_size_classes,
     )
     if _is_private_object(state, live) or _is_private_zone(_zone(state, target_id) or {}):
         output["visibility"] = "private"
+    if helper_id:
+        # The real result lands on the cut piece: which tool actually shaped it.
+        output["cut_with_id"] = helper_id
+        output["cut_with_label_cn"] = helper_label_cn
 
     _validate_placement(state, output, target_id)
     output["placement_relation"] = _default_placement_relation(state, target_id)
@@ -5833,6 +7449,7 @@ def _apply_split_material(
         "parent_id": target_id,
         "label_cn": output_label,
         "conserved_total_units": source_units,
+        **({"helper_object_id": helper_id, "cut_with_label_cn": helper_label_cn} if helper_id else {}),
     }
 
 
@@ -5875,10 +7492,27 @@ def _apply_assemble_or_detach_part(
         part_live["parent_id"] = target_parent
 
     if mode == "assemble":
+        requested_fits: Optional[bool] = None
         if step.get("part_fits") is not None:
-            part_fits = _strict_bool(step.get("part_fits"), field="part_fits")
+            requested_fits = _strict_bool(step.get("part_fits"), field="part_fits")
+        # A pair that both declare size categories is decided by the world pack's
+        # finite rules, never by the caller's say-so.  Only an undeclared pair
+        # keeps the old explicit flag (default True) semantics.
+        declared_fits = _declared_insert_fit(host_live, part_live)
+        if declared_fits is None:
+            part_fits = True if requested_fits is None else requested_fits
+            fit_source = "explicit"
         else:
-            part_fits = True
+            part_fits = declared_fits
+            fit_source = "declared"
+        fit_meta = {
+            "fit_source": fit_source,
+            "requested_part_fits": requested_fits,
+            "fit_size_class": part_live.get("fit_size_class"),
+            "accepts_insert_size_classes": list(host_live.get("accepts_insert_size_classes") or []),
+            "fit_attempted_host_id": host_id,
+        }
+        part_live["fit_attempted_host_id"] = host_id
         current_host = str(part_live.get("assembled_into_id") or "")
         if current_host and current_host != host_id and str(part_live.get("fit_status") or "") == "fitted":
             raise V08MatterError(
@@ -5900,6 +7534,7 @@ def _apply_assemble_or_detach_part(
                 "fitted": False,
                 "fit_status": "oversized_unfitted",
                 "parent_id": part_live.get("parent_id"),
+                **fit_meta,
             }
         part_live["assembled_into_id"] = host_id
         part_live["fit_status"] = "fitted"
@@ -5913,6 +7548,7 @@ def _apply_assemble_or_detach_part(
             "fitted": True,
             "fit_status": "fitted",
             "parent_id": part_live.get("parent_id"),
+            **fit_meta,
         }
 
     if str(part_live.get("assembled_into_id") or "") != host_id:
@@ -5931,12 +7567,103 @@ def _apply_assemble_or_detach_part(
     }
 
 
+def _apply_check_part_fit(
+    state: dict[str, Any],
+    root: Path | str,
+    step: Mapping[str, Any],
+    *,
+    now_text: str,
+) -> dict[str, Any]:
+    """Compare one declared part with one declared host using a real tool.
+
+    This is a check, not an assembly: it reads the pair's own finite size
+    declarations and reports the pack's verdict.  It never trims the part,
+    consumes the tool, fits anything or invents a size for an undeclared piece.
+    """
+
+    part = _ensure_object(state, root, step.get("part_object_id"), actor_side="subject", now_text=now_text)
+    host = _ensure_object(state, root, step.get("host_object_id"), actor_side="subject", now_text=now_text)
+    helper = _ensure_object(state, root, step.get("helper_object_id"), actor_side="subject", now_text=now_text)
+    part_id = str(part.get("object_id"))
+    host_id = str(host.get("object_id"))
+    helper_id = str(helper.get("object_id"))
+    if part_id == host_id:
+        raise V08MatterError("INVALID_TARGET", "an object cannot be measured against itself")
+    for row, oid in ((part, part_id), (host, host_id), (helper, helper_id)):
+        if not _is_active(row):
+            raise V08MatterError("OBJECT_NOT_FOUND", f"unknown object: {oid}")
+    part_live = state["matter_objects"].get(part_id)
+    host_live = state["matter_objects"].get(host_id)
+    helper_live = state["matter_objects"].get(helper_id)
+    if not all(isinstance(row, dict) for row in (part_live, host_live, helper_live)):
+        raise V08MatterError("OBJECT_NOT_FOUND", "unknown object")
+
+    # The tool must honestly declare that it checks this kind of thing.  Its
+    # name, loan id or owner never matters here -- only what it can do.
+    if "fit_size_class" not in _normalize_measure_kinds(helper_live.get("measure_kinds")):
+        raise V08MatterError(
+            "TOOL_NOT_AT_HAND",
+            "手边这件东西不是量具，量不了尺寸类别",
+            status_code=409,
+        )
+    # She has to be able to touch the tool, the half-finished piece and the
+    # intended host at the same real spot.  A tool left elsewhere does not
+    # measure for her, and a returned tool is no longer active at all.
+    part_parent = str(part_live.get("parent_id") or "")
+    helper_parent = str(helper_live.get("parent_id") or "")
+    host_parent = str(host_live.get("parent_id") or "")
+    if not (part_parent == helper_parent == host_parent):
+        raise V08MatterError(
+            "TOOL_NOT_AT_HAND",
+            "量具、半成品和要对照的盒子不在同一处，够不到",
+            status_code=409,
+        )
+    if _is_private_object(state, part_live) != _is_private_object(state, host_live):
+        raise V08MatterError("INVALID_TARGET", "private and shared matter do not compare here")
+
+    part_class = str(part_live.get("fit_size_class") or "").strip().lower()
+    accepted = list(host_live.get("accepts_insert_size_classes") or [])
+    declared_fit = _declared_insert_fit(host_live, part_live)
+    base = {
+        "op": "CHECK_PART_FIT",
+        "status": "applied",
+        "part_object_id": part_id,
+        "host_object_id": host_id,
+        "helper_object_id": helper_id,
+        "helper_label_cn": _public_label(helper_live),
+        "part_size_class": part_class or None,
+        "host_accepts_insert_size_classes": accepted,
+    }
+    if declared_fit is None:
+        # The ruler can confirm the declarations are incomplete, but it may not
+        # manufacture a size the world never gave this pair.
+        return {
+            **base,
+            "measured": False,
+            "fit_source": "undeclared",
+            "declared_fit": None,
+            "note_cn": "两边没有齐全的尺寸声明，量具只能确认这一点，不能替你判合不合",
+        }
+    return {
+        **base,
+        "measured": True,
+        "fit_source": "declared",
+        "declared_fit": bool(declared_fit),
+        "note_cn": (
+            "按两边已有的尺寸声明对照，这块配件放得进这只盒子"
+            if declared_fit
+            else "按两边已有的尺寸声明对照，这块配件偏大，放不进这只盒子"
+        ),
+    }
+
+
 def _apply_transcribe_to_paper(
     state: dict[str, Any],
     root: Path | str,
     step: Mapping[str, Any],
     *,
     now_text: str,
+    work_source_resolver=None,
 ) -> dict[str, Any]:
     """Freeze one artifact snapshot onto real paper; the source may keep moving."""
 
@@ -5949,17 +7676,37 @@ def _apply_transcribe_to_paper(
 
     artifact_id = _text(step.get("artifact_id"), min_len=1, max_len=80, field="artifact_id")
     version_id = _text(step.get("version_id"), min_len=1, max_len=64, field="version_id")
-    excerpt = _text(step.get("snapshot_excerpt_cn"), min_len=1, max_len=120, field="snapshot_excerpt_cn")
+    try:
+        source = work_source_resolver(artifact_id=artifact_id, version_id=version_id, subject_view=True) if work_source_resolver else None
+    except Exception as exc:
+        raise V08MatterError("WORK_SOURCE_UNAVAILABLE", "作品来源暂不可用，纸面未改动") from exc
+    if (not isinstance(source, Mapping) or source.get("ok") is not True or source.get("view") != "subject"
+            or source.get("artifact_id") != artifact_id or source.get("version_id") != version_id
+            or not isinstance(source.get("excerpt"), str) or not source["excerpt"].strip()):
+        raise V08MatterError("WORK_SOURCE_UNAVAILABLE", "无法核实这份作品版本，纸面未改动")
+    requested = step.get("snapshot_excerpt_cn")
+    excerpt = _text(requested if requested is not None else source["excerpt"][:120], min_len=1, max_len=120, field="snapshot_excerpt_cn")
+    if excerpt not in source["excerpt"]:
+        raise V08MatterError("WORK_EXCERPT_MISMATCH", "这段文字不在该版本可用的正文摘要里，不能作为原文誊写")
 
     live = state["matter_objects"].get(object_id)
     if not isinstance(live, dict):
         raise V08MatterError("OBJECT_NOT_FOUND", f"unknown object: {object_id}")
     live["inscribed_text_cn"] = excerpt
+    # She copied this excerpt onto the paper herself: the words are hers to
+    # know, not an unseen partner slip.
+    _digest = _inscription_digest(excerpt)
+    live["subject_note_read_at"] = now_text
+    live["subject_note_read_digest"] = _digest
+    live["subject_note_looked_at"] = now_text
+    live["subject_note_looked_digest"] = _digest
     live["transcribed_source"] = {
         "artifact_id": artifact_id,
         "version_id": version_id,
         "snapshot_excerpt_cn": excerpt,
         "transcribed_at": now_text,
+        "source_verified": True,
+        "source_version_number": source.get("version_number"),
     }
     _note_familiar_contact(state, live, zone_id=_zone_id_for(state, live))
     return {
@@ -5970,6 +7717,8 @@ def _apply_transcribe_to_paper(
         "version_id": version_id,
         "snapshot_excerpt_cn": excerpt,
         "transcribed_at": now_text,
+        "source_verified": True,
+        "source_version_number": source.get("version_number"),
     }
 
 
@@ -6025,9 +7774,33 @@ def _apply_patch_or_repair(
     live["patch_note_cn"] = note
     _note_familiar_contact(state, live, zone_id=_zone_id_for(state, live))
     reset_fit = False
-    if fixes_fit and str(live.get("fit_status") or "none") == "oversized_unfitted":
-        live["fit_status"] = "none"
-        reset_fit = True
+    trimmed_fit = False
+    fit_size_before = live.get("fit_size_class")
+    fit_size_after = fit_size_before
+    if fixes_fit:
+        if fit_size_before in SIZE_CLASSES:
+            # Declared pair: only a real adaptation that actually consumes a patch
+            # unit may shrink the category.  A bare note cannot talk the part into
+            # fitting, so the next honest try still reads the declaration.
+            material_was_used = (
+                patch_material_id is not None
+                and patch_units_before is not None
+                and patch_units_after is not None
+                and patch_units_after < patch_units_before
+            )
+            if material_was_used:
+                order_index = _SIZE_CLASS_ORDER[fit_size_before]
+                if order_index > 0:
+                    fit_size_after = SIZE_CLASSES[order_index - 1]
+                    live["fit_size_class"] = fit_size_after
+                    trimmed_fit = True
+                if str(live.get("fit_status") or "none") == "oversized_unfitted":
+                    live["fit_status"] = "none"
+                    reset_fit = True
+        elif str(live.get("fit_status") or "none") == "oversized_unfitted":
+            # Legacy rows carry no declared category; keep the old explicit reset.
+            live["fit_status"] = "none"
+            reset_fit = True
     return {
         "op": "PATCH_OR_REPAIR",
         "status": "applied",
@@ -6040,6 +7813,9 @@ def _apply_patch_or_repair(
         "patch_note_cn": note,
         "fit_status": live.get("fit_status") or "none",
         "fit_reset": reset_fit,
+        "fit_size_class_before": fit_size_before,
+        "fit_size_class_after": fit_size_after,
+        "fit_trimmed": trimmed_fit,
     }
 
 
@@ -6097,10 +7873,217 @@ def _neighborhood_item_label(projected: Any, source_ring: str, item_id: str) -> 
     return str(title).strip() if isinstance(title, str) and title.strip() else item_id
 
 
+def _neighborhood_item_measure_kinds(
+    projected: Any, source_ring: str, item_id: str
+) -> list[str]:
+    """What the lender's own row declares this real tool can measure.
+
+    Read only from the v0.4 projection (the same authorized row that names the
+    item); a shared-shelf tool with no such declaration stays a plain tool.
+    """
+
+    if source_ring != "shared_shelf":
+        return []
+    public_life = _v04_public_life(projected)
+    shelf = public_life.get("shared_shelf")
+    shelf = shelf if isinstance(shelf, Mapping) else {}
+    by_id = shelf.get("items_by_id")
+    by_id = by_id if isinstance(by_id, Mapping) else {}
+    row = by_id.get(item_id)
+    row = row if isinstance(row, Mapping) else {}
+    return _normalize_measure_kinds(row.get("measure_kinds"))
+
+
 def _lender_meta(source_ring: str) -> tuple[str, str, str]:
     if source_ring == "shared_shelf":
         return ("街角共享架", "shared_shelf", "community_shared_shelf")
     return ("街角旧书店", "bookstore_return_box", "bookstore")
+
+
+def _borrowed_book_use_profile(
+    root: Path | str, source_ring: str, item_id: str
+) -> Optional[dict[str, Any]]:
+    """Bind the real bookstore book row's readable source to its borrowed copy.
+
+    The generic readable capability is shaped entirely from what the v0.4 book
+    row already carries: its title (bibliographic identity) and the one real
+    ``sample_excerpt``.  No title-by-title branch exists here -- any bookstore
+    row with an excerpt gets the same capability -- and a row without one stays
+    honestly unreadable instead of growing a fabricated page.
+    """
+
+    if source_ring != "bookstore":
+        return None
+    module = _neighborhood()
+    reader = getattr(module, "read_book_reading_source_readonly", None) if module else None
+    if not callable(reader):
+        return None
+    try:
+        source = reader(root, item_id)
+    except Exception:  # noqa: BLE001 - an unreadable source simply binds nothing
+        return None
+    if not isinstance(source, Mapping):
+        return None
+    pages = source.get("pages")
+    if not isinstance(pages, Sequence) or isinstance(pages, (str, bytes)) or not pages:
+        return None
+    title = str(source.get("title") or item_id).strip() or item_id
+    return {
+        "capabilities": [
+            {
+                "capability_id": str(source.get("capability_id") or "read_book_sample"),
+                "kind": "readable",
+                "label_cn": f"读《{title}》的试读节选",
+                "allowed_actors": ["subject"],
+                "pages": [str(page) for page in pages],
+                "default_step_pages": 1,
+            }
+        ]
+    }
+
+
+def loan_handover_presence_zero_write(
+    root: Path | str, *, source_ring: str = "shared_shelf"
+) -> dict[str, Any]:
+    """Where she really is, plus whether a loan may change hands right now.
+
+    Read strictly zero-write and shared by every entry point that can borrow or
+    return a public item (the phone surface, the daily chain, a composed act):
+    they all read the same journey record instead of each inventing a location.
+    ``known`` stays False on an instance that never ran the neighborhood layer,
+    so such a root is never blocked by a place it does not own.
+    """
+
+    ring = _choice(source_ring, _LOAN_SOURCE_RINGS, field="source_ring")
+    presence = _subject_presence_zero_write(root)
+    return {
+        "known": bool(presence.get("known")),
+        "in_transit": bool(presence.get("in_transit")),
+        "place_id": presence.get("place_id"),
+        "state": presence.get("state"),
+        "handover_place_id": _LOAN_HANDOVER_PLACES[ring],
+        "return_place_ids": sorted(_LOAN_RETURN_PLACES[ring]),
+    }
+
+
+def read_loan_mirror_zero_write(
+    root: Path | str,
+    *,
+    item_id: str,
+    source_ring: str = "shared_shelf",
+    live_only: bool = True,
+) -> Optional[dict[str, Any]]:
+    """The home mirror of a lender item, read strictly zero-write.
+
+    ``live_only`` skips a mirror that has already left custody (so a borrow sees
+    "nothing here"), while a return also wants the finished row -- that row is the
+    receipt of a loan that was already handed back, and a retry of the same
+    operation must find it instead of falling through to a stale ledger close.
+    A legacy loan made before the custody mirror existed simply has no row here;
+    callers must treat that as "old save", never as "she has nothing borrowed".
+    """
+
+    ring = _choice(source_ring, _LOAN_SOURCE_RINGS, field="source_ring")
+    text = _optional_text(item_id, max_len=64, field="item_id")
+    if text is None:
+        return None
+    state = _read_state_zero_write(root)
+    if not isinstance(state, Mapping):
+        return None
+    obj = (state.get("matter_objects") or {}).get(f"nb_{ring}_{text}")
+    if not isinstance(obj, Mapping):
+        return None
+    active = _is_active(obj)
+    if live_only and not active:
+        return None
+    meta = obj.get("loan_meta")
+    return {
+        "object_id": str(obj.get("object_id") or ""),
+        "parent_id": obj.get("parent_id"),
+        "active": active,
+        "returned_out": bool(obj.get("returned_out")),
+        "loan_meta": dict(meta) if isinstance(meta, Mapping) else {},
+    }
+
+
+#: Authored carrier kinds whose real job is being carried out on an outing, as
+#: opposed to a vessel that merely holds things: a cup is a container, but nobody
+#: carries the paper home in a teacup.  This is a *classification* of real rows,
+#: never a hard-coded single bag -- any authored bag/basket qualifies.
+_BAG_LIKE_CARRIER_KINDS: frozenset[str] = frozenset({
+    "bag", "basket", "satchel", "pouch", "sack", "case", "pack", "tote",
+    "handbag", "shoulder_bag", "carry_bag",
+})
+#: Fallback vocabulary for a row with no ``kind``: read its id/label for the same
+#: idea, so an authored 「藤编提篮」counts while a 「白瓷杯」never does.
+_BAG_LIKE_TOKENS: tuple[str, ...] = (
+    "包", "篮", "袋", "挎", "囊", "背篓",
+    "bag", "basket", "satchel", "pouch", "tote", "sack", "pack",
+)
+
+
+def _object_carrier_kind(obj: Mapping[str, Any]) -> str:
+    profile = obj.get("matter_profile") if isinstance(obj.get("matter_profile"), Mapping) else {}
+    for source in (obj, profile):
+        if not isinstance(source, Mapping):
+            continue
+        raw = source.get("kind")
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip().lower()
+    return ""
+
+
+def _object_is_bag_like_carrier(obj: Mapping[str, Any]) -> bool:
+    """Is this a container whose honest job is being carried out (not a cup)?
+
+    Pure classification of an object the world already holds -- it never invents
+    a bag.  Any authored bag/basket qualifies; a drinking vessel does not.
+    """
+    kind = _object_carrier_kind(obj)
+    if kind in _BAG_LIKE_CARRIER_KINDS:
+        return True
+    if str(obj.get("object_id") or "") in OUTING_CARRIER_DEFAULTS:
+        return True
+    haystack = " ".join(
+        str(value) for value in (obj.get("object_id"), obj.get("label_cn"), kind) if value
+    ).lower()
+    return any(token in haystack for token in _BAG_LIKE_TOKENS)
+
+
+def _carried_portable_carriers_with_subject(
+    state: Mapping[str, Any],
+    root: Path | str,
+    place_id: Optional[str],
+    *,
+    bag_like_only: bool = False,
+) -> list[str]:
+    """Portable containers she is really carrying, standing at ``place_id`` now.
+
+    A container still sitting at home -- or anywhere else -- is *not* carried, so
+    it never shows up here; using it would teleport a distant bag onto her hand.
+    """
+
+    objects = state.get("matter_objects") if isinstance(state.get("matter_objects"), Mapping) else {}
+    zones = state.get("zones") if isinstance(state.get("zones"), Mapping) else {}
+    journey_doc = _read_neighborhood_journey_zero_write(root)
+    place = str(place_id or "")
+    out: list[str] = []
+    for oid, obj in objects.items():
+        if not isinstance(obj, Mapping) or not _is_active(obj):
+            continue
+        if not _object_is_portable_carrier(obj):
+            continue
+        if bag_like_only and not _object_is_bag_like_carrier(obj):
+            continue
+        loc = _derive_effective_location_readonly(
+            str(oid), objects, zones_by_id=zones, perspective="actual", journey_doc=journey_doc
+        )
+        if not bool(loc.get("carried_on_journey")):
+            continue
+        if str(loc.get("effective_place_id") or "") != place:
+            continue
+        out.append(str(oid))
+    return sorted(out)
 
 
 def _apply_borrow_neighborhood_item(
@@ -6122,9 +8105,29 @@ def _apply_borrow_neighborhood_item(
     loan_days = _int_field(
         step.get("loan_days"), field="loan_days", default=7, minimum=1, maximum=30
     )
-    target_id = _validate_target_exists(
-        state, step.get("target_parent_id") or "home_desk", root=root
-    )
+    # A loan is a hand-over at the real lender: she must already be standing
+    # there (v0.4 Ch.39 §三 出行).  Anywhere else -- and mid-walk especially --
+    # is a named refusal, so nothing is ever delivered home by magic.
+    presence = _subject_presence_zero_write(root)
+    lender_place = _LOAN_HANDOVER_PLACES[source_ring]
+    lender_label, return_target, lent_by = _lender_meta(source_ring)
+    if presence["known"] and (
+        presence["in_transit"] or presence["place_id"] != lender_place
+    ):
+        raise V08MatterError(
+            "NOT_AT_LENDER",
+            f"先走到{lender_label}再谈借用：借来的东西得当场交到手上",
+            status_code=409,
+        )
+
+    # What she borrows comes to her hand, and it goes into a portable container
+    # **only if she actually carried one out** (v0.4 Ch.39 §六 出门准备).  Nothing
+    # is materialised here: a bag left at home is not a bag in her hand, so
+    # "didn't bring a bag" and "brought a bag" are honestly different states.
+    #   * a container genuinely with her is used, whichever one it is;
+    #   * with none, she simply holds the thing (the existing empty-hand carry);
+    #   * naming a container that is not with her is a named refusal -- go back and
+    #     fetch it -- and the lender's record stays untouched.
     object_id = _optional_text(step.get("object_id"), max_len=64, field="object_id")
     if object_id is None:
         object_id = f"nb_{source_ring}_{item_id}"
@@ -6149,7 +8152,61 @@ def _apply_borrow_neighborhood_item(
     if isinstance(prior, Mapping) and _is_active(prior):
         raise V08MatterError("INVALID_FIELDS", f"object already exists: {object_id}")
 
-    op_key = _neighborhood_op_key("borrow", source_ring, item_id, target_id, now_text)
+    requested_parent = _optional_text(
+        step.get("target_parent_id"), max_len=64, field="target_parent_id"
+    )
+    carried_request = (
+        _optional_text(step.get("carry_carrier_id"), max_len=64, field="carry_carrier_id")
+        or requested_parent
+    )
+    carried_now = _carried_portable_carriers_with_subject(
+        state, root, lender_place, bag_like_only=False
+    )
+    container_id: Optional[str] = None
+    if carried_request:
+        explicit_obj = _object(state, carried_request)
+        if carried_request in carried_now:
+            container_id = carried_request
+        elif (
+            isinstance(explicit_obj, Mapping)
+            and _is_active(explicit_obj)
+            and _object_is_portable_carrier(explicit_obj)
+        ):
+            # It exists, it is a real carrier -- but it is not with her.  Refuse
+            # rather than teleport a bag she left at home.
+            raise V08MatterError(
+                "CARRIER_NOT_WITH_SUBJECT",
+                "那只随身容器没带在身上：先回去拿，或者空手拿着走",
+                status_code=409,
+            )
+        elif isinstance(explicit_obj, Mapping) and _is_active(explicit_obj):
+            raise V08MatterError(
+                "INVALID_TARGET", "这件东西装不了随身物件，换一个能拎的容器", status_code=409
+            )
+        # A named carrier that does not exist yet is simply not there: hold it.
+    else:
+        carried_bags = _carried_portable_carriers_with_subject(
+            state, root, lender_place, bag_like_only=True
+        )
+        if carried_bags:
+            container_id = carried_bags[0]
+
+    if container_id is not None:
+        carrier_capacity = _target_capacity(state, container_id)
+        if carrier_capacity is not None and len(_children_of(state, container_id)) >= int(carrier_capacity):
+            raise V08MatterError(
+                "CAPACITY_FULL", f"{container_id} 已经装满了，先腾出一点地方", status_code=409
+            )
+    # ``container_id is None`` means carried in hand: a real state, not a default
+    # bag.  The mirror is anchored at the hand-over spot (where she picked it up)
+    # so the subject still perceives it; ``carried_on_journey`` -- driven by her
+    # real carry list -- is what makes it "with her" from then on.
+    carrier_id = container_id
+    carrier_created = False
+    in_hand = container_id is None
+    target_id = container_id if container_id is not None else lender_place
+
+    op_key = _neighborhood_op_key("borrow", source_ring, item_id, target_id or "hand", now_text)
     if source_ring == "shared_shelf":
         command: dict[str, Any] = {
             "action": "shared_shelf_loan",
@@ -6166,11 +8223,21 @@ def _apply_borrow_neighborhood_item(
             "loan_days": loan_days,
             "operation_key": op_key,
         }
+    if carrier_id is not None:
+        command["carrier_item_id"] = carrier_id
+    # A caller that gates on the lender ledger's own revision (the phone surface
+    # offers ``expected_revision`` on every command) hands the check down to the
+    # engine that owns that revision, so the compare-and-set stays atomic instead
+    # of becoming a read here and a write there.
+    if step.get("v04_expected_revision") is not None:
+        command["expected_revision"] = _int_field(
+            step.get("v04_expected_revision"), field="v04_expected_revision", minimum=0
+        )
     outcome = _apply_neighborhood_command(root, command, now_text=now_text)
     result = outcome["result"]
     label = _neighborhood_item_label(outcome["projected"], source_ring, item_id)
+    measure_kinds = _neighborhood_item_measure_kinds(outcome["projected"], source_ring, item_id)
     due_at = result.get("due_at")
-    lender_label, return_target, lent_by = _lender_meta(source_ring)
 
     target_zone = _zone(state, target_id)
     target_obj = _object(state, target_id)
@@ -6184,6 +8251,7 @@ def _apply_borrow_neighborhood_item(
     loan_meta = {
         "source_ring": source_ring,
         "neighborhood_item_id": item_id,
+        "loan_id": result.get("loan_id"),
         "lender_label_cn": lender_label,
         "return_target_id": return_target,
         "due_at": due_at,
@@ -6192,8 +8260,12 @@ def _apply_borrow_neighborhood_item(
         "shopkeeper_received": False,
         "affection_score_coupled": False,
     }
+    # The physical copy she carries home reads through the book row's own
+    # authorized source.  A shared-shelf tool binds nothing here.
+    read_profile = _borrowed_book_use_profile(root, source_ring, item_id)
 
     objects = state.setdefault("matter_objects", {})
+    parent_for_row = target_id if target_id is not None else ""
     if isinstance(prior, dict):
         live = prior
         live.update({
@@ -6203,6 +8275,7 @@ def _apply_borrow_neighborhood_item(
             "capacity_slots": 0,
             "material_units": 1,
             "parent_id": target_id,
+            "held_by": "subject" if in_hand else None,
             "visibility": visibility,
             "lent_by": lent_by,
             "returned_out": False,
@@ -6210,6 +8283,7 @@ def _apply_borrow_neighborhood_item(
             "discarded": False,
             "delivered_to_board": None,
             "loan_meta": copy.deepcopy(loan_meta),
+            "measure_kinds": list(measure_kinds),
             "subject_last_seen_parent": target_id,
             "impression_stale": False,
         })
@@ -6218,15 +8292,24 @@ def _apply_borrow_neighborhood_item(
             object_id,
             label,
             item_kind="paper" if is_book else "tool",
-            parent_id=target_id,
+            parent_id=parent_for_row,
             paper_like=is_book,
             visibility=visibility,
             material_units=1,
+            measure_kinds=measure_kinds,
         )
+        live["parent_id"] = target_id
+        live["held_by"] = "subject" if in_hand else None
+        live["subject_last_seen_parent"] = target_id
         live["lent_by"] = lent_by
         live["loan_meta"] = copy.deepcopy(loan_meta)
         live["returned_out"] = False
         objects[object_id] = live
+    if read_profile is not None:
+        # Re-binding keeps any real reading position already on this same copy;
+        # ``ensure_use_state`` only fills missing capability state.
+        live["use_profile"] = copy.deepcopy(read_profile)
+        _general_use.ensure_use_state(live)
     _anchor_object_clocks_if_needed(state, live, now_text=now_text)
     return {
         "op": "BORROW_NEIGHBORHOOD_ITEM",
@@ -6236,12 +8319,289 @@ def _apply_borrow_neighborhood_item(
         "item_kind": live.get("item_kind"),
         "paper_like": bool(live.get("paper_like")),
         "target_parent_id": target_id,
+        "carried_via": carrier_id,
+        "carried_in": "hand" if in_hand else "container",
+        "carrier_created": carrier_created,
+        "handover_place_id": lender_place,
+        "subject_place_id": presence.get("place_id"),
         "source_ring": source_ring,
         "neighborhood_item_id": item_id,
         "due_at": due_at,
         "loan_meta": copy.deepcopy(loan_meta),
+        "reading_available": read_profile is not None,
         "affection_score_coupled": False,
     }
+
+
+def _apply_receive_bookshop_offcut(
+    state: dict[str, Any],
+    root: Path | str,
+    step: Mapping[str, Any],
+    *,
+    now_text: str,
+) -> dict[str, Any]:
+    """Take one free offcut from the open bookshop counter, in person.
+
+    This is not a loan and not a purchase: the v0.4 counter ledger owns the
+    finite stock and the in-person hand-over, and exactly one real home object
+    mirrors the sheet she actually received.  Closed shop, a body that is not at
+    the counter, no remaining stock, or a second ask the same day are named
+    refusals with no object and no invented conversation.
+    """
+
+    material_id = _optional_text(step.get("material_id"), max_len=64, field="material_id")
+    presence = _subject_presence_zero_write(root)
+    if presence.get("known") and (
+        presence.get("in_transit") or presence.get("place_id") != "bookstore"
+    ):
+        raise V08MatterError(
+            "NOT_AT_COUNTER",
+            "先走到营业中的旧书店柜台再问：柜台边的裁余纸只能当面拿",
+            status_code=409,
+        )
+
+    requested_parent = _optional_text(
+        step.get("target_parent_id"), max_len=64, field="target_parent_id"
+    )
+    carried_request = (
+        _optional_text(step.get("carry_carrier_id"), max_len=64, field="carry_carrier_id")
+        or requested_parent
+    )
+    container_id: Optional[str] = None
+    if carried_request:
+        explicit_obj = _object(state, carried_request)
+        if carried_request in _carried_portable_carriers_with_subject(
+            state, root, "bookstore", bag_like_only=False
+        ):
+            container_id = carried_request
+        elif (
+            isinstance(explicit_obj, Mapping)
+            and _is_active(explicit_obj)
+            and _object_is_portable_carrier(explicit_obj)
+        ):
+            raise V08MatterError(
+                "CARRIER_NOT_WITH_SUBJECT",
+                "那只随身容器没带在身上：先回去拿，或者空手拿着走",
+                status_code=409,
+            )
+        elif isinstance(explicit_obj, Mapping) and _is_active(explicit_obj):
+            raise V08MatterError(
+                "INVALID_TARGET", "这件东西装不了随身纸片，换一个能拎的容器", status_code=409
+            )
+    else:
+        carried_bags = _carried_portable_carriers_with_subject(
+            state, root, "bookstore", bag_like_only=True
+        )
+        if carried_bags:
+            container_id = carried_bags[0]
+
+    if container_id is not None:
+        carrier_capacity = _target_capacity(state, container_id)
+        if carrier_capacity is not None and len(_children_of(state, container_id)) >= int(carrier_capacity):
+            raise V08MatterError(
+                "CAPACITY_FULL", f"{container_id} 已经装满了，先腾出一点地方", status_code=409
+            )
+
+    target_id = container_id if container_id is not None else "bookstore"
+    now_dt = _parse_iso(now_text) or _now()
+    local_day = now_dt.astimezone(LOCAL_TZ).date().isoformat()
+    op_key = _neighborhood_op_key(
+        "offcut", material_id or "declared", target_id or "hand", local_day
+    )
+    command: dict[str, Any] = {
+        "action": "bookstore_service",
+        "service": "take_counter_offcut",
+        "operation_key": op_key,
+    }
+    if material_id:
+        command["material_id"] = material_id
+    if container_id is not None:
+        command["carrier_item_id"] = container_id
+    if step.get("v04_expected_revision") is not None:
+        command["expected_revision"] = _int_field(
+            step.get("v04_expected_revision"), field="v04_expected_revision", minimum=0
+        )
+    outcome = _apply_neighborhood_command(root, command, now_text=now_text)
+    result = outcome["result"]
+    instance_id = str(result.get("instance_id") or "").strip()
+    if not instance_id:
+        raise V08MatterError(
+            "NEIGHBORHOOD_UNAVAILABLE", "旧书店柜台没有给出可核实的纸片回执"
+        )
+    label = str(result.get("label_cn") or "裁余的边角纸")[:60]
+    prior = _object(state, instance_id)
+    if isinstance(prior, Mapping):
+        # A retry of the same day's hand-over must reconcile to that one real
+        # sheet; it must never conjure a second copy or a second free unit.
+        return {
+            "op": "RECEIVE_BOOKSHOP_OFFCUT",
+            "status": "already_applied",
+            "object_id": instance_id,
+            "label_cn": label,
+            "item_kind": prior.get("item_kind"),
+            "paper_like": bool(prior.get("paper_like")),
+            "material_units": int(prior.get("material_units") or 1),
+            "target_parent_id": prior.get("parent_id"),
+            "handover_place_id": "bookstore",
+            "handed_to": result.get("handed_to"),
+            "handed_by": result.get("handed_by"),
+            "remaining_units": int(result.get("remaining_units") or 0),
+            "payment_required": False,
+            "price_jpy": 0,
+            "is_loan": False,
+            "due_at": None,
+            "relationship_changed": False,
+            "debt_created": False,
+            "no_new_object": True,
+        }
+
+    obj = _object_row(
+        instance_id,
+        label,
+        item_kind="paper",
+        parent_id=target_id,
+        paper_like=True,
+        material_units=1,
+    )
+    obj["held_by"] = "subject" if container_id is None else None
+    obj["subject_last_seen_parent"] = target_id
+    # This is a gift, not a loan: no return clock, no wallet, no relationship
+    # score.  Keep the source facts on the very same row for honest provenance.
+    obj["gift_meta"] = {
+        "source_ring": "bookstore",
+        "source_place_id": "bookstore",
+        "material_id": str(result.get("material_id") or ""),
+        "instance_id": instance_id,
+        "given_by": str(result.get("handed_by") or ""),
+        "given_to": str(result.get("handed_to") or "subject"),
+        "given_at": now_text,
+        "handover_place_id": "bookstore",
+        "handover_kind": "in_person_at_public_counter",
+        "payment_required": False,
+        "price_jpy": 0,
+        "is_loan": False,
+        "due_at": None,
+        "relationship_changed": False,
+        "debt_created": False,
+    }
+    obj["placed_at"] = now_text
+    obj["last_thermal_at"] = now_text
+    obj["last_moisture_at"] = now_text
+    obj["state_clock_iso"] = now_text
+    state["matter_objects"][instance_id] = obj
+    _anchor_object_clocks_if_needed(state, obj, now_text=now_text)
+    return {
+        "op": "RECEIVE_BOOKSHOP_OFFCUT",
+        "status": "applied",
+        "object_id": instance_id,
+        "label_cn": label,
+        "item_kind": "paper",
+        "paper_like": True,
+        "material_units": 1,
+        "target_parent_id": target_id,
+        "carried_in": "hand" if container_id is None else "container",
+        "carried_via": container_id,
+        "handover_place_id": "bookstore",
+        "handed_to": result.get("handed_to"),
+        "handed_by": result.get("handed_by"),
+        "remaining_units": int(result.get("remaining_units") or 0),
+        "payment_required": False,
+        "price_jpy": 0,
+        "is_loan": False,
+        "due_at": None,
+        "relationship_changed": False,
+        "debt_created": False,
+        "no_new_object": False,
+        "gift_meta": copy.deepcopy(obj["gift_meta"]),
+    }
+
+
+def _materialize_return_box_zone(
+    state: dict[str, Any], box_spec: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Ensure the declared return handoff box exists as a shared container zone."""
+    box_id = str(box_spec.get("box_id") or "").strip()
+    zones = state.setdefault("zones", {})
+    existing = zones.get(box_id)
+    cap = int(box_spec.get("capacity_slots") if box_spec.get("capacity_slots") is not None else 4)
+    if isinstance(existing, dict):
+        existing["capacity_slots"] = cap
+        existing["from_custom_world"] = True
+        existing["return_handoff"] = copy.deepcopy(dict(box_spec))
+        return existing
+    row = _zone_row(
+        box_id,
+        str(box_spec.get("label_cn") or box_id)[:40],
+        ambient_zone="room",
+        water_source=False,
+        capacity_slots=cap,
+        visibility="shared",
+    )
+    row["from_custom_world"] = True
+    row["return_handoff"] = copy.deepcopy(dict(box_spec))
+    zones[box_id] = row
+    return row
+
+
+def _box_occupied_ids(
+    state: Mapping[str, Any], root: Path | str, box_id: str
+) -> list[str]:
+    """Current physical + unmirrored pending occupants of ``box_id``."""
+    ids = list(_children_of(state, box_id))
+    seen_item_ids: set[str] = set()
+    objs = state.get("matter_objects") if isinstance(state.get("matter_objects"), Mapping) else {}
+    for oid in ids:
+        row = objs.get(oid) if isinstance(objs, Mapping) else None
+        meta = row.get("loan_meta") if isinstance(row, Mapping) and isinstance(row.get("loan_meta"), Mapping) else {}
+        if meta.get("neighborhood_item_id"):
+            seen_item_ids.add(str(meta["neighborhood_item_id"]))
+
+    v04_path = Path(root) / "world" / "v04_neighborhood_state.json"
+    v04_doc = _read_json_zero_write(v04_path)
+    if isinstance(v04_doc, Mapping):
+        pl = v04_doc.get("public_life") if isinstance(v04_doc.get("public_life"), Mapping) else {}
+        books = ((pl.get("bookstore") or {}).get("books")) if isinstance(pl.get("bookstore"), Mapping) else {}
+        shelf = ((pl.get("shared_shelf") or {}).get("items")) if isinstance(pl.get("shared_shelf"), Mapping) else {}
+        for ring, coll in (("bookstore", books), ("shared_shelf", shelf)):
+            if not isinstance(coll, Mapping):
+                continue
+            for item_id, row in coll.items():
+                if not isinstance(row, Mapping) or str(row.get("status") or "") != "return_box_pending":
+                    continue
+                assigned = str(row.get("return_box_id") or row.get("holder") or "").strip()
+                if assigned == box_id and str(item_id) not in seen_item_ids:
+                    ids.append(f"nb_{ring}_{item_id}")
+    return ids
+
+
+def _carried_or_present_for_return(
+    state: Mapping[str, Any],
+    root: Path | str,
+    object_id: str,
+    live: Mapping[str, Any],
+    presence: Mapping[str, Any],
+    allowed_places: Sequence[str],
+) -> bool:
+    if not presence.get("known"):
+        return True
+    location = _derive_effective_location_readonly(
+        object_id,
+        state.get("matter_objects") or {},
+        zones_by_id=state.get("zones") or {},
+        perspective="actual",
+        journey_doc=_read_neighborhood_journey_zero_write(root),
+    )
+    if location.get("carried_on_journey"):
+        return True
+    eff_place = str(location.get("effective_place_id") or "").strip()
+    if (
+        not live.get("returned_out")
+        and live.get("held_by") == "subject"
+        and eff_place in allowed_places
+        and presence.get("place_id") in allowed_places
+    ):
+        return True
+    return False
 
 
 def _apply_return_borrowed_item(
@@ -6251,13 +8611,34 @@ def _apply_return_borrowed_item(
     *,
     now_text: str,
 ) -> dict[str, Any]:
-    """Return one borrowed real item; the home object leaves physical custody."""
+    """Return one borrowed real item directly or into a declared return handoff box."""
 
     object_id = _text(step.get("object_id"), min_len=1, max_len=64, field="object_id")
+    exp_v08 = (
+        _int_field(step.get("expected_v08_revision"), field="expected_v08_revision", minimum=0)
+        if step.get("expected_v08_revision") is not None
+        else None
+    )
+    if exp_v08 is not None and int(state.get("revision") or 0) != exp_v08:
+        raise V08MatterError(
+            "STALE_RETURN_OBSERVATION",
+            "观察之后世界物件状态已发生变化，先前生成的投递已过期",
+            status_code=409,
+        )
+    exp_res_avail = (
+        _strict_bool(step.get("expected_resident_available"), field="expected_resident_available")
+        if step.get("expected_resident_available") is not None
+        else None
+    )
+
     obj = _object(state, object_id)
-    if obj is None or not _is_active(obj):
+    if obj is None:
         raise V08MatterError("OBJECT_NOT_FOUND", f"unknown object: {object_id}")
     meta = obj.get("loan_meta")
+    if not _is_active(obj):
+        if isinstance(meta, Mapping):
+            raise V08MatterError("NOT_A_LOAN_ITEM", "this borrowed item is not currently active", status_code=409)
+        raise V08MatterError("OBJECT_NOT_FOUND", f"unknown object: {object_id}")
     if not isinstance(meta, Mapping) or str(meta.get("loan_status") or "") != "borrowed":
         raise V08MatterError("NOT_A_LOAN_ITEM", "this object is not a borrowed item", status_code=409)
     source_ring = str(meta.get("source_ring") or "")
@@ -6271,15 +8652,135 @@ def _apply_return_borrowed_item(
         if step.get("via_return_box") is not None
         else False
     )
-    return_location = (
-        _choice(step.get("return_location"), ("porch", "bookstore"), field="return_location")
-        if step.get("return_location") is not None
-        else None
-    )
+    return_box_id = _optional_text(step.get("return_box_id"), max_len=64, field="return_box_id")
+    return_location = _optional_text(step.get("return_location"), max_len=48, field="return_location")
     nb_id = str(meta.get("neighborhood_item_id") or "")
 
+    nb_mod = _neighborhood()
+    boxes = (
+        nb_mod.read_return_handoff_boxes_zero_write(root)
+        if nb_mod is not None and callable(getattr(nb_mod, "read_return_handoff_boxes_zero_write", None))
+        else []
+    )
+    if return_location is not None:
+        valid_locs = {"porch", "bookstore"} | {
+            p for b in boxes for p in (b.get("reachable_places") or ())
+        }
+        if return_location not in valid_locs:
+            raise V08MatterError("INVALID_FIELDS", "return_location must be a known return place")
+
+    presence = _subject_presence_zero_write(root)
+    avail_info = (
+        nb_mod.recipient_availability_zero_write(root, source_ring=source_ring, now_iso=now_text)
+        if nb_mod is not None and callable(getattr(nb_mod, "recipient_availability_zero_write", None))
+        else {"available_now": True}
+    )
+    resident_available_now = bool(avail_info.get("available_now"))
+    if exp_res_avail is not None and exp_res_avail != resident_available_now:
+        raise V08MatterError(
+            "STALE_RETURN_OBSERVATION",
+            "居民营业或接待状态已变化，投递前请重新确认当前状态",
+            status_code=409,
+        )
+
+    target_box: Optional[dict[str, Any]] = None
+    if return_box_id is not None:
+        target_box = next((b for b in boxes if b["box_id"] == return_box_id), None)
+        if target_box is None:
+            raise V08MatterError(
+                "RETURN_BOX_NOT_FOUND",
+                f"未找到世界配置中声明的归还箱：{return_box_id}",
+                status_code=404,
+            )
+    elif boxes and (via_return_box or return_location == "porch" or (source_ring == "bookstore" and not resident_available_now)):
+        accepting = [b for b in boxes if nb_mod._box_accepts_loan(b, source_ring=source_ring)]
+        cur_p = str(presence.get("place_id") or "").strip()
+        if presence.get("known") and not presence.get("in_transit") and cur_p:
+            at_here_match = [b for b in accepting if cur_p in (b.get("reachable_places") or ())]
+            if at_here_match:
+                target_box = at_here_match[0]
+            elif via_return_box:
+                at_here_any = [b for b in boxes if cur_p in (b.get("reachable_places") or ())]
+                if at_here_any and not accepting:
+                    target_box = at_here_any[0]
+        if target_box is None and accepting:
+            target_box = accepting[0]
+        elif target_box is None and via_return_box and boxes:
+            target_box = boxes[0]
+
+    if target_box is not None:
+        if not nb_mod._box_accepts_loan(target_box, source_ring=source_ring):
+            raise V08MatterError(
+                "WRONG_RETURN_RECIPIENT",
+                f"「{target_box['label_cn']}」不是该借出方的接收交接点",
+                status_code=409,
+            )
+        if return_box_id is not None and bool(target_box.get("after_hours_only", True)) and resident_available_now:
+            raise V08MatterError(
+                "RESIDENT_CURRENTLY_AVAILABLE",
+                "居民当前在场营业，请直接柜台归还而非投入打烊归还箱",
+                status_code=409,
+            )
+        if (not resident_available_now) and (not bool(target_box.get("accessible_when_closed", True))):
+            raise V08MatterError(
+                "UNREACHABLE_RETURN_BOX",
+                f"「{target_box['label_cn']}」打烊期间不可到达",
+                status_code=409,
+            )
+        allowed_places = tuple(target_box.get("reachable_places") or ())
+        if presence["known"] and (
+            presence["in_transit"] or presence["place_id"] not in allowed_places
+        ):
+            raise V08MatterError(
+                "UNREACHABLE_RETURN_BOX",
+                f"你此刻不在「{target_box['label_cn']}」附近，够不到归还箱",
+                status_code=409,
+            )
+        if not _carried_or_present_for_return(state, root, object_id, obj, presence, allowed_places):
+            raise V08MatterError(
+                "NOT_CARRIED",
+                "这件借来的东西还在家里，先随身带上再来归还",
+                status_code=409,
+            )
+        occ_ids = _box_occupied_ids(state, root, target_box["box_id"])
+        cap = int(target_box["capacity_slots"])
+        if len(occ_ids) >= cap:
+            raise V08MatterError(
+                "CAPACITY_FULL",
+                f"「{target_box['label_cn']}」已经装满了（{len(occ_ids)}/{cap}）",
+                status_code=409,
+            )
+        effective_box_mode = True
+        eff_ret_loc = str(target_box.get("v04_place_id") or return_location or "bookstore")
+    else:
+        effective_box_mode = False
+        return_places = _LOAN_RETURN_PLACES[source_ring]
+        if presence["known"] and (
+            presence["in_transit"] or presence["place_id"] not in return_places
+        ):
+            raise V08MatterError(
+                "NOT_AT_LENDER",
+                "先走到能交还的地方：途中不能把借来的东西提前放回架上",
+                status_code=409,
+            )
+        if presence["known"] and not _carried_or_present_for_return(
+            state, root, object_id, obj, presence, tuple(return_places)
+        ):
+            raise V08MatterError(
+                "NOT_CARRIED",
+                "这件借来的东西还在家里，先随身带上再出门归还",
+                status_code=409,
+            )
+        eff_ret_loc = return_location or ("bookstore" if source_ring == "bookstore" else "street_corner")
+
     op_key = _neighborhood_op_key(
-        "return", source_ring, nb_id, object_id, via_return_box, return_location, now_text
+        "return",
+        source_ring,
+        nb_id,
+        object_id,
+        bool(via_return_box or effective_box_mode),
+        target_box["box_id"] if target_box is not None else eff_ret_loc,
+        now_text,
     )
     if source_ring == "shared_shelf":
         command: dict[str, Any] = {
@@ -6288,23 +8789,31 @@ def _apply_return_borrowed_item(
             "operation": "return",
             "operation_key": op_key,
         }
+        if target_box is not None:
+            command["via_return_box"] = True
+            command["return_box_id"] = target_box["box_id"]
     else:
         command = {
             "action": "bookstore_service",
             "service": "return_book",
             "book_id": nb_id,
-            "via_return_box": via_return_box,
-            "return_location": return_location or "bookstore",
+            "via_return_box": bool(via_return_box or effective_box_mode),
+            "return_location": eff_ret_loc,
             "operation_key": op_key,
         }
+        if target_box is not None:
+            command["return_box_id"] = target_box["box_id"]
+    if step.get("v04_expected_revision") is not None:
+        command["expected_revision"] = _int_field(
+            step.get("v04_expected_revision"), field="v04_expected_revision", minimum=0
+        )
     outcome = _apply_neighborhood_command(root, command, now_text=now_text)
     result = outcome["result"]
 
     receipt_kind = result.get("return_receipt_kind")
     pending = str(receipt_kind or "") == "return_box_pending"
     shopkeeper_received = bool(result.get("shopkeeper_received", False))
-    # Ch.42 §三: a return box or a closed store NEVER fakes the shopkeeper taking it.
-    if pending or via_return_box or return_location == "porch":
+    if pending or via_return_box or effective_box_mode or return_location == "porch":
         shopkeeper_received = False
     loan_status = "return_box_pending" if pending else "returned_received"
 
@@ -6317,12 +8826,47 @@ def _apply_return_borrowed_item(
         "shopkeeper_received": shopkeeper_received,
         "return_receipt_kind": receipt_kind,
         "returned_at": now_text,
-        "returned_via_return_box": bool(via_return_box),
-        "return_location": return_location or ("bookstore" if source_ring == "bookstore" else None),
+        "returned_via_return_box": bool(via_return_box or effective_box_mode),
+        "return_location": eff_ret_loc if source_ring == "bookstore" or effective_box_mode else None,
+        "return_box_id": target_box["box_id"] if (target_box is not None and pending) else None,
+        "recipient_id": target_box.get("recipient_id") if target_box is not None else None,
     })
     live["loan_meta"] = updated_meta
+
+    if pending and target_box is not None:
+        # Place the genuine borrowed object physically inside the declared box zone
+        # so capacity and custody remain single-authority facts until resident intake.
+        _materialize_return_box_zone(state, target_box)
+        box_id = str(target_box["box_id"])
+        live["returned_out"] = False
+        live["parent_id"] = box_id
+        live["held_by"] = None
+        live["subject_last_seen_parent"] = box_id
+        live["impression_stale"] = False
+        live["state_clock_iso"] = now_text
+        occ_after = len(_children_of(state, box_id))
+        return {
+            "op": "RETURN_BORROWED_ITEM",
+            "status": "applied",
+            "object_id": object_id,
+            "source_ring": source_ring,
+            "neighborhood_item_id": nb_id,
+            "loan_status": loan_status,
+            "return_receipt_kind": receipt_kind,
+            "shopkeeper_received": False,
+            "via_return_box": True,
+            "return_box_id": box_id,
+            "parent_id": box_id,
+            "returned_out": False,
+            "capacity_slots": int(target_box["capacity_slots"]),
+            "box_occupancy_after": occ_after,
+            "handover_place_id": presence.get("place_id") or eff_ret_loc,
+            "affection_score_coupled": False,
+        }
+
     live["returned_out"] = True
     live["parent_id"] = None
+    live["held_by"] = None
     live["subject_last_seen_parent"] = None
     live["impression_stale"] = False
     return {
@@ -6336,7 +8880,148 @@ def _apply_return_borrowed_item(
         "shopkeeper_received": shopkeeper_received,
         "via_return_box": bool(via_return_box),
         "returned_out": True,
+        "handover_place_id": presence.get("place_id"),
         "affection_score_coupled": False,
+    }
+
+
+@_write_locked
+def process_return_handoff_boxes(
+    root: Path | str,
+    *,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Resident intake of eligible ``return_box_pending`` objects when available/open.
+
+    Idempotent across ticks & restarts: only pending items whose recipient is
+    currently available settle once across both owners, freeing their box slots
+    without duplicating or losing the physical object.
+    """
+    now_dt, now_text = _resolve_now(now_iso)
+    nb_mod = _neighborhood()
+    if nb_mod is None:
+        return {
+            "ok": True,
+            "changed": False,
+            "received_count": 0,
+            "received": [],
+            "observed_at": now_text,
+            "llm_calls": 0,
+        }
+    if not _state_file_exists(root):
+        v04_res = nb_mod.process_pending_return_boxes_v04(root, now_iso=now_text)
+        rec = list(v04_res.get("received") or [])
+        return {
+            "ok": True,
+            "changed": bool(rec),
+            "received_count": len(rec),
+            "received": rec,
+            "observed_at": now_text,
+            "llm_calls": 0,
+        }
+
+    state = _load_for_write(root)
+    boxes_by_id = {b["box_id"]: b for b in nb_mod.read_return_handoff_boxes_zero_write(root)}
+    objects = state.get("matter_objects") if isinstance(state.get("matter_objects"), dict) else {}
+
+    eligible: list[tuple[str, dict[str, Any], str, str, str, str]] = []
+    for oid in sorted(objects):
+        obj = objects[oid]
+        if not isinstance(obj, dict) or obj.get("discarded") or obj.get("consumed"):
+            continue
+        if obj.get("returned_out"):
+            continue
+        meta = obj.get("loan_meta")
+        if not isinstance(meta, Mapping) or str(meta.get("loan_status") or "") != "return_box_pending":
+            continue
+        source_ring = str(meta.get("source_ring") or "").strip()
+        nb_id = str(meta.get("neighborhood_item_id") or "").strip()
+        if not source_ring or not nb_id:
+            continue
+        box_id = str(meta.get("return_box_id") or obj.get("parent_id") or "").strip()
+        box_spec = boxes_by_id.get(box_id) or {}
+        rec_id = str(meta.get("recipient_id") or box_spec.get("recipient_id") or "").strip()
+        avail = nb_mod.recipient_availability_zero_write(
+            root, source_ring=source_ring, recipient_id=rec_id, now_iso=now_text
+        )
+        if not avail.get("available_now"):
+            continue
+        returned_at = str(meta.get("returned_at") or "")
+        eligible.append((oid, obj, source_ring, nb_id, box_id, returned_at))
+
+    # Also let unmirrored v04-only pending rows settle cleanly if any exist.
+    v04_res = nb_mod.process_pending_return_boxes_v04(
+        root,
+        target_items=[(item[2], item[3]) for item in eligible] if eligible else None,
+        operation_key=(
+            _neighborhood_op_key(
+                "box_intake",
+                *[(i[0], i[4], i[5]) for i in eligible],
+            )
+            if eligible
+            else None
+        ),
+        now_iso=now_text,
+    )
+    v04_settled_pairs: set[tuple[str, str]] = set()
+    for row in v04_res.get("received") or ():
+        if isinstance(row, Mapping):
+            v04_settled_pairs.add((str(row.get("source_ring") or ""), str(row.get("item_id") or "")))
+    for row in v04_res.get("already_received") or ():
+        if isinstance(row, Mapping):
+            v04_settled_pairs.add((str(row.get("source_ring") or ""), str(row.get("item_id") or "")))
+
+    settled_objects: list[dict[str, Any]] = []
+    for oid, obj, source_ring, nb_id, box_id, _ret_at in eligible:
+        if (source_ring, nb_id) not in v04_settled_pairs:
+            continue
+        obj["returned_out"] = True
+        obj["parent_id"] = None
+        obj["held_by"] = None
+        obj["subject_last_seen_parent"] = None
+        obj["impression_stale"] = False
+        obj["state_clock_iso"] = now_text
+        updated_meta = copy.deepcopy(dict(obj.get("loan_meta") or {}))
+        receipt_kind = "shopkeeper_received" if source_ring == "bookstore" else "resident_received"
+        updated_meta.update({
+            "loan_status": "returned_received",
+            "shopkeeper_received": True,
+            "return_receipt_kind": receipt_kind,
+            "received_at": now_text,
+            "received_from_return_box_id": box_id or None,
+        })
+        obj["loan_meta"] = updated_meta
+        settled_objects.append({
+            "object_id": oid,
+            "source_ring": source_ring,
+            "item_id": nb_id,
+            "return_box_id": box_id or None,
+            "loan_status": "returned_received",
+            "shopkeeper_received": True,
+            "received_at": now_text,
+        })
+
+    if settled_objects:
+        _commit(root, state, now_text)
+        return {
+            "ok": True,
+            "changed": True,
+            "received_count": len(settled_objects),
+            "received": settled_objects,
+            "revision": int(state.get("revision") or 0),
+            "observed_at": now_text,
+            "llm_calls": 0,
+        }
+
+    unmirrored = list(v04_res.get("received") or [])
+    return {
+        "ok": True,
+        "changed": bool(unmirrored),
+        "received_count": len(unmirrored),
+        "received": unmirrored,
+        "revision": int(state.get("revision") or 0),
+        "observed_at": now_text,
+        "llm_calls": 0,
     }
 
 
@@ -6417,7 +9102,7 @@ def request_loan_extension(
     actor_side: str = "subject",
     now_iso: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Extend a shared-shelf loan; a plain date move with no affection coupling."""
+    """Ask the existing lender owner; a request does not move the due date or custody."""
 
     if actor_side != "subject":
         raise V08MatterError("FORBIDDEN_ACTOR_SIDE", "loan extension is the subject's own act")
@@ -6456,30 +9141,22 @@ def request_loan_extension(
     }
     if note_cn:
         command["reason"] = note_cn
+    if meta.get("loan_id"):
+        command["loan_id"] = meta["loan_id"]
     outcome = _apply_neighborhood_command(root, command, now_text=now_text)
     result = outcome["result"]
 
-    live = state["matter_objects"].get(object_id)
-    if not isinstance(live, dict):
-        raise V08MatterError("OBJECT_NOT_FOUND", f"unknown object: {object_id}")
-    updated_meta = copy.deepcopy(dict(meta))
-    new_due = result.get("new_due_at") or updated_meta.get("due_at")
-    updated_meta["due_at"] = new_due
-    updated_meta["extension_status"] = "extended"
-    updated_meta["extension_count"] = int(
-        result.get("extension_count") or (updated_meta.get("extension_count") or 0) + 1
-    )
-    updated_meta["affection_score_coupled"] = False
-    live["loan_meta"] = updated_meta
-    _commit(root, state, now_text)
+    # Nothing physical happened.  Both read surfaces derive dates/status from
+    # that same lender row; do not commit a second request or matter revision.
     return {
-        "status": "applied",
+        "status": outcome["status_label"],
         "action": "request_loan_extension",
         "object_id": object_id,
         "source_ring": source_ring,
-        "due_at": new_due,
-        "extension_count": updated_meta["extension_count"],
-        "extension_status": "extended",
+        "request_id": result.get("request_id"),
+        "due_at": result.get("due_at"),
+        "extension_count": int(result.get("extension_count") or 0),
+        "extension_status": result.get("extension_status"),
         "affection_score_coupled": False,
         "llm_calls": 0,
     }
@@ -6506,17 +9183,32 @@ def _reach_object_ids(step: Mapping[str, Any]) -> list[str]:
     return ids
 
 
-def _subject_reach_guard(state: dict[str, Any], step: Mapping[str, Any]) -> None:
+def _subject_reach_guard(state: dict[str, Any], root: Path | str, step: Mapping[str, Any]) -> None:
     """A reach only finds matter that is still where the subject believes it is.
 
     Raises a 409 ``OBJECT_NOT_AT_EXPECTED_SPOT`` that names *only* the believed
-    spot.  The real ``parent_id`` never enters the reason, message or receipt.
+    spot (or the bare fact that she is not there).  The real ``parent_id`` never
+    enters the reason, message or receipt.
     """
 
+    op = str(step.get("op") or "").strip().upper()
     for object_id in _reach_object_ids(step):
         live = state.get("matter_objects", {}).get(object_id)
         if not isinstance(live, dict) or not _is_active(live):
             continue
+        # Distance first: standing in the bookshop cannot reach the flat, and a
+        # thing she is not even near was never actually searched.  This is a
+        # plain refusal with no belief change -- not a witnessable miss.
+        # ``SPLIT_MATERIAL`` keeps its own, more specific presence refusal so
+        # its existing receipt ("she is not home") is unchanged.
+        if op != "SPLIT_MATERIAL":
+            block = _subject_presence_gate(state, root, object_id)
+            if block == "not_here":
+                label = _public_label(live)
+                raise V08MatterError(
+                    "OBJECT_NOT_AT_EXPECTED_SPOT",
+                    f"你人不在那儿，隔着一段路，够不着「{label}」",
+                )
         believed = live.get("subject_last_seen_parent")
         if bool(live.get("not_at_believed_spot")) or str(believed) == SUBJECT_MISSING_SPOT:
             label = _public_label(live)
@@ -6531,6 +9223,15 @@ def _subject_reach_guard(state: dict[str, Any], step: Mapping[str, Any]) -> None
                 f"你伸手去拿「{label}」，{spot}那里没有它——不在你以为的位置",
             )
         if _object_is_hidden_from_subject(state.get("matter_objects") or {}, object_id):
+            label = _public_label(live)
+            raise V08MatterError(
+                "OBJECT_NOT_AT_EXPECTED_SPOT",
+                f"你伸手去拿「{label}」，可那里没有它——不在你以为的位置",
+            )
+        # A shut lid is a physical stop, not knowledge: the thing can be right
+        # there inside it and her hand still will not pass through.  Opening it is
+        # her own real action, and only after that does reaching work again.
+        if _object_obscured_by_container(state.get("matter_objects") or {}, object_id):
             label = _public_label(live)
             raise V08MatterError(
                 "OBJECT_NOT_AT_EXPECTED_SPOT",
@@ -6589,6 +9290,10 @@ def _apply_primitive(
     now_text: str,
     now_dt: datetime,
     default_visibility: Optional[str],
+    step_index: int = 0,
+    act_seq: int = 0,
+    pending_reliefs_out: Optional[list[dict[str, Any]]] = None,
+    work_source_resolver=None,
 ) -> dict[str, Any]:
     if not isinstance(step, Mapping):
         raise V08MatterError("INVALID_FIELDS", "each step must be an object")
@@ -6624,7 +9329,29 @@ def _apply_primitive(
     if op == "TRANSFORM_CREATE":
         return _apply_transform_create(state, root, step, now_text=now_text, now_dt=now_dt)
     if op == "CONSUME_PORTION":
-        return _apply_consume_portion(state, root, step, now_text=now_text, now_dt=now_dt)
+        return _apply_consume_portion(
+            state,
+            root,
+            step,
+            now_text=now_text,
+            now_dt=now_dt,
+            step_index=step_index,
+            act_seq=act_seq,
+            pending_reliefs_out=pending_reliefs_out,
+        )
+    if op == "USE_OBJECT":
+        return _apply_use_object(
+            state,
+            root,
+            step,
+            now_text=now_text,
+            now_dt=now_dt,
+            step_index=step_index,
+            act_seq=act_seq,
+            pending_reliefs_out=pending_reliefs_out,
+        )
+    if op == "TRANSFER_RESOURCE":
+        return _apply_transfer_resource(state, root, step, actor_side="subject", now_text=now_text)
     if op == "CLEAN_SURFACE_OR_VESSEL":
         return _apply_clean(state, root, step, now_text=now_text)
     if op == "DISCARD_ITEM":
@@ -6633,8 +9360,10 @@ def _apply_primitive(
         return _apply_split_material(state, root, step, now_text=now_text)
     if op == "ASSEMBLE_OR_DETACH_PART":
         return _apply_assemble_or_detach_part(state, root, step, now_text=now_text)
+    if op == "CHECK_PART_FIT":
+        return _apply_check_part_fit(state, root, step, now_text=now_text)
     if op == "TRANSCRIBE_TO_PAPER":
-        return _apply_transcribe_to_paper(state, root, step, now_text=now_text)
+        return _apply_transcribe_to_paper(state, root, step, now_text=now_text, work_source_resolver=work_source_resolver)
     if op == "PATCH_OR_REPAIR":
         return _apply_patch_or_repair(state, root, step, now_text=now_text)
     if op == "BORROW_NEIGHBORHOOD_ITEM":
@@ -6643,10 +9372,14 @@ def _apply_primitive(
         return _apply_return_borrowed_item(state, root, step, now_text=now_text)
     if op == "DELIVER_CARD_TO_PUBLIC_BOARD":
         return _apply_deliver_card_to_public_board(state, root, step, now_text=now_text)
+    if op == "RECEIVE_BOOKSHOP_OFFCUT":
+        return _apply_receive_bookshop_offcut(state, root, step, now_text=now_text)
     if op == "PACK_FOR_OUTING":
         return _apply_pack_for_outing(state, root, step, now_text=now_text)
     if op == "COVER_WITH_PLATE_LID":
         return _apply_cover_with_plate_lid(state, root, step, now_text=now_text)
+    if op == "READ_INSCRIBED_NOTE":
+        return _apply_read_inscribed_note(state, root, step, now_text=now_text)
     return _apply_observe(state, root, step, now_text=now_text)
 
 
@@ -6661,6 +9394,7 @@ def compose_open_act(
     *,
     actor_side: str = "subject",
     now_iso: Optional[str] = None,
+    work_source_resolver=None,
 ) -> dict[str, Any]:
     """Compose 1..6 open primitives into one honest multi-step act.
 
@@ -6671,7 +9405,7 @@ def compose_open_act(
 
     with state_file_lock(state_path(root)):
         return _compose_open_act_locked(
-            root, payload, actor_side=actor_side, now_iso=now_iso
+            root, payload, actor_side=actor_side, now_iso=now_iso, work_source_resolver=work_source_resolver
         )
 
 
@@ -6681,6 +9415,9 @@ def _compose_open_act_locked(
     *,
     actor_side: str = "subject",
     now_iso: Optional[str] = None,
+    work_source_resolver=None,
+    _continuation=None,
+    _operation_fingerprint=None,
 ) -> dict[str, Any]:
     """Compose 1..6 open primitives into one honest multi-step act.
 
@@ -6772,8 +9509,17 @@ def _compose_open_act_locked(
             body.get("expected_revision"), field="expected_revision", minimum=0
         )
 
+    keep_remaining = _strict_bool(body["keep_remaining"], field="keep_remaining") if "keep_remaining" in body else False
+    share_progress = _strict_bool(body["share_progress"], field="share_progress") if "share_progress" in body else False
+    if keep_remaining and (not operation_key or not allow_partial):
+        raise V08MatterError("CONTINUATION_REQUIRES_PARTIAL_KEY", "Saving remaining steps needs an operation key and partial execution")
+    if share_progress and not keep_remaining:
+        raise V08MatterError("INVALID_FIELDS", "share_progress requires keep_remaining")
+    if (keep_remaining or _continuation is not None) and _act_checkpoints.has_external_commit(steps):
+        raise V08MatterError("CONTINUATION_EXTERNAL_COMMIT_UNSUPPORTED",
+                            "Keep borrowing, returns and public-board delivery outside a retained local action")
     now_dt, now_text = _resolve_now(now_iso)
-    fingerprint = _fingerprint("compose_open_act", actor_side, _core_fields(body))
+    fingerprint = _operation_fingerprint or _fingerprint("compose_open_act", actor_side, _core_fields(body))
 
     state = _read_state_zero_write(root)
     replay = _check_replay(
@@ -6784,7 +9530,38 @@ def _compose_open_act_locked(
         expected_revision=expected_revision,
     )
     if replay is not None:
+        if state.get("pending_body_reliefs"):
+            flush_info = _flush_pending_body_reliefs_locked(state, root, now_text=now_text)
+            if flush_info.get("flushed"):
+                flushed_ids = {f.get("receipt_id") for f in flush_info["flushed"]}
+                if isinstance(replay.get("step_results"), list):
+                    for sr in replay["step_results"]:
+                        if isinstance(sr, dict) and sr.get("body_receipt_id") in flushed_ids:
+                            sr["body_relief_status"] = (
+                                "not_enabled" if flush_info["status"] == "not_enabled" else "synced"
+                            )
+                replay["body_sync_status"] = flush_info["status"]
+                replay["body_sync_pending_count"] = flush_info["remaining"]
+                replay["fully_settled"] = flush_info["remaining"] == 0
+                if flush_info["flushed"]:
+                    replay["body_sync_flushed"] = copy.deepcopy(flush_info["flushed"])
+                if operation_key and isinstance(state.get("operations"), dict) and operation_key in state["operations"]:
+                    op_row = state["operations"][operation_key]
+                    if isinstance(op_row, dict) and isinstance(op_row.get("receipt"), dict):
+                        op_row["receipt"] = copy.deepcopy(replay)
+                _atomic_write_state(root, state)
         return replay
+
+    if expected_revision is not None:
+        current_rev = int(state.get("revision") or 0)
+        if expected_revision != current_rev:
+            raise V08MatterError(
+                "REVISION_CONFLICT",
+                f"expected revision {expected_revision}, current is {current_rev}",
+            )
+
+    if keep_remaining and _continuation is None and not _act_checkpoints.reserve_slot(state):
+        raise V08MatterError("CONTINUATION_CAPACITY_FULL", "Finish or set aside a retained action before saving another")
 
     if strenuous and _blocks_strenuous_outing(root):
         raise V08MatterError(
@@ -6799,6 +9576,17 @@ def _compose_open_act_locked(
     # Bring the whole space forward before composing new facts on top.
     _settle_state(state, now_dt, now_text, env_context=_read_microzone_env_zero_write(root, now_text))
 
+    # A per-act sequence, not "next_op_seq OR revision": ``stamp_receipt`` owns
+    # ``next_op_seq`` and a previous act leaves it behind while ``revision``
+    # moves on, so the plain fallback could hand two separate meals (or two
+    # separate portions of one meal) the same ``body_receipt_id``.  The Body
+    # owner dedupes relief by that id, so the second portion would be eaten
+    # without its hunger relief.  Take the monotonic high-water mark instead.
+    act_seq = max(
+        int(state.get("next_op_seq") or 0),
+        int(state.get("revision") or 0),
+    ) + 1
+    pending_reliefs_new: list[dict[str, Any]] = []
     limit = stop_after if stop_after is not None else len(steps)
     step_results: list[dict[str, Any]] = []
     failed: Optional[dict[str, Any]] = None
@@ -6806,13 +9594,15 @@ def _compose_open_act_locked(
     for index in range(limit):
         step = steps[index]
         try:
-            _subject_reach_guard(state, step)
+            _subject_reach_guard(state, root, step)
             result = _apply_primitive(
                 state, root, step,
                 now_text=now_text, now_dt=now_dt, default_visibility=default_visibility,
+                step_index=index, act_seq=act_seq, pending_reliefs_out=pending_reliefs_new,
+                work_source_resolver=work_source_resolver,
             )
         except V08MatterError as error:
-            if error.reason_code == "OBJECT_NOT_AT_EXPECTED_SPOT":
+            if error.reason_code == "OBJECT_NOT_AT_EXPECTED_SPOT" and applied == 0:
                 # The miss itself is a real, subject-witnessed fact: persist it
                 # so the next read stops presenting the object at the old spot.
                 # No receipt/recent_act is written for a blind grab.
@@ -6852,6 +9642,12 @@ def _compose_open_act_locked(
         if isinstance(sr, Mapping) and isinstance(sr.get("fridge_duplicate_collision"), Mapping):
             latest_fridge_collision = copy.deepcopy(dict(sr["fridge_duplicate_collision"]))
 
+    if pending_reliefs_new:
+        existing_pending = state.setdefault("pending_body_reliefs", [])
+        if isinstance(existing_pending, list):
+            existing_pending.extend(pending_reliefs_new)
+            state["pending_body_reliefs"] = existing_pending[-64:]
+
     receipt: dict[str, Any] = {
         "status": status,
         "action": "compose_open_act",
@@ -6866,10 +9662,41 @@ def _compose_open_act_locked(
         "at": now_text,
         "llm_calls": 0,
         "already_applied": False,
+        "body_sync_status": "pending_retry" if pending_reliefs_new else "none",
+        "fully_settled": not bool(pending_reliefs_new),
     }
     if latest_fridge_collision is not None:
         receipt["fridge_duplicate_collision"] = latest_fridge_collision
 
+    touches_private = False
+    for step_item in steps[:limit]:
+        if not isinstance(step_item, Mapping):
+            continue
+        for key in ("object_id", "target_id", "host_object_id", "part_object_id", "carrier_id"):
+            ref_id = str(step_item.get(key) or "").strip()
+            if not ref_id:
+                continue
+            ref_obj = _object(state, ref_id)
+            if ref_obj is not None and _is_private_object(state, ref_obj):
+                touches_private = True
+                break
+        if touches_private:
+            break
+        tp_id = str(step_item.get("target_parent_id") or "").strip()
+        if tp_id == "subject_private_drawer" or (
+            tp_id and _is_private_zone(_zone(state, tp_id) or {})
+        ):
+            touches_private = True
+            break
+        for src_id in step_item.get("source_object_ids") or ():
+            src_obj = _object(state, str(src_id or "").strip())
+            if src_obj is not None and _is_private_object(state, src_obj):
+                touches_private = True
+                break
+        if touches_private:
+            break
+
+    act_visibility = "private" if (default_visibility == "private" or touches_private) else (default_visibility or "shared")
     history = state.get("recent_acts")
     if not isinstance(history, list):
         history = []
@@ -6879,16 +9706,29 @@ def _compose_open_act_locked(
         "steps_applied": applied,
         "steps_total": len(steps),
         "actor_side": actor_side,
-        "visibility": default_visibility or "shared",
+        "visibility": act_visibility,
         "at": now_text,
     })
     state["recent_acts"] = history[-MAX_RECENT_ACTS:]
+
+    if _continuation is not None or (keep_remaining and status == "partially_applied"):
+        previous = _continuation
+        cid = previous["continuation_id"] if previous else "act_" + hashlib.sha256(("open-act-checkpoint:" + operation_key).encode("utf-8")).hexdigest()[:24]
+        options = {key: copy.deepcopy(body[key]) for key in ("visibility", "soils_surface_id", "strenuous_outing") if key in body}
+        row = _act_checkpoints.save_prefix(state, checkpoint_id=cid, previous=previous,
+            steps=steps, applied=applied, intent=intent, options=options,
+            shared=(previous["shared"] if previous else share_progress) and act_visibility != "private", when=now_text)
+        receipt.update(continuation_id=cid, continuation_revision=row["continuation_revision"],
+                       continuation_status=row["status"], remaining_count=len(row["remaining_steps"]))
+        if previous:
+            receipt["action"] = "resume_open_act"
 
     # If nothing actually landed, do not create a state file on disk.
     if applied > 0 or _state_file_exists(root):
         _bump(state, now_text)
         if applied > 0:
             _bump_subject_view(state)
+        receipt["revision"] = int(state.get("revision") or 0)
         _store_operation(
             state,
             operation_key=operation_key,
@@ -6897,7 +9737,242 @@ def _compose_open_act_locked(
             committed_at=now_text,
         )
         _atomic_write_state(root, state)
+        if state.get("pending_body_reliefs"):
+            flush_info = _flush_pending_body_reliefs_locked(state, root, now_text=now_text)
+            receipt["body_sync_status"] = flush_info["status"]
+            receipt["body_sync_pending_count"] = flush_info["remaining"]
+            receipt["fully_settled"] = flush_info["remaining"] == 0
+            if flush_info.get("errors"):
+                receipt["body_sync_errors"] = copy.deepcopy(flush_info["errors"])
+            if flush_info.get("flushed"):
+                receipt["body_sync_flushed"] = copy.deepcopy(flush_info["flushed"])
+            for sr in step_results:
+                if isinstance(sr, dict) and sr.get("body_receipt_id"):
+                    sr["body_relief_status"] = (
+                        "pending_retry"
+                        if flush_info["remaining"] > 0
+                        else ("not_enabled" if flush_info["status"] == "not_enabled" else "synced")
+                    )
+            if operation_key and isinstance(state.get("operations"), dict) and operation_key in state["operations"]:
+                op_row = state["operations"][operation_key]
+                if isinstance(op_row, dict) and isinstance(op_row.get("receipt"), dict):
+                    op_row["receipt"] = copy.deepcopy(receipt)
+            _atomic_write_state(root, state)
     return receipt
+
+
+def read_open_act_continuations_zero_write(root, *, actor_side="subject"):
+    """Read only retained plans, without loading unrelated room projections."""
+    if actor_side not in ("subject", "partner"):
+        raise V08MatterError("FORBIDDEN_ACTOR_SIDE", "Unknown viewpoint")
+    state = _read_state_zero_write(root)
+    return _act_checkpoints.project(state, root=root, subject=actor_side == "subject",
+        is_private_ref=lambda ref: _is_private_zone(_zone(state, ref) or {}) or (
+            _object(state, ref) is not None and _is_private_object(state, _object(state, ref))))
+
+
+def _continuation_use_probe(state, root, step, now_dt, now_text):
+    """Use the real capability validator on detached data; never call physical ports."""
+    obj = (state.get("matter_objects") or {}).get(step.get("object_id"))
+    if not isinstance(obj, Mapping):
+        return "OBJECT_NOT_FOUND"
+    try:
+        cap = _general_use._select_capability(obj, step, actor_side="subject")
+        if cap["kind"] == "consume":
+            # Body/portions remain the physical owner's job, not a simulated meal.
+            _general_use.require_capability_conditions(obj, cap)
+        else:
+            _general_use.apply_use_object(copy.deepcopy(dict(obj)), step, actor_side="subject",
+                now_dt=now_dt, now_text=now_text,
+                reading_light=_object_lights(state, root, now_text, actor_side="subject").get(step.get("object_id")))
+        return None
+    except _general_use.GeneralUseValidationError as exc:
+        return exc.reason_code
+
+
+def _continuation_preparation(state, root, step, reason, now_dt, now_text):
+    """One optional declared mode change, validated with the existing executor.
+
+    Only known modes/light sources are considered. No objects are moved, created,
+    unsealed, replenished or used during this read. Dependencies are a bounded DAG.
+    """
+    objects = state.get("matter_objects") or {}
+    oid = step.get("object_id")
+    obj = objects.get(oid) or {}
+    from components.life.scripts import v02_representation_lease_forget as rlf
+    barrier = rlf.load_unified_forget_barrier_readonly(root)
+    if barrier.get("fail_closed"):
+        return None
+    proposals = []
+    if reason == "USE_CONDITION_UNMET":
+        caps = {c["capability_id"]: c for c in (obj.get("use_profile") or {}).get("capabilities", [])}
+        target = _general_use._select_capability(obj, step, actor_side="subject")
+        def dependencies(cap, seen):
+            if cap["capability_id"] in seen:
+                return
+            seen = seen | {cap["capability_id"]}
+            states = (obj.get("use_state") or {}).get("by_capability") or {}
+            for cond in cap.get("requires_modes") or ():
+                dep = caps.get(cond["capability_id"])
+                if not dep or "subject" not in (dep.get("allowed_actors") or ["subject"]):
+                    continue
+                current = (states.get(dep["capability_id"]) or {}).get("current_mode") or dep.get("initial_mode")
+                if current in cond["modes"]:
+                    continue
+                if not _general_use.capability_availability(obj, dep)["available"]:
+                    dependencies(dep, seen)
+                else:
+                    proposals.extend(dict(op="USE_OBJECT", object_id=oid,
+                        capability_id=dep["capability_id"], mode=mode) for mode in cond["modes"])
+        dependencies(target, set())
+    elif reason in {"READING_LIGHT_UNAVAILABLE", "READING_GLARE"}:
+        for source_id, source in sorted(objects.items()):
+            if not _is_active(source) or source.get("_subject_hidden"):
+                continue
+            for cap in (source.get("use_profile") or {}).get("capabilities") or ():
+                if cap.get("kind") != "device" or not cap.get("mode_light"):
+                    continue
+                proposals.extend(dict(op="USE_OBJECT", object_id=source_id,
+                    capability_id=cap["capability_id"], mode=mode)
+                    for mode in cap.get("modes", []) if cap["mode_light"].get(mode, "off") != "glare")
+    for proposed in proposals:
+        if rlf.is_entity_forget_blocked(proposed["object_id"], barrier):
+            continue
+        scratch = copy.deepcopy(state)
+        device = scratch["matter_objects"][proposed["object_id"]]
+        try:
+            result = _general_use.apply_use_object(device, proposed, actor_side="subject",
+                now_dt=now_dt, now_text=now_text)
+        except _general_use.GeneralUseValidationError:
+            continue
+        if result.get("current_mode") == result.get("previous_mode"):
+            continue
+        if reason.startswith("READING_") and _continuation_use_probe(scratch, root, step, now_dt, now_text):
+            continue
+        return proposed
+    return None
+
+
+def scan_open_act_continuations_zero_write(root, *, now_iso=None):
+    """One optional subject choice, pointing to the original checkpoint only.
+
+    A known location miss must be resolved by observation before re-offering.
+    Never inspect hidden true placement to repair the subject's knowledge.
+    Transcription needs an explicit work-source port, absent in the daily bridge.
+    """
+    now_dt, now_text = _resolve_now(now_iso)
+    state = _subject_believed_state(_read_state_zero_write(root), now_dt=now_dt)
+    for row in read_open_act_continuations_zero_write(root):
+        steps = row.get("remaining_steps") or []
+        if row.get("status") != "paused" or not steps:
+            continue
+        if _act_checkpoints.has_external_commit(steps) or any(
+            step.get("op") == "TRANSCRIBE_TO_PAPER" for step in steps
+        ):
+            continue
+        if any(
+            not isinstance(state.get("matter_objects", {}).get(oid), Mapping)
+            or not _is_active(state["matter_objects"][oid])
+            or state["matter_objects"][oid].get("_subject_hidden")
+            for oid in _reach_object_ids(steps[0])
+        ):
+            continue
+        intent = " ".join(str(row.get("intent_cn") or "未完的事情").split())[:48]
+        progress = f"已做{int(row.get('steps_completed') or 0)}步，剩{len(steps)}步"
+        if steps[0].get("op") == "USE_OBJECT":
+            reason = _continuation_use_probe(state, root, steps[0], now_dt, now_text)
+            if reason:
+                preparation = _continuation_preparation(state, root, steps[0], reason, now_dt, now_text)
+                if preparation:
+                    device_label = str(state["matter_objects"][preparation["object_id"]].get("label_cn") or "手边设备")[:32]
+                    condition = {"READING_LIGHT_UNAVAILABLE": "光线不足", "READING_GLARE": "光线刺眼",
+                                 "USE_CONDITION_UNMET": "使用条件未满足"}.get(reason, "条件受阻")
+                    return [{
+                        "target_ref": "v08_matter:prepare:" + row["continuation_id"],
+                        "title_hint": "继续之前，可以先调整「" + str(state["matter_objects"][preparation["object_id"]].get("label_cn") or "手边设备") + "」到「" + preparation["mode"] + "」",
+                        "availability_basis": "MATTER_RETAINED_USE_PREPARATION",
+                        "bounded_description": (f"先把「{device_label}」调到「{preparation['mode'][:24]}」；"
+                            f"为继续「{intent}」（{progress}）；当前{condition}，调整后再检查能否继续")[:160],
+                        "open_act_payload": {"intent_cn": "为手头未完的事情调整使用条件",
+                            "steps": [preparation], "visibility": "private",
+                            "expected_revision": int(state.get("revision") or 0)},
+                    }]
+                continue
+        return [{
+            "target_ref": "v08_matter:resume:" + row["continuation_id"],
+            "title_hint": "可以接着做：" + str(row.get("intent_cn") or "未完的事情"),
+            "availability_basis": "MATTER_RETAINED_STEPS_FRESH_CHECK_REQUIRED",
+            "bounded_description": f"可以接着做「{intent}」（{progress}）；从断点继续，执行时重查条件"[:160],
+            "open_act_payload": {
+                "continuation_id": row["continuation_id"],
+                "expected_continuation_revision": row["continuation_revision"],
+            },
+        }]
+    return []
+
+
+def resume_open_act(root, payload, *, actor_side="subject", now_iso=None, work_source_resolver=None):
+    return _change_open_act_continuation(root, payload, actor_side=actor_side, now_iso=now_iso, resume=True, work_source_resolver=work_source_resolver)
+
+
+def abandon_open_act(root, payload, *, actor_side="subject", now_iso=None):
+    return _change_open_act_continuation(root, payload, actor_side=actor_side, now_iso=now_iso, resume=False)
+
+
+def _change_open_act_continuation(root, payload, *, actor_side, now_iso, resume, work_source_resolver=None):
+    if actor_side != "subject":
+        raise V08MatterError("FORBIDDEN_ACTOR_SIDE", "Only the subject can continue or set aside its own action")
+    body = _require_mapping(payload)
+    _assert_no_identity_keys(body)
+    allowed = {"action", "continuation_id", "expected_continuation_revision", "operation_key", "intent_fingerprint", "stop_after_step"}
+    if set(body) - allowed or (not resume and "stop_after_step" in body):
+        raise V08MatterError("INVALID_FIELDS", "Unknown continuation fields")
+    cid = _text(body.get("continuation_id"), min_len=1, max_len=100, field="continuation_id")
+    expected = _int_field(body.get("expected_continuation_revision"), field="expected_continuation_revision", minimum=1)
+    key = _text(body.get("operation_key"), min_len=1, max_len=120, field="operation_key")
+    action = "resume_open_act" if resume else "abandon_open_act"
+    fingerprint = _fingerprint(action, actor_side, _core_fields(body))
+    _, now_text = _resolve_now(now_iso)
+    with state_file_lock(state_path(root)):
+        state = _read_state_zero_write(root)
+        replay = _check_replay(state,operation_key=key,fingerprint=fingerprint,root=root)
+        if replay is not None:
+            if resume and state.get("pending_body_reliefs"):
+                info = _flush_pending_body_reliefs_locked(state, root, now_text=now_text)
+                replay.update(body_sync_status=info["status"], body_sync_pending_count=info["remaining"],
+                              fully_settled=info["remaining"] == 0)
+                _atomic_write_state(root, state)
+            return replay
+        row = (state.get("open_act_checkpoints") or {}).get(cid)
+        if not isinstance(row, Mapping):
+            raise V08MatterError("CONTINUATION_NOT_FOUND", "This retained action is no longer available")
+        if row.get("continuation_revision") != expected:
+            raise V08MatterError("CONTINUATION_REVISION_CONFLICT", "The retained action has changed")
+        if row.get("status") != "paused":
+            raise V08MatterError("CONTINUATION_CLOSED", "This action is already finished or set aside")
+        if resume:
+            # A retained plan must not resurrect an explicitly forgotten object.
+            from components.life.scripts import v02_representation_lease_forget as rlf
+            barrier = rlf.load_unified_forget_barrier_readonly(root)
+            if barrier.get("fail_closed") or any(rlf.is_entity_forget_blocked(ref, barrier)
+                    for ref in [cid, *row.get("object_refs", [])]):
+                raise V08MatterError("FORGET_BARRIER_BLOCKED", "A referenced part of this action is unavailable")
+            next_body = dict(row.get("options") or {}, intent_cn=row["intent_cn"],
+                steps=copy.deepcopy(row["remaining_steps"]), operation_key=key, allow_partial=True)
+            if "stop_after_step" in body:
+                next_body["stop_after_step"] = body["stop_after_step"]
+            return _compose_open_act_locked(root, next_body, actor_side=actor_side, now_iso=now_iso,
+                _continuation=copy.deepcopy(row), _operation_fingerprint=fingerprint, work_source_resolver=work_source_resolver)
+        row.update(status="abandoned",continuation_revision=expected+1,updated_at=now_text)
+        row["remaining_steps"] = []
+        _bump(state,now_text)
+        _bump_subject_view(state)
+        receipt = dict(status="applied",action=action,continuation_id=cid,
+            continuation_revision=expected+1,continuation_status="abandoned",revision=state["revision"],
+            already_applied=False,physical_changes=False,llm_calls=0)
+        _store_operation(state,operation_key=key,fingerprint=fingerprint,receipt=receipt,committed_at=now_text)
+        _atomic_write_state(root,state)
+        return receipt
 
 
 def _state_file_exists(root: Path | str) -> bool:
@@ -7047,7 +10122,24 @@ def partner_bring_item(
         obj["plate_lid_covered"] = _strict_bool(
             body.get("plate_lid_covered"), field="plate_lid_covered"
         )
+    if body.get("use_profile") is not None:
+        try:
+            normalized_up = _general_use.normalize_use_profile(body.get("use_profile"))
+        except _general_use.GeneralUseValidationError as exc:
+            raise V08MatterError(exc.reason_code, exc.message, status_code=exc.status_code) from exc
+        obj["use_profile"] = normalized_up
+        obj["use_state"] = _general_use.initial_use_state(normalized_up)
+        if obj["portions_left"] is None and any(
+            c.get("kind") == "consume" for c in normalized_up.get("capabilities") or ()
+        ):
+            obj["portions_total"] = 1
+            obj["portions_left"] = 1
     obj["placement_relation"] = _default_placement_relation(state, target_id)
+    # Bringing something into a shared place is a real, visible addition: the
+    # subject sees it where it was put.  Only a *move* of matter she already had
+    # an impression of (``partner_move_shared_object``) creates a stale belief.
+    # The paper's presence is shared; its written words still wait for her real
+    # look, so no read fact is minted here.
     obj["subject_last_seen_parent"] = target_id
     obj["subject_last_seen_snapshot"] = _capture_subject_snapshot(obj)
     obj["impression_stale"] = False
@@ -7069,6 +10161,155 @@ def partner_bring_item(
     }
     if fridge_collision is not None:
         out["fridge_duplicate_collision"] = copy.deepcopy(fridge_collision)
+    return out
+
+
+@_write_locked
+def partner_use_shared_object(
+    root: Path | str,
+    payload: Mapping[str, Any],
+    *,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Partner uses a shared object capability explicitly allowing ``partner``."""
+    body = _require_mapping(payload)
+    _assert_no_identity_keys(body)
+    now_dt, now_text = _resolve_now(now_iso)
+
+    object_id = _text(body.get("object_id"), min_len=1, max_len=64, field="object_id")
+    operation_key = _optional_text(body.get("operation_key"), max_len=120, field="operation_key")
+    expected_revision: Optional[int] = None
+    if body.get("expected_revision") is not None:
+        expected_revision = _int_field(
+            body.get("expected_revision"), field="expected_revision", minimum=0
+        )
+
+    fingerprint = _fingerprint("partner_use_shared_object", "partner", _core_fields(body))
+    state = _load_for_write(root)
+    replay = _check_replay(
+        state,
+        operation_key=operation_key,
+        fingerprint=fingerprint,
+        root=root,
+        expected_revision=expected_revision,
+    )
+    if replay is not None:
+        return replay
+    if expected_revision is not None:
+        current_rev = int(state.get("revision") or 0)
+        if expected_revision != current_rev:
+            raise V08MatterError(
+                "REVISION_CONFLICT",
+                f"expected revision {expected_revision}, current is {current_rev}",
+            )
+
+    if _object(state, object_id) is None:
+        for extra in _extras_for_view(state, root):
+            if str(extra.get("object_id") or "") == object_id and not _is_private_object(state, extra):
+                state.setdefault("matter_objects", {})[object_id] = copy.deepcopy(extra)
+                _anchor_object_clocks_if_needed(state, state["matter_objects"][object_id], now_text=now_text)
+                break
+    _partner_private_or_missing(state, object_id)
+    live = state["matter_objects"].get(object_id)
+    if not isinstance(live, dict) or not _is_active(live):
+        raise V08MatterError("OBJECT_NOT_FOUND", "no such object is visible")
+    if _is_private_object(state, live):
+        raise V08MatterError("OBJECT_NOT_FOUND", "no such object is visible")
+
+    _settle_state(state, now_dt, now_text, env_context=_read_microzone_env_zero_write(root, now_text))
+    if live.get("subject_last_seen_parent") and "subject_unobserved_use_state" not in live:
+        seen = live.get("subject_last_seen_snapshot") if live.get("impression_stale") else live
+        live["subject_unobserved_use_state"] = copy.deepcopy((seen or {}).get("use_state") or {})
+    try:
+        step_res = _general_use.apply_use_object(
+            live,
+            body,
+            actor_side="partner",
+            now_dt=now_dt,
+            now_text=now_text,
+            reading_light=_object_lights(state, root, now_text, actor_side="partner").get(object_id),
+        )
+    except _general_use.GeneralUseValidationError as exc:
+        raise V08MatterError(exc.reason_code, exc.message, status_code=exc.status_code) from exc
+
+    _bump(state, now_text)
+    out = dict(step_res)
+    out["action"] = "partner_use_shared_object"
+    out["actor_side"] = "partner"
+    out["revision"] = int(state.get("revision") or 0)
+    out["already_applied"] = False
+    out["llm_calls"] = 0
+    _store_operation(
+        state,
+        operation_key=operation_key,
+        fingerprint=fingerprint,
+        receipt=out,
+        committed_at=now_text,
+    )
+    _atomic_write_state(root, state)
+    return out
+
+
+@_write_locked
+def partner_transfer_resource(root: Path | str, payload: Mapping[str, Any], *, now_iso: Optional[str] = None) -> dict[str, Any]:
+    body = _require_mapping(payload)
+    _assert_no_identity_keys(body)
+    _, now_text = _resolve_now(now_iso)
+    key = _optional_text(body.get("operation_key"), max_len=120, field="operation_key")
+    expected = None if body.get("expected_revision") is None else _int_field(body["expected_revision"], field="expected_revision", minimum=0)
+    fingerprint = _fingerprint("partner_transfer_resource", "partner", _core_fields(body))
+    state = _load_for_write(root)
+    replay = _check_replay(state, operation_key=key, fingerprint=fingerprint, root=root, expected_revision=expected)
+    if replay is not None:
+        return replay
+    if expected is not None and expected != int(state.get("revision") or 0):
+        raise V08MatterError("REVISION_CONFLICT", "物件状态刚刚有变化，请刷新后再试。")
+    result = _apply_transfer_resource(state, root, body, actor_side="partner", now_text=now_text)
+    _bump(state, now_text)
+    result.update(action="partner_transfer_resource", actor_side="partner", revision=int(state.get("revision") or 0), already_applied=False, llm_calls=0, at=now_text)
+    _store_operation(state, operation_key=key, fingerprint=fingerprint, receipt=result, committed_at=now_text)
+    _atomic_write_state(root, state)
+    return result
+
+
+@_write_locked
+def flush_pending_body_reliefs(
+    root: Path | str,
+    *,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Explicit recovery/retry entry point for queued consume->Body reliefs."""
+    if not _state_file_exists(root):
+        return {"status": "none", "flushed": [], "remaining": 0, "errors": [], "llm_calls": 0}
+    _, now_text = _resolve_now(now_iso)
+    state = _read_state_zero_write(root)
+    if not state.get("pending_body_reliefs"):
+        return {"status": "none", "flushed": [], "remaining": 0, "errors": [], "llm_calls": 0}
+    info = _flush_pending_body_reliefs_locked(state, root, now_text=now_text)
+    if info.get("flushed"):
+        flushed_ids = {f.get("receipt_id") for f in info["flushed"]}
+        ops = state.get("operations")
+        if isinstance(ops, dict):
+            for op_row in ops.values():
+                if not isinstance(op_row, dict) or not isinstance(op_row.get("receipt"), dict):
+                    continue
+                rec = op_row["receipt"]
+                srs = rec.get("step_results")
+                matched = False
+                if isinstance(srs, list):
+                    for sr in srs:
+                        if isinstance(sr, dict) and sr.get("body_receipt_id") in flushed_ids:
+                            sr["body_relief_status"] = (
+                                "not_enabled" if info["status"] == "not_enabled" else "synced"
+                            )
+                            matched = True
+                if matched:
+                    rec["body_sync_status"] = info["status"]
+                    rec["body_sync_pending_count"] = info["remaining"]
+                    rec["fully_settled"] = info["remaining"] == 0
+        _atomic_write_state(root, state)
+    out = dict(info)
+    out["llm_calls"] = 0
     return out
 
 
@@ -7330,6 +10571,33 @@ def _zone_has_space(state: Mapping[str, Any], zone_id: str) -> bool:
     return len(_children_of(state, zone_id)) < int(zone.get("capacity_slots") or 0)
 
 
+def _subject_can_cook_here(
+    state: Mapping[str, Any], root: Path | str, source_ids: Sequence[str]
+) -> bool:
+    """Whether tonight's cooking is a real act at a stove she can actually reach.
+
+    A fridge and a hob belong to the place they sit in.  Once she has left the
+    flat -- or is still walking between places -- those ingredients are no more
+    a local meal than a shop's counter is.  This is the same universal presence
+    fact the reach/look gates already use, applied to the daily cooking cue so
+    the candidate list never advertises a distant kitchen.  The condition is
+    physical reach (the heat source is here and the sources are here or carried
+    with her), not a zone's name, so a genuinely local stove still qualifies.
+    A pure matter instance that never ran a v0.4 journey has no place to compare
+    and keeps the old behaviour exactly.
+    """
+
+    presence = _subject_presence_zero_write(root)
+    if not presence["known"]:
+        return True
+    if _subject_presence_gate(state, root, "kitchen_stove") == "not_here":
+        return False
+    return all(
+        _subject_presence_gate(state, root, object_id) != "not_here"
+        for object_id in source_ids
+    )
+
+
 def _read_sanctioned_messy_day_zero_write(
     root: Path | str,
     *,
@@ -7438,13 +10706,417 @@ def read_tidy_candidates_zero_write(
     }
 
 
+def _read_body_needs_for_scan_zero_write(
+    root: Path | str,
+) -> tuple[Optional[dict[str, float]], Optional[float]]:
+    """Zero-write read of current lived_needs levels and somatic warmth."""
+    sc_mod = _somatic_comfort_module()
+    if sc_mod is None:
+        return None, None
+    try:
+        snap = sc_mod.read_lived_needs_snapshot(root)
+    except Exception:  # noqa: BLE001
+        return None, None
+    if not isinstance(snap, Mapping):
+        return None, None
+    if str(snap.get("status") or "") not in ("available", "profile_ready"):
+        return None, None
+    raw_levels = snap.get("levels")
+    if not isinstance(raw_levels, Mapping):
+        return None, None
+    levels: dict[str, float] = {}
+    for k, v in raw_levels.items():
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            levels[str(k)] = float(v)
+    warmth: Optional[float] = None
+    src_path = snap.get("source_path")
+    if isinstance(src_path, str) and src_path:
+        try:
+            sp = Path(src_path)
+            if sp.is_file() and not sp.is_symlink():
+                doc = json.loads(sp.read_text(encoding="utf-8"))
+                som = doc.get("somatic") if isinstance(doc, Mapping) else None
+                if isinstance(som, Mapping):
+                    w = som.get("warmth")
+                    if isinstance(w, (int, float)) and not isinstance(w, bool):
+                        warmth = float(w)
+        except Exception:  # noqa: BLE001
+            pass
+    return levels, warmth
+
+
+def _is_object_scalding(
+    state: Mapping[str, Any],
+    obj: Mapping[str, Any],
+    now_dt: datetime,
+) -> bool:
+    if _scalding_remaining_minutes(obj, now_dt) > 0:
+        return True
+    pid = str(obj.get("parent_id") or "").strip()
+    if pid:
+        host = _object(state, pid)
+        if host is not None and _scalding_remaining_minutes(host, now_dt) > 0:
+            return True
+    return False
+
+
+def _has_consume_use_profile(obj: Mapping[str, Any]) -> bool:
+    up = obj.get("use_profile")
+    if not isinstance(up, Mapping):
+        return False
+    for cap in up.get("capabilities") or ():
+        if isinstance(cap, Mapping) and str(cap.get("kind") or "").lower() == "consume":
+            return True
+    return False
+
+
+def _bookshop_offcut_need_zero_write(objects: Mapping[str, Any]) -> bool:
+    """Is there a real paper use waiting that has no paper at home to serve it?
+
+    The concrete need the counter can honestly answer is a declared insert that
+    really came out oversized with no paper-like patch material anywhere at
+    home.  A home that already has suitable paper has no need for a freebie, so
+    the counter offer simply does not exist.
+    """
+
+    def _at_home(obj: Mapping[str, Any]) -> bool:
+        parent_id = str(obj.get("parent_id") or "")
+        if parent_id in _HOME_ZONE_IDS:
+            return True
+        parent = objects.get(parent_id)
+        return isinstance(parent, Mapping) and str(parent.get("parent_id") or "") in _HOME_ZONE_IDS
+
+    part_ids = [
+        str(oid)
+        for oid, obj in objects.items()
+        if isinstance(obj, Mapping)
+        and _is_active(obj)
+        and str(obj.get("fit_status") or "") == "oversized_unfitted"
+        and _at_home(obj)
+    ]
+    if not part_ids:
+        return False
+    for part_id in part_ids:
+        part_parent = str((objects.get(part_id) or {}).get("parent_id") or "")
+        # Match the existing craft refit rule exactly: a patch must be paper that
+        # sits in the same spot as the oversized part.  Paper elsewhere does not
+        # answer this particular need.
+        has_patch = any(
+            oid != part_id
+            and isinstance(obj, Mapping)
+            and _is_active(obj)
+            and (bool(obj.get("paper_like")) or str(obj.get("item_kind")) == "paper")
+            and not obj.get("inscribed_text_cn")
+            and not obj.get("transcribed_source")
+            and int(obj.get("material_units") or 1) >= 1
+            and str(obj.get("parent_id") or "") == part_parent
+            for oid, obj in objects.items()
+        )
+        if not has_patch:
+            return True
+    return False
+
+
+def _bookshop_offcut_candidate(
+    root: Path | str,
+    state: Mapping[str, Any],
+    objects: Mapping[str, Any],
+    *,
+    now_text: str,
+) -> Optional[dict[str, Any]]:
+    """One optional in-person ask for a free counter offcut, only when needed.
+
+    The v0.4 counter ledger owns stock, opening hours and the one-per-day rule;
+    this only reads its projection.  No stock, a closed shop, or a body not at
+    the counter contributes nothing at all.
+    """
+
+    presence = _subject_presence_zero_write(root)
+    if not presence.get("known") or presence.get("in_transit") or presence.get("place_id") != "bookstore":
+        return None
+    module = _neighborhood()
+    if not module:
+        return None
+    try:
+        projected = module.project_v04_neighborhood(
+            root, has_subject_capability=True, now_iso=now_text
+        )
+    except Exception:  # noqa: BLE001 - an unreadable world offers no free item
+        return None
+    public_life = _v04_public_life(projected)
+    bookstore = public_life.get("bookstore")
+    bookstore = bookstore if isinstance(bookstore, Mapping) else {}
+    if not bool(bookstore.get("is_open_now")):
+        return None
+    rows = bookstore.get("counter_giveaways")
+    if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes)):
+        return None
+    available = [
+        row for row in rows
+        if isinstance(row, Mapping)
+        and bool(row.get("available_now"))
+        and str(row.get("material_id") or "").strip()
+    ]
+    if not available:
+        return None
+    if not _bookshop_offcut_need_zero_write(objects):
+        return None
+    row = available[0]
+    material_id = str(row.get("material_id") or "").strip()
+    label = str(row.get("label_cn") or "裁余纸").strip()
+    return {
+        "target_ref": f"v08_matter:bookshop_offcut:{material_id}",
+        "title_hint": f"柜台上有一叠可赠的{label}，需要的话可以问一声"[:120],
+        "availability_basis": "BOOKSHOP_COUNTER_OFFCUT_AVAILABLE",
+        "open_act_payload": {
+            "intent_cn": f"在旧书店柜台问一声，拿一张{label}回家备用",
+            "steps": [{
+                "op": "RECEIVE_BOOKSHOP_OFFCUT",
+                "material_id": material_id,
+            }],
+        },
+    }
+
+
+def _unread_inscribed_note_candidate(
+    state: Mapping[str, Any],
+    root: Path | str,
+    objects: Mapping[str, Any],
+) -> Optional[dict[str, Any]]:
+    """One calm cue for a written slip really in sight and not yet read.
+
+    The cue never contains the words: choosing it *is* the look.  A slip that is
+    elsewhere, carried away or behind a shut lid yields nothing, using the same
+    presence fact that guards a real reach -- so a stale cue cannot hand over a
+    message she could not actually see.
+    """
+
+    for oid in sorted(objects):
+        obj = objects[oid]
+        if not isinstance(obj, Mapping) or not _is_active(obj):
+            continue
+        if not _inscription_text(obj):
+            continue
+        if str(obj.get("item_kind") or "") not in ("paper", "keepsake") and not bool(
+            obj.get("paper_like")
+        ):
+            continue
+        if note_read_state(obj) != "unread":
+            continue
+        if _subject_presence_gate(state, root, oid) is not None:
+            continue
+        label = _public_label(obj)
+        return {
+            "target_ref": f"v08_matter:read_note:{oid}",
+            "title_hint": f"手边的「{label}」上写着字，可以拿起来看看"[:120],
+            "availability_basis": "MATTER_UNREAD_INSCRIBED_NOTE",
+            "open_act_payload": {
+                "intent_cn": "拿起那张写着字的纸，看看上面写了什么",
+                "steps": [{"op": "READ_INSCRIBED_NOTE", "object_id": oid}],
+            },
+        }
+    return None
+
+
+#: One stow and one take-out per ordinary round is enough.  This is a small
+#: everyday choice, not an exhaustive planner, and the daily menu already bounds
+#: how many matter candidates the bridge keeps.
+MAX_CONTAINER_STORAGE_CHOICES = 2
+
+
+def _is_stowable_object(obj: Mapping[str, Any]) -> bool:
+    """An ordinary object that can physically go into a configured container.
+
+    The owner forbids real container nesting (``_validate_placement``), so
+    anything with an interior capacity -- or a declared vessel/container
+    capability -- is not a stow target.  A fixed fixture is not carried, and an
+    assembled part belongs to its host rather than being silently detached by a
+    stow.
+    """
+
+    if not _is_active(obj):
+        return False
+    if str(obj.get("assembled_into_id") or ""):
+        return False
+    if _object_portability(obj) == "fixed":
+        return False
+    if int(obj.get("capacity_slots") or 0) > 0:
+        return False
+    if _object_container_capacity(obj) > 0:
+        return False
+    if str(obj.get("item_kind") or "") == "vessel":
+        return False
+    if obj.get("held_by") not in (None, "", "subject"):
+        return False
+    return True
+
+
+def scan_container_storage_opportunities_zero_write(
+    root: Path | str,
+    *,
+    actor_side: str = "subject",
+    now_iso: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    """Owner-derived stow / take-out choices from real parent and capacity facts.
+
+    Two ordinary choices at most:
+
+    * **stow** -- a reachable container whose live direct-child count still leaves
+      a free interior slot, plus one reachable ordinary object that is not itself
+      a container and is not already inside it.  A full container is never
+      offered; a closed/sealed carrier is not a valid ``inside`` target either.
+    * **retrieve** -- one real interior child of a reachable container, laid down
+      on a reachable surface the owner's own takeout helper says has room.
+
+    Both ride the ordinary ``v08_matter:*`` open-act path and execute as
+    ``PLACE_OR_MOVE``.  Occupancy is read from the owner's actual live
+    ``parent_id``/children rows, never from a second counter.  The scan is 100%
+    zero-write.
+    """
+
+    if actor_side not in ("subject", "partner"):
+        raise V08MatterError("FORBIDDEN_ACTOR_SIDE", f"unknown actor_side: {actor_side!r}")
+    # Storing something is the subject's own ordinary hand act; a partner God-view
+    # does not get a second storage route here.
+    if actor_side != "subject":
+        return []
+    if not _state_file_exists(root):
+        return []
+
+    now_dt, now_text = _resolve_now(now_iso)
+    live_state = _project_state(_read_state_zero_write(root), now_dt, now_text, root=root)
+    believed = _subject_believed_state(live_state, now_dt=now_dt)
+
+    # Only materialised owner rows take part.  A read-time overlay (bundled
+    # anchors, an authored object not yet referred to) is not a persisted
+    # ``parent_id`` fact, so counting children across it would be a second,
+    # drifting source of occupancy.  Such an object becomes an ordinary row the
+    # first time it is really handled; this scan then sees it like any other.
+    space_objects: dict[str, Mapping[str, Any]] = _active_objects(live_state)
+    visible_objects: dict[str, Mapping[str, Any]] = {
+        oid: obj for oid, obj in _active_objects(believed).items()
+        if not obj.get("_subject_hidden")
+    }
+    if not space_objects or not visible_objects:
+        return []
+
+    def reachable(object_id: str) -> bool:
+        if not object_id:
+            return False
+        return _subject_presence_gate(believed, root, object_id) is None
+
+    def actual_children(parent_id: str) -> list[str]:
+        pid = str(parent_id or "")
+        return sorted(
+            oid for oid, obj in space_objects.items()
+            if _is_active(obj) and str(obj.get("parent_id") or "") == pid
+        )
+
+    def visible_children(parent_id: str) -> list[str]:
+        pid = str(parent_id or "")
+        return sorted(
+            oid for oid, obj in visible_objects.items()
+            if _is_active(obj) and str(obj.get("parent_id") or "") == pid
+        )
+
+    def free_slots(container_id: str) -> int:
+        container = space_objects.get(container_id) or {}
+        capacity = int(container.get("capacity_slots") or 0)
+        if capacity <= 0:
+            return 0
+        return max(0, capacity - len(actual_children(container_id)))
+
+    out: list[dict[str, Any]] = []
+
+    # --- one honest stow -------------------------------------------------
+    for container_id in sorted(space_objects):
+        container = space_objects.get(container_id) or {}
+        if int(container.get("capacity_slots") or 0) <= 0:
+            continue
+        if free_slots(container_id) <= 0:
+            # Really full: no dormant choice is offered.
+            continue
+        if not reachable(container_id):
+            continue
+        # An ``inside`` placement needs a carrier that is really open.
+        if _object_open_state(container) != "open":
+            continue
+        container_label = _public_label(container)
+        for object_id in sorted(visible_objects):
+            if object_id == container_id:
+                continue
+            obj = visible_objects.get(object_id) or {}
+            if not _is_stowable_object(obj):
+                continue
+            if str(obj.get("parent_id") or "") == container_id:
+                continue
+            if not reachable(object_id):
+                continue
+            object_label = _public_label(obj)
+            out.append({
+                "target_ref": f"v08_matter:put_in:{container_id}:{object_id}",
+                "title_hint": f"把「{object_label}」收进「{container_label}」"[:120],
+                "availability_basis": "MATTER_CONTAINER_HAS_ROOM",
+                "open_act_payload": {
+                    "intent_cn": f"把{object_label}收进{container_label}"[:120],
+                    "steps": [{
+                        "op": "PLACE_OR_MOVE",
+                        "object_id": object_id,
+                        "target_parent_id": container_id,
+                    }],
+                },
+            })
+            break
+        if out:
+            break
+
+    # --- one honest retrieve --------------------------------------------
+    for container_id in sorted(space_objects):
+        container = space_objects.get(container_id) or {}
+        if int(container.get("capacity_slots") or 0) <= 0:
+            continue
+        if not reachable(container_id):
+            continue
+        interior = [
+            cid for cid in visible_children(container_id)
+            if _is_interior_child(visible_objects.get(cid) or {})
+        ]
+        if not interior:
+            continue
+        child_id = interior[0]
+        if not reachable(child_id):
+            continue
+        steps = _content_takeout_steps(believed, container, [child_id], root=root)
+        if not steps:
+            # No reachable surface has room -- offering a doomed move would lie.
+            continue
+        child_label = _public_label(visible_objects.get(child_id) or {})
+        container_label = _public_label(container)
+        out.append({
+            "target_ref": f"v08_matter:take_out:{container_id}:{child_id}",
+            "title_hint": f"把「{child_label}」从「{container_label}」里拿出来"[:120],
+            "availability_basis": "MATTER_CONTAINER_HAS_CONTENTS",
+            "open_act_payload": {
+                "intent_cn": f"把{child_label}从{container_label}里拿出来"[:120],
+                "steps": steps,
+            },
+        })
+        break
+
+    return out[:MAX_CONTAINER_STORAGE_CHOICES]
+
+
 def scan_matter_opportunities_zero_write(
     root: Path | str,
     *,
     actor_side: str = "subject",
     now_iso: Optional[str] = None,
 ) -> list[dict[str, Any]]:
-    """At most two objective, physics-derived candidates.  Never writes."""
+    """Bounded, physics-derived candidates.  Never writes.
+
+    Normally at most two; a real two-way cooking choice may take a third slot
+    so both declared raw ingredients remain separately selectable.
+    """
 
     if actor_side not in ("subject", "partner"):
         raise V08MatterError("FORBIDDEN_ACTOR_SIDE", f"unknown actor_side: {actor_side!r}")
@@ -7461,7 +11133,7 @@ def scan_matter_opportunities_zero_write(
     if actor_side == "subject":
         # Never hand the subject an oracle: candidates come from the space as
         # she believes it, so a partner's hidden move cannot surface here.
-        state = _subject_believed_state(live_state)
+        state = _subject_believed_state(live_state, now_dt=now_dt)
     objects = {
         oid: obj for oid, obj in _active_objects(state).items()
         if not obj.get("_subject_hidden")
@@ -7470,19 +11142,94 @@ def scan_matter_opportunities_zero_write(
 
     candidates: list[dict[str, Any]] = []
 
-    # 0) A borrowed thing nearing its due time (or overdue): one calm, physical
-    #    "take it back" candidate -- never a debt or guilt signal.
+    # 0) A borrowed thing: either an after-hours return-box dropoff when the
+    #    resident is unavailable and a declared, reachable, non-full box sits
+    #    right where she stands, or a calm due-soon direct return.
+    nb_mod = _neighborhood()
+    boxes = (
+        nb_mod.read_return_handoff_boxes_zero_write(root)
+        if nb_mod is not None and callable(getattr(nb_mod, "read_return_handoff_boxes_zero_write", None))
+        else []
+    )
+    v04_rev = 0
+    if nb_mod is not None and callable(getattr(nb_mod, "load_state_readonly", None)):
+        try:
+            _v04_st, _ = nb_mod.load_state_readonly(root)
+            v04_rev = int(_v04_st.get("revision") or 0)
+        except Exception:  # noqa: BLE001
+            v04_rev = 0
+    v08_rev = int(live_state.get("revision") or 0)
+
     for oid in sorted(objects):
         obj = objects[oid]
         loan = obj.get("loan_meta")
         if not isinstance(loan, Mapping) or str(loan.get("loan_status") or "") != "borrowed":
             continue
+        ring = str(loan.get("source_ring") or "")
+        presence = _subject_presence_zero_write(root)
+        label = _public_label(obj)
+        if presence["known"] and presence["in_transit"]:
+            continue
+
+        cur_place = str(presence.get("place_id") or "").strip()
+        avail_info = (
+            nb_mod.recipient_availability_zero_write(root, source_ring=ring, now_iso=now_text)
+            if nb_mod is not None and callable(getattr(nb_mod, "recipient_availability_zero_write", None))
+            else {"available_now": True}
+        )
+        res_open_now = bool(avail_info.get("available_now"))
+        reachable_boxes = [
+            b
+            for b in boxes
+            if nb_mod._box_accepts_loan(b, source_ring=ring)
+            and (not presence["known"] or cur_place in (b.get("reachable_places") or ()))
+            and (res_open_now or bool(b.get("accessible_when_closed", True)))
+            and ((not res_open_now) or not bool(b.get("after_hours_only", True)))
+            and len(_box_occupied_ids(live_state, root, b["box_id"])) < int(b["capacity_slots"])
+        ]
+        carried_ok = (not presence["known"]) or _carried_or_present_for_return(
+            live_state, root, oid, obj, presence, tuple(p for b in reachable_boxes for p in (b.get("reachable_places") or ())) or tuple(_LOAN_RETURN_PLACES.get(ring, ()))
+        )
+
+        if (not res_open_now) and reachable_boxes and carried_ok:
+            chosen_box = reachable_boxes[0]
+            candidates.append({
+                "target_ref": f"v08_matter:return_loan:{oid}",
+                "title_hint": f"把借来的「{label}」放进{chosen_box['label_cn']}（待接收）",
+                "availability_basis": "AFTER_HOURS_RETURN_BOX_DROPOFF",
+                "return_box_id": chosen_box["box_id"],
+                "expected_v04_revision": v04_rev,
+                "expected_v08_revision": v08_rev,
+                "expected_resident_available": False,
+                "open_act_payload": {
+                    "intent_cn": f"居民未在场，把借来的「{label}」放入{chosen_box['label_cn']}",
+                    "steps": [{
+                        "op": "RETURN_BORROWED_ITEM",
+                        "object_id": oid,
+                        "via_return_box": True,
+                        "return_box_id": chosen_box["box_id"],
+                        "return_location": str(chosen_box.get("v04_place_id") or cur_place or "bookstore"),
+                        "v04_expected_revision": v04_rev,
+                        "expected_v08_revision": v08_rev,
+                        "expected_resident_available": False,
+                    }],
+                },
+            })
+            break
+
         due_dt = _parse_iso(loan.get("due_at"))
         if due_dt is None:
             continue
         if (due_dt - now_dt).total_seconds() > 12 * 3600:
             continue
-        label = _public_label(obj)
+        if presence["known"] and (
+            presence.get("place_id") not in _LOAN_RETURN_PLACES.get(ring, frozenset())
+        ):
+            continue
+        if not carried_ok:
+            continue
+        if (not res_open_now) and boxes and not reachable_boxes:
+            continue
         candidates.append({
             "target_ref": f"v08_matter:return_loan:{oid}",
             "title_hint": f"顺手把借来的「{label}」拿去还",
@@ -7493,6 +11240,25 @@ def scan_matter_opportunities_zero_write(
             },
         })
         break
+
+    # 0a) A free offcut the open bookshop counter is really giving away.  It is
+    #     offered only while she stands at that counter and a real paper need
+    #     waits at home; taking it needs no order, no payment and creates no
+    #     debt.  One per material per day is enforced by the v0.4 ledger, so the
+    #     old option cannot be milked for a second sheet.
+    if actor_side == "subject" and len(candidates) < 2:
+        offcut_cue = _bookshop_offcut_candidate(root, state, objects, now_text=now_text)
+        if offcut_cue is not None:
+            candidates.append(offcut_cue)
+
+    # 0b) A partner's written slip, really in sight and not yet read.  Being
+    #     home does not read it for her: this is only the offered look, and it
+    #     carries no words.  After she reads it (or looked at a smudged one) the
+    #     cue rests -- no daily check-in, no streak.
+    if actor_side == "subject":
+        note_cue = _unread_inscribed_note_candidate(state, root, objects)
+        if note_cue is not None:
+            candidates.append(note_cue)
 
     # 1) Used/cluttered/soiled shared surfaces.
     tidy_zones = ("dining_table", "home_desk", "kitchen_counter")
@@ -7515,22 +11281,59 @@ def scan_matter_opportunities_zero_write(
         # Sanctioned messy day: suppress all MATTER_USED_OR_CLUTTERED candidates
         if not _messy_active:
             steps: list[dict[str, Any]] = []
-            if used_vessel_ids:
-                steps.append({"op": "PLACE_OR_MOVE", "object_id": used_vessel_ids[0], "target_parent_id": "kitchen_sink"})
-                steps.append({"op": "CLEAN_SURFACE_OR_VESSEL", "target_id": used_vessel_ids[0]})
+            wash_vessel_id: Optional[str] = None
+            wash_steps: list[dict[str, Any]] = []
+            for vessel_id in used_vessel_ids:
+                vessel_row = objects.get(vessel_id) or {}
+                report = _content_report(state, vessel_id, objects=objects)
+                if report["blocked"]:
+                    # Washing must never quietly drop what is inside: the honest
+                    # route takes it out for real first, or it is not offered.
+                    takeout = _content_takeout_steps(
+                        state, vessel_row, report["incompatible_ids"], root=root
+                    )
+                    if not takeout or len(takeout) > 3:
+                        continue
+                else:
+                    takeout = []
+                wash_vessel_id = vessel_id
+                wash_steps = list(takeout) + [
+                    {"op": "PLACE_OR_MOVE", "object_id": vessel_id, "target_parent_id": "kitchen_sink"},
+                    {"op": "CLEAN_SURFACE_OR_VESSEL", "target_id": vessel_id},
+                ]
+                break
+            steps.extend(wash_steps)
             if soiled_zone:
                 steps.append({"op": "CLEAN_SURFACE_OR_VESSEL", "target_id": soiled_zone})
-            candidates.append({
-                "target_ref": "v08_matter:tidy_clean",
-                "title_hint": "先收拾或洗一下手边用过的桌面/器皿",
-                "availability_basis": "MATTER_USED_OR_CLUTTERED",
-                "open_act_payload": {
-                    "intent_cn": "随手收拾一下用过的桌面和器皿",
-                    "steps": steps or [{"op": "CLEAN_SURFACE_OR_VESSEL", "target_id": soiled_zone or cluttered_zone or "home_desk"}],
-                },
-            })
+            # Nothing honest can land (e.g. an occupied vessel with nowhere to
+            # put its contents down and no other helper) -> stay quiet.
+            if steps or soiled_zone or cluttered_zone:
+                candidates.append({
+                    "target_ref": "v08_matter:tidy_clean",
+                    "title_hint": "先收拾或洗一下手边用过的桌面/器皿",
+                    "availability_basis": "MATTER_USED_OR_CLUTTERED",
+                    "open_act_payload": {
+                        "intent_cn": (
+                            "把容器里的东西先拿出来，再冲洗一下"
+                            if wash_vessel_id and len(wash_steps) > 2
+                            else "随手收拾一下用过的桌面和器皿"
+                        ),
+                        "steps": steps or [{"op": "CLEAN_SURFACE_OR_VESSEL", "target_id": soiled_zone or cluttered_zone or "home_desk"}],
+                    },
+                })
+
+    # 1b) A container reused for something else: its declared edible content is
+    #     still inside, but incompatible solids occupy the interior, so her own
+    #     ordinary use is really blocked.  Offer the honest way out -- take them
+    #     out for real -- rather than a doctored swap.  A container that is only
+    #     being *stored in* (nothing blocked) stays quiet: no chore, no nagging.
+    if len(candidates) < 2 and not _messy_active:
+        freed = _occupied_vessel_candidate(state, objects, root=root)
+        if freed is not None:
+            candidates.append(freed)
 
     # 2) Food trajectory: fridge, cooking, or eating what is already made.
+    body_needs, body_warmth = _read_body_needs_for_scan_zero_write(root)
     if len(candidates) < 2:
         room_perishables = [
             oid for oid, obj in objects.items()
@@ -7539,13 +11342,26 @@ def scan_matter_opportunities_zero_write(
         cooked_ready = [
             oid for oid, obj in objects.items()
             if str(obj.get("item_kind")) == "prepared_food"
+            and not _has_consume_use_profile(obj)
             and isinstance(obj.get("portions_left"), int) and obj.get("portions_left") > 0
             and str(obj.get("freshness")) != "spoiled"
+            and not _is_object_scalding(state, obj, now_dt)
+            and (
+                body_needs is None
+                or float(body_needs.get("hunger") or 0.0) >= _general_use.CONSUME_NEED_MIN_LEVEL
+            )
         ]
-        raw_ingredients = [
+        # Only *declared* raw ingredients are cookable.  A raw-looking everyday
+        # object (or one with no portion left) is not silently promoted to food.
+        raw_ingredients = sorted(
             oid for oid, obj in objects.items()
-            if str(obj.get("item_kind")) == "ingredient" and str(obj.get("cook_state")) == "raw"
-        ]
+            if str(obj.get("item_kind")) == "ingredient"
+            and str(obj.get("cook_state")) == "raw"
+            and not (
+                isinstance(obj.get("portions_left"), int)
+                and int(obj.get("portions_left")) <= 0
+            )
+        )
         stove_free = _zone_has_space(state, "kitchen_stove")
         if room_perishables and _zone_has_space(state, "home_fridge"):
             target = room_perishables[0]
@@ -7558,22 +11374,45 @@ def scan_matter_opportunities_zero_write(
                     "steps": [{"op": "PLACE_OR_MOVE", "object_id": target, "target_parent_id": "home_fridge"}],
                 },
             })
-        elif raw_ingredients and stove_free:
-            source = raw_ingredients[0]
-            candidates.append({
-                "target_ref": "v08_matter:cook",
-                "title_hint": "手边有生鲜原料、灶台也空着，可以搭一顿热餐",
-                "availability_basis": "MATTER_RAW_AND_STOVE_FREE",
-                "open_act_payload": {
-                    "intent_cn": "用现有原料做一份热食",
-                    "steps": [{
-                        "op": "TRANSFORM_CREATE",
-                        "source_object_ids": [source],
-                        "output_label_cn": "现做的一份热食",
-                        "medium_object_id": "kitchen_stove",
-                    }],
-                },
-            })
+        elif raw_ingredients and stove_free and _subject_can_cook_here(
+            state, root, raw_ingredients
+        ):
+            # One executable choice per declared raw ingredient, bounded to two
+            # (never one model call per item).  A single ingredient keeps the
+            # legacy ``v08_matter:cook`` ref; two or more get identity-bound
+            # refs so an ordinary daily selection can name exactly one and
+            # leave the other real ingredient untouched.
+            if len(raw_ingredients) == 1:
+                cook_choices = [("v08_matter:cook", raw_ingredients[0])]
+            else:
+                cook_choices = [
+                    (f"v08_matter:cook:{oid}", oid)
+                    for oid in raw_ingredients[:2]
+                ]
+            for cook_ref, source in cook_choices:
+                source_label = _public_label(objects.get(source) or {})
+                candidates.append({
+                    "target_ref": cook_ref,
+                    "title_hint": (
+                        "手边有生鲜原料、灶台也空着，可以搭一顿热餐"
+                        if len(raw_ingredients) == 1
+                        else f"手边的「{source_label}」是生鲜、灶台空着，可以用它做今晚这一顿"
+                    )[:120],
+                    "availability_basis": "MATTER_RAW_AND_STOVE_FREE",
+                    "open_act_payload": {
+                        "intent_cn": (
+                            "用现有原料做一份热食"
+                            if len(raw_ingredients) == 1
+                            else f"用「{source_label}」做一份热食"
+                        ),
+                        "steps": [{
+                            "op": "TRANSFORM_CREATE",
+                            "source_object_ids": [source],
+                            "output_label_cn": "现做的一份热食",
+                            "medium_object_id": "kitchen_stove",
+                        }],
+                    },
+                })
         elif cooked_ready:
             target = cooked_ready[0]
             candidates.append({
@@ -7602,6 +11441,9 @@ def scan_matter_opportunities_zero_write(
                 and bool(obj.get("not_at_believed_spot"))
                 # Never hint at an item sealed inside a carrier she has not opened.
                 and not _object_is_hidden_from_subject(live_objects, oid)
+                # An honest look that already came up empty is allowed to rest;
+                # re-offering the same search every round would be nagging.
+                and not _subject_search_is_resting(obj, now_dt)
             )
         else:
             lost_candidates = sorted(
@@ -7611,10 +11453,10 @@ def scan_matter_opportunities_zero_write(
             target = lost_candidates[0]
             candidates.append({
                 "target_ref": f"v08_matter:observe:{target}",
-                "title_hint": "有东西被挪动过，看一眼现在放在哪",
+                "title_hint": "那件东西不在记得的地方了，去四下看看它现在在哪",
                 "availability_basis": "MATTER_UNSEEN_MOVE",
                 "open_act_payload": {
-                    "intent_cn": "看一眼被挪动过的小物",
+                    "intent_cn": "四下看看那件不在原处的小物现在在哪",
                     "steps": [{"op": "OBSERVE_OBJECT", "object_id": target}],
                 },
             })
@@ -7630,44 +11472,294 @@ def scan_matter_opportunities_zero_write(
         )
         if oversized:
             part_id = oversized[0]
-            candidates.append({
-                "target_ref": f"v08_matter:craft_refit:{part_id}",
-                "title_hint": "桌上有个偏大装不进去的配件，可以修整一下再试装",
-                "availability_basis": "MATTER_PART_OVERSIZED_UNFITTED",
-                "open_act_payload": {
-                    "intent_cn": "把偏大的配件修整一下，准备重新装上",
-                    "steps": [{
-                        "op": "PATCH_OR_REPAIR",
-                        "object_id": part_id,
-                        "patch_note_cn": "修整一下边缘，重新试着装进去",
-                        "fixes_fit": True,
-                    }],
-                },
-            })
-        else:
-            splittable = sorted(
-                oid for oid, obj in objects.items()
-                if str(obj.get("parent_id") or "") == "home_desk"
-                and (bool(obj.get("paper_like")) or str(obj.get("item_kind")) == "paper")
-                and int(obj.get("material_units") or 1) >= 2
-            )
-            if splittable:
-                stock_id = splittable[0]
+            part = objects.get(part_id) or {}
+            part_class = str(part.get("fit_size_class") or "").strip().lower()
+            attempted_host = str(part.get("fit_attempted_host_id") or "")
+            part_parent = str(part.get("parent_id") or "")
+            steps: list[dict[str, Any]] = []
+            title_hint = "桌上有个偏大装不进去的配件，可以修整一下再试装"
+            if part_class in SIZE_CLASSES:
+                # A declared pair may continue only in one of two real ways:
+                # move to a host whose declaration accepts this category, or
+                # trim the edge with a real patch unit before trying again.
+                compatible_hosts = sorted(
+                    oid for oid, obj in objects.items()
+                    if oid != part_id
+                    and _is_active(obj)
+                    and str(obj.get("parent_id") or "") == part_parent
+                    and part_class in {
+                        str(name).strip().lower()
+                        for name in (obj.get("accepts_insert_size_classes") or [])
+                    }
+                )
+                if compatible_hosts:
+                    steps.append({
+                        "op": "ASSEMBLE_OR_DETACH_PART", "mode": "assemble",
+                        "host_object_id": compatible_hosts[0], "part_object_id": part_id,
+                    })
+                    title_hint = "桌上这个配件还有一只声明能容纳它的盒子，可以换到那只再试装"
+                else:
+                    patch_candidates = sorted(
+                        oid for oid, obj in objects.items()
+                        if oid not in (part_id, attempted_host)
+                        and _is_active(obj)
+                        and str(obj.get("parent_id") or "") == part_parent
+                        and (bool(obj.get("paper_like")) or str(obj.get("item_kind")) == "paper")
+                        # Never propose cutting up something she already wrote on.
+                        and not obj.get("inscribed_text_cn")
+                        and not obj.get("transcribed_source")
+                        and int(obj.get("material_units") or 1) >= 1
+                    )
+                    if patch_candidates and attempted_host and _is_active(objects.get(attempted_host) or {}):
+                        steps.extend([
+                            {
+                                "op": "PATCH_OR_REPAIR",
+                                "object_id": part_id,
+                                "patch_material_id": patch_candidates[0],
+                                "patch_note_cn": "修整一下边缘，重新试着装进去",
+                                "fixes_fit": True,
+                            },
+                            {
+                                "op": "ASSEMBLE_OR_DETACH_PART", "mode": "assemble",
+                                "host_object_id": attempted_host, "part_object_id": part_id,
+                            },
+                        ])
+                # A real measuring tool at hand beside the half-finished piece
+                # offers an honest check first: it compares the pair's own
+                # declarations without trimming or fitting anything.  With no
+                # such tool this candidate simply does not exist and the plain
+                # refit path below is unchanged.
+                measuring_tools = sorted(
+                    oid for oid, obj in objects.items()
+                    if oid not in (part_id, attempted_host)
+                    and _is_active(obj)
+                    and str(obj.get("parent_id") or "") == part_parent
+                    and "fit_size_class" in _normalize_measure_kinds(obj.get("measure_kinds"))
+                )
+                if (
+                    measuring_tools
+                    and attempted_host
+                    and _is_active(objects.get(attempted_host) or {})
+                    and str((objects.get(attempted_host) or {}).get("parent_id") or "") == part_parent
+                ):
+                    tool_id = measuring_tools[0]
+                    tool_label = _public_label(objects.get(tool_id) or {})
+                    candidates.append({
+                        "target_ref": f"v08_matter:craft_measure:{part_id}",
+                        "title_hint": (
+                            f"桌上那块还没装进去的配件，可以借手边的「{tool_label}」对一下尺寸"
+                        ),
+                        "availability_basis": "MATTER_PART_SIZE_CHECKABLE",
+                        "open_act_payload": {
+                            "intent_cn": "用借来的量具对照这块配件和盒子的尺寸类别",
+                            "steps": [{
+                                "op": "CHECK_PART_FIT",
+                                "part_object_id": part_id,
+                                "host_object_id": attempted_host,
+                                "helper_object_id": tool_id,
+                            }],
+                        },
+                    })
+                # No real change is available: leave the half-finished piece
+                # resting instead of nagging her to repeat a trial that cannot fit.
+                if steps:
+                    candidates.append({
+                        "target_ref": f"v08_matter:craft_refit:{part_id}",
+                        "title_hint": title_hint,
+                        "availability_basis": "MATTER_PART_OVERSIZED_UNFITTED",
+                        "open_act_payload": {
+                            "intent_cn": "接着摆弄桌上那个还没装好的配件",
+                            "steps": steps,
+                        },
+                    })
+            else:
+                # An undeclared legacy pair keeps the original explicit hint.
+                steps.append({
+                    "op": "PATCH_OR_REPAIR",
+                    "object_id": part_id,
+                    "patch_note_cn": "修整一下边缘，重新试着装进去",
+                    "fixes_fit": True,
+                })
                 candidates.append({
-                    "target_ref": f"v08_matter:craft_split:{stock_id}",
-                    "title_hint": "桌上有整块的纸料，可以裁下一小块备用",
-                    "availability_basis": "MATTER_STOCK_SPLITTABLE",
+                    "target_ref": f"v08_matter:craft_refit:{part_id}",
+                    "title_hint": title_hint,
+                    "availability_basis": "MATTER_PART_OVERSIZED_UNFITTED",
                     "open_act_payload": {
-                        "intent_cn": "从整块纸料上裁下一小块",
-                        "steps": [{
-                            "op": "SPLIT_MATERIAL",
-                            "object_id": stock_id,
-                            "take_units": 1,
-                            "output_label_cn": "裁下的一小块纸料",
-                        }],
+                        "intent_cn": "把偏大的配件修整一下，准备重新装上",
+                        "steps": steps,
                     },
                 })
+        else:
+            # 4a. A borrowed tool at hand beside splittable material: cut WITH it, so
+            #     the thing she carried home actually does one honest job before it
+            #     goes back.  This is purely additive and strictly gated on a real
+            #     active borrowed tool in the same spot as the stock -- with no such
+            #     tool the plain split below stays byte-identical to before.  The
+            #     tool's own name comes from its real ``label_cn``, never hard-coded.
+            stock_like = {
+                oid: obj for oid, obj in objects.items()
+                if (bool(obj.get("paper_like")) or str(obj.get("item_kind")) == "paper")
+                and int(obj.get("material_units") or 1) >= 2
+            }
+            borrowed_tool_pairs: list[tuple[str, str, bool]] = []
+            if stock_like:
+                tools_by_parent: dict[str, list[str]] = {}
+                bagged_tools: list[str] = []
+                for t_oid, t_obj in objects.items():
+                    if str(t_obj.get("item_kind")) != "tool":
+                        continue
+                    loan = t_obj.get("loan_meta")
+                    if not isinstance(loan, Mapping) or str(loan.get("loan_status") or "") != "borrowed":
+                        continue
+                    # A borrowed thing is only a cutting helper if it can really
+                    # cut; spring clips stay spring clips.
+                    if not _object_cuts_paper(t_obj):
+                        continue
+                    t_parent = str(t_obj.get("parent_id") or "")
+                    tools_by_parent.setdefault(t_parent, []).append(t_oid)
+                    # Still stowed in the bag she carried home -- or held in hand
+                    # because she had no carrier: either way an honest extra step
+                    # lays it on the desk first, so the cut stays physical.
+                    parent_row = objects.get(t_parent)
+                    if (
+                        isinstance(parent_row, Mapping) and _object_is_portable_carrier(parent_row)
+                    ) or bool(t_obj.get("held_by")):
+                        bagged_tools.append(t_oid)
+                for s_id in sorted(stock_like):
+                    s_parent = str(stock_like[s_id].get("parent_id") or "")
+                    for t_id in sorted(tools_by_parent.get(s_parent, [])):
+                        borrowed_tool_pairs.append((s_id, t_id, False))
+                if not borrowed_tool_pairs:
+                    presence = _subject_presence_zero_write(root)
+                    at_home = (not presence["known"]) or (
+                        not presence["in_transit"] and presence.get("place_id") == "home"
+                    )
+                    if at_home and _zone_has_space(state, "home_desk"):
+                        for s_id in sorted(stock_like):
+                            if str(stock_like[s_id].get("parent_id") or "") != "home_desk":
+                                continue
+                            for t_id in sorted(bagged_tools):
+                                borrowed_tool_pairs.append((s_id, t_id, True))
+            if borrowed_tool_pairs:
+                stock_id, tool_id, unpack_first = borrowed_tool_pairs[0]
+                tool_label = _public_label(objects.get(tool_id) or {})
+                steps: list[dict[str, Any]] = []
+                if unpack_first:
+                    steps.append({
+                        "op": "PLACE_OR_MOVE",
+                        "object_id": tool_id,
+                        "target_parent_id": str(stock_like[stock_id].get("parent_id") or "home_desk"),
+                    })
+                steps.append({
+                    "op": "SPLIT_MATERIAL",
+                    "object_id": stock_id,
+                    "take_units": 1,
+                    "output_label_cn": "裁下的一小块纸料",
+                    "helper_object_id": tool_id,
+                })
+                candidates.append({
+                    "target_ref": f"v08_matter:craft_with_tool:{stock_id}:{tool_id}",
+                    "title_hint": (
+                        f"把借来的「{tool_label}」从包里拿出来，就着桌上的纸料裁一小块"
+                        if unpack_first
+                        else f"手边的纸料可以借「{tool_label}」裁下一小块"
+                    )[:120],
+                    "availability_basis": "MATTER_STOCK_AND_BORROWED_TOOL",
+                    "open_act_payload": {
+                        "intent_cn": (
+                            f"把借来的{tool_label}放到桌上，从纸料上裁下一小块"
+                            if unpack_first
+                            else f"用借来的{tool_label}从纸料上裁下一小块"
+                        ),
+                        "steps": steps,
+                    },
+                })
+            else:
+                splittable = sorted(
+                    oid for oid, obj in objects.items()
+                    if str(obj.get("parent_id") or "") == "home_desk"
+                    and (bool(obj.get("paper_like")) or str(obj.get("item_kind")) == "paper")
+                    and int(obj.get("material_units") or 1) >= 2
+                )
+                if splittable:
+                    stock_id = splittable[0]
+                    candidates.append({
+                        "target_ref": f"v08_matter:craft_split:{stock_id}",
+                        "title_hint": "桌上有整块的纸料，可以裁下一小块备用",
+                        "availability_basis": "MATTER_STOCK_SPLITTABLE",
+                        "open_act_payload": {
+                            "intent_cn": "从整块纸料上裁下一小块",
+                            "steps": [{
+                                "op": "SPLIT_MATERIAL",
+                                "object_id": stock_id,
+                                "take_units": 1,
+                                "output_label_cn": "裁下的一小块纸料",
+                            }],
+                        },
+                    })
 
+    # 5) Generic declarative use_profile opportunities (consume / readable / device).
+    #    Strictly bounded to objects already known in ``state`` (believed space for subject;
+    #    never unmaterialized world-package entries), respects real Body needs for consume,
+    #    and attaches ``expected_revision`` for pre-execution re-validation.
+    if len(candidates) < 2:
+        current_rev = int(live_state.get("revision") or 0)
+        lights = _object_lights(state, root, now_text, actor_side=actor_side)
+        use_objects = {oid: {**obj, "_reading_light": lights.get(oid, "unknown")}
+                       for oid, obj in objects.items()}
+        seen_use_oids: set[str] = set()
+        for existing_cand in candidates:
+            tref = str(existing_cand.get("target_ref") or "")
+            if tref.startswith("v08_matter:eat:") or tref.startswith("v08_matter:chill:"):
+                seen_use_oids.add(tref.split(":", 2)[2])
+        use_opps = _general_use.discover_use_profile_opportunities(
+            use_objects,
+            actor_side=actor_side,
+            now_dt=now_dt,
+            body_needs=body_needs,
+            body_warmth=body_warmth,
+            is_scalding_fn=lambda o: _is_object_scalding(state, o, now_dt),
+            max_items=2,
+        )
+        subject_presence_known = (
+            bool(_subject_presence_zero_write(root).get("known"))
+            if actor_side == "subject"
+            else False
+        )
+        for opp in use_opps:
+            if len(candidates) >= 2:
+                break
+            oid = str(opp.get("object_id") or "")
+            if oid in seen_use_oids:
+                continue
+            # A drink is only an ordinary choice while the real thing is within
+            # reach: the glass on the flat's counter is not a local drink once
+            # she is at the bookshop or still walking.  Same presence fact the
+            # reach/observe gates already enforce, so the cue never advertises a
+            # beverage she cannot actually touch (and a pure matter instance that
+            # never travelled keeps its old behaviour unchanged).
+            if (
+                actor_side == "subject"
+                and subject_presence_known
+                and str(opp.get("capability_kind") or "") == "consume"
+                and _subject_presence_gate(state, root, oid) is not None
+            ):
+                continue
+            seen_use_oids.add(oid)
+            act_payload = copy.deepcopy(dict(opp.get("open_act_payload") or {}))
+            act_payload["expected_revision"] = current_rev
+            candidates.append({
+                "target_ref": str(opp["target_ref"]),
+                "title_hint": str(opp["title_hint"]),
+                "availability_basis": str(opp["availability_basis"]),
+                "open_act_payload": act_payload,
+            })
+
+    # A genuine two-way cooking choice earns one extra slot so both real
+    # ingredients stay selectable next to an ordinary chore cue; every other
+    # round keeps the legacy two-candidate budget.
+    if any(str(c.get("target_ref") or "").startswith("v08_matter:cook:") for c in candidates):
+        return candidates[:3]
     return candidates[:2]
 
 
@@ -10364,6 +14456,7 @@ def apply_matter_action(
     actor_side: str = "subject",
     operation_key: Optional[str] = None,
     now_iso: Optional[str] = None,
+    work_source_resolver=None,
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Unified public dispatcher for single-step open primitives and Wave 55 matter actions."""
@@ -10429,6 +14522,7 @@ def apply_matter_action(
             act_payload,
             actor_side="subject" if str(actor_side).strip().lower() in ("subject", "her") else str(actor_side),
             now_iso=eff_now,
+            work_source_resolver=work_source_resolver,
         )
     raise V08MatterError("INVALID_FIELDS", f"unsupported matter action: {act_str!r}")
 
@@ -10455,6 +14549,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "STATE_DIRNAME",
     "STATE_FILENAME",
+    "SUBJECT_SEARCH_BACKOFF_MINUTES",
     "THERMAL_STATES",
     "VALID_MEAL_SLOTS",
     "V08MatterError",
@@ -10468,30 +14563,39 @@ __all__ = [
     "cover_with_plate_lid",
     "derived_role_cn",
     "filter_meal_candidates_by_dietary_boundary",
+    "flush_pending_body_reliefs",
     "get_dietary_preferences_zero_write",
     "improvise_home_meal_from_pantry",
     "inspect_absence_epistemics_zero_write",
     "install_or_remove_micro_renovation",
     "is_coastal_low_tide_open",
     "is_habitual_slot_zero_write",
+    "loan_handover_presence_zero_write",
     "name_personal_corner",
     "negotiate_shared_lamp_move",
     "note_legibility",
+    "note_read_state",
     "partner_bring_item",
     "partner_move_shared_object",
     "partner_propose_object_use",
+    "partner_use_shared_object",
     "perceive_neighbor_signal",
     "pin_corkboard_card",
     "preview_placement_zero_write",
     "preview_secondhand_or_reef_curio",
+    "process_return_handoff_boxes",
     "project_familiar_absence_cues_zero_write",
     "project_room_optics_acoustics",
     "project_workspace_scaffolds_zero_write",
     "read_corkboard_wall_zero_write",
     "read_installed_micro_renovations_zero_write",
+    "read_loan_mirror_zero_write",
     "read_matter_space_view",
+    "read_matter_use_context_zero_write",
+    "read_object_provenance_zero_write",
     "request_loan_extension",
     "respond_proposed_use",
+    "scan_container_storage_opportunities_zero_write",
     "scan_matter_opportunities_zero_write",
     "read_tidy_candidates_zero_write",
     "set_dietary_preferences",

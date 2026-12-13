@@ -136,9 +136,12 @@ class Idle2Tests(unittest.TestCase):
         self.assertFalse(idle.status(absent)["ok"])
         self.assertFalse(absent.exists())
 
-    def test_08_profile_and_local_note_structure(self):
+    def test_08_profile(self):
         self.assertEqual((idle.PROFILE["real_seconds"], idle.PROFILE["rate"], idle.PROFILE["logical_seconds"]), (7200, 12, 86400))
         self.assertEqual(idle.PROFILE["worst_case_cumulative"], 510)
+
+    @unittest.skipUnless((REPO / ".agents/notes").is_dir(), "Local decision notes are excluded from release archives")
+    def test_local_note_structure(self):
         note = REPO / ".agents/notes/implemented/testing/2026-11-06-idle2-bounded-observation.md"
         text = note.read_text(encoding="utf-8")
         for heading in ("## Problem", "## Decision", "## Alternatives considered", "## Consequences"):

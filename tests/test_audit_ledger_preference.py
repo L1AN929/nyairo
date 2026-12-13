@@ -145,6 +145,13 @@ class PreferenceEvidence(unittest.TestCase):
         view, _ = agency.apply_agency_depth_mutation(self.root, {
             "action": "record_choice_episode", "domain": "drink", "chosen": chosen,
             "options": list(options), "forgone_cost": cost, "choice_mode": mode, "operation_key": key,
+            "social_context": "alone" if int(when[8:10]) % 2 else "with_partner",
+        }, actor_side="subject", now_iso=when)
+        episode = next(e for e in view["choice_episodes"] if e["recorded_at"] == when and e["chosen"] == chosen)
+        view, _ = agency.apply_agency_depth_mutation(self.root, {
+            "action": "record_choice_outcome", "episode_id": episode["episode_id"],
+            "expected_outcome_revision": 0, "assessment": "positive", "summary_cn": "体验后满意",
+            "feedback_stage": "before_feedback", "operation_key": "outcome-" + episode["episode_id"],
         }, actor_side="subject", now_iso=when)
         return next(p for p in view["preferences"] if p["title"] == chosen)
 

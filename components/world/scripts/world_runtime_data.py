@@ -76,6 +76,7 @@ class WorldData:
         is_custom: bool,
         package_dir: Optional[str] = None,
         navigation: Optional[dict[str, Any]] = None,
+        ambient_schema_version: Optional[str] = None,
     ) -> None:
         self.world_id = world_id
         self.timezone_name = timezone_name
@@ -84,6 +85,7 @@ class WorldData:
         self.rules = rules
         self.npcs = npcs
         self.ambient_templates = ambient_templates
+        self.ambient_schema_version = ambient_schema_version
         self.walking_durations = walking_durations
         self.route_revision = route_revision
         self.home_location_id = home_location_id
@@ -405,6 +407,9 @@ def _shiomi_world() -> WorldData:
             "summary": template.summary,
             "start_hour": template.start_hour,
             "end_hour": template.end_hour,
+            # 作者声明的可听投影（None=未声明）；只是目录元信息，
+            # 不进入事件投影字段，读端按 event_type/阶段查表。
+            "audible": template.audible,
             # 目录元信息：类别与有限跨天定义（不进入事件投影字段）。
             # 世界包 v1 模板没有这些键，由 ambient_events 按单日日常模板处理。
             "category": template.category,
@@ -421,6 +426,7 @@ def _shiomi_world() -> WorldData:
                                 "start_hour": phase.start_hour,
                                 "end_hour": phase.end_hour,
                                 "summary": phase.summary,
+                                "audible": phase.audible,
                             }
                             for phase in template.finite.phases
                         ),
@@ -530,6 +536,7 @@ def _package_world(package_dir: Path) -> WorldData:
         is_custom=True,
         package_dir=str(package_dir),
         navigation=(package.scene or {}).get("navigation"),
+        ambient_schema_version=package.ambient_schema_version,
     )
 
 

@@ -11,6 +11,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import vm from 'node:vm';
 
 const WEB = new URL('../components/phone/web/', import.meta.url);
@@ -174,7 +175,7 @@ function snapshot(overrides = {}) {
 /* ---------------- 1. 语法与静态约束 ---------------- */
 
 test('app.js 通过 node --check（真实进程，不是猜）', () => {
-  execFileSync(process.execPath, ['--check', appPath.pathname.replace(/^\//, '')], {stdio: 'pipe'});
+  execFileSync(process.execPath, ['--check', fileURLToPath(appPath)], {stdio: 'pipe'});
 });
 
 test('世界是第八个入口；原七个入口与地址都没动', () => {

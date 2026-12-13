@@ -47,7 +47,7 @@ class UpdateTransactions(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name)
         self.old = bundle(self.base / 'old', 'v1.0.0')
-        self.new = bundle(self.base / 'new', 'v1.1.0', 'new')
+        self.new = bundle(self.base / 'new', 'v1.1.1', 'new')
         self.home = self.base / 'profile'
         self.home.mkdir()
         shutil.copytree(self.old / 'plugins/chiyo', self.home / 'plugins/chiyo')

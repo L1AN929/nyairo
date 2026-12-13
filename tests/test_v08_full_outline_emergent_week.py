@@ -67,9 +67,15 @@ DAY2_1405 = "2026-11-17T14:05:00+08:00"
 DAY2_1410 = "2026-11-17T14:10:00+08:00"
 DAY2_1415 = "2026-11-17T14:15:00+08:00"
 # Day 3 -- 2026-11-18
-DAY3_0920 = "2026-11-18T09:20:00+08:00"
-DAY3_0925 = "2026-11-18T09:25:00+08:00"
-DAY3_0930 = "2026-11-18T09:30:00+08:00"
+DAY3_0910 = "2026-11-18T09:10:00+08:00"   # author the home space
+DAY3_0915 = "2026-11-18T09:15:00+08:00"   # umbrella into the staging corner
+DAY3_0917 = "2026-11-18T09:17:00+08:00"   # walk out to the shared shelf (home -> street_corner)
+DAY3_0923 = "2026-11-18T09:23:00+08:00"   # arrive at the street corner
+DAY3_0924 = "2026-11-18T09:24:00+08:00"   # borrow the ruler face to face
+DAY3_0925 = "2026-11-18T09:25:00+08:00"   # partner quietly hides the umbrella while she is out
+DAY3_0926 = "2026-11-18T09:26:00+08:00"   # carry the ruler back home (street_corner -> home)
+DAY3_0932 = "2026-11-18T09:32:00+08:00"   # arrive home
+DAY3_0933 = "2026-11-18T09:33:00+08:00"   # set the ruler down in the staging corner
 DAY3_0940 = "2026-11-18T09:40:00+08:00"
 DAY3_0941 = "2026-11-18T09:41:00+08:00"
 DAY3_1000 = "2026-11-18T10:00:00+08:00"
@@ -81,7 +87,11 @@ DAY3_1320 = "2026-11-18T13:20:00+08:00"
 # Day 4 -- 2026-11-19
 DAY4_0900 = "2026-11-19T09:00:00+08:00"
 DAY4_0910 = "2026-11-19T09:10:00+08:00"
-DAY4_0920 = "2026-11-19T09:20:00+08:00"
+DAY4_0911 = "2026-11-19T09:11:00+08:00"   # carry the ruler out to the shared shelf
+DAY4_0917 = "2026-11-19T09:17:00+08:00"   # arrive at the street corner
+DAY4_0920 = "2026-11-19T09:20:00+08:00"   # hand the ruler back at the real shelf
+DAY4_0921 = "2026-11-19T09:21:00+08:00"   # walk back home
+DAY4_0927 = "2026-11-19T09:27:00+08:00"   # arrive home
 # Day 5 -- 2026-11-20 (Chain 4: roadblock -> sheltered reroute -> drizzle turn-back)
 DAY5_0900 = "2026-11-20T09:00:00+08:00"
 DAY5_0905 = "2026-11-20T09:05:00+08:00"
@@ -95,12 +105,20 @@ DAY5_1030 = "2026-11-20T10:30:00+08:00"
 DAY5_1031 = "2026-11-20T10:31:00+08:00"
 DAY5_1032 = "2026-11-20T10:32:00+08:00"
 DAY5_1100 = "2026-11-20T11:00:00+08:00"
-# Day 6 -- 2026-11-21 (Chain 5: open borrow -> page-42 leaf bookmark -> after-hours box)
-DAY6_1100 = "2026-11-21T11:00:00+08:00"
-DAY6_1110 = "2026-11-21T11:10:00+08:00"
-DAY6_1120 = "2026-11-21T11:20:00+08:00"
-DAY6_1130 = "2026-11-21T11:30:00+08:00"
-DAY6_2030 = "2026-11-21T20:30:00+08:00"
+# Day 6 -- 2026-11-21 (Chain 5: walk to the counter -> page-42 leaf -> after-hours box)
+DAY6_1100 = "2026-11-21T11:00:00+08:00"   # walk out to the bookshop
+DAY6_1115 = "2026-11-21T11:15:00+08:00"   # arrive at the bookshop counter
+DAY6_1116 = "2026-11-21T11:16:00+08:00"   # borrow the book face to face
+DAY6_1117 = "2026-11-21T11:17:00+08:00"   # carry it back home
+DAY6_1131 = "2026-11-21T11:31:00+08:00"   # arrive home
+DAY6_1135 = "2026-11-21T11:35:00+08:00"   # notebook and dry leaf onto the desk
+DAY6_1140 = "2026-11-21T11:40:00+08:00"   # tuck the leaf at page 42
+DAY6_1150 = "2026-11-21T11:50:00+08:00"   # close and set the notebook aside
+DAY6_2020 = "2026-11-21T20:20:00+08:00"   # walk back to the closed shop
+DAY6_2034 = "2026-11-21T20:34:00+08:00"   # reach the shop's return box
+DAY6_2035 = "2026-11-21T20:35:00+08:00"   # drop the book in the return box
+DAY6_2040 = "2026-11-21T20:40:00+08:00"   # walk back home for the night
+DAY6_2054 = "2026-11-21T20:54:00+08:00"   # arrive home
 # Day 7 -- 2026-11-22 (Chain 6: visited-place booklet, source-loss subsidence, budget)
 DAY7_0900 = "2026-11-22T09:00:00+08:00"
 DAY7_1000 = "2026-11-22T10:00:00+08:00"
@@ -424,13 +442,44 @@ class FullOutlineEmergentWeekTest(unittest.TestCase):
         self.assertNotIn(PRIVATE_DRAFT, _stable(partner_view))
 
         # ================= Days 3-4 -- Chain 3 =================
-        self._seed_matter_space(root, now_iso=DAY3_0920)
+        self._seed_matter_space(root, now_iso=DAY3_0910)
 
-        # Borrow the shared-shelf paper ruler into the staging corner.
+        # A second thing goes to the staging spot before she steps out.
+        intro = self._open_act(
+            root,
+            intent="把折叠伞顺手放在门口暂放角",
+            now_iso=DAY3_0915,
+            steps=[
+                {
+                    "op": "INTRODUCE_ITEM",
+                    "object_id": "umbrella_01",
+                    "label_cn": "折叠伞",
+                    "item_kind": "everyday",
+                    "target_parent_id": "home_staging_corner",
+                }
+            ],
+        )
+        self.assertEqual(intro["step_results"][0]["status"], "applied")
+
+        # Walk out to the street-corner shelf: a loan is a face-to-face hand-over.
+        self._mutate(
+            root,
+            {"action": "start_journey", "target_place": "street_corner"},
+            actor_side="subject",
+            now_iso=DAY3_0917,
+        )
+        self._mutate(
+            root,
+            {"action": "advance_or_turnback_journey", "operation": "advance"},
+            actor_side="subject",
+            now_iso=DAY3_0923,
+        )
+
+        # Borrow the shared-shelf paper ruler where it really hangs.
         borrow_receipt = self._open_act(
             root,
-            intent="向街角共享架借一把木尺",
-            now_iso=DAY3_0920,
+            intent="走到街角共享架借一把木尺",
+            now_iso=DAY3_0924,
             steps=[
                 {
                     "op": "BORROW_NEIGHBORHOOD_ITEM",
@@ -447,31 +496,44 @@ class FullOutlineEmergentWeekTest(unittest.TestCase):
         self.assertEqual(borrow["loan_meta"]["loan_status"], "borrowed")
         self.assertFalse(borrow["loan_meta"]["affection_score_coupled"])
 
-        # A second thing goes to the same staging spot.
-        intro = self._open_act(
+        # The partner quietly moves the umbrella into the fridge while she is out.
+        partner_move = matter.partner_move_shared_object(
             root,
-            intent="把折叠伞顺手放在门口暂放角",
+            {"object_id": "umbrella_01", "target_parent_id": "home_fridge"},
             now_iso=DAY3_0925,
+        )
+        self.assertEqual(partner_move["status"], "applied")
+        self.assertIs(partner_move["impression_stale"], True)
+
+        # She carries the ruler home in her hand; nothing is delivered by magic.
+        self._mutate(
+            root,
+            {
+                "action": "start_journey",
+                "target_place": "home",
+                "carry_item_ids": [BORROWED_RULER_ID],
+            },
+            actor_side="subject",
+            now_iso=DAY3_0926,
+        )
+        self._mutate(
+            root,
+            {"action": "advance_or_turnback_journey", "operation": "advance"},
+            actor_side="subject",
+            now_iso=DAY3_0932,
+        )
+        self._open_act(
+            root,
+            intent="把借来的木尺放到门口暂放角",
+            now_iso=DAY3_0933,
             steps=[
                 {
-                    "op": "INTRODUCE_ITEM",
-                    "object_id": "umbrella_01",
-                    "label_cn": "折叠伞",
-                    "item_kind": "everyday",
+                    "op": "PLACE_OR_MOVE",
+                    "object_id": BORROWED_RULER_ID,
                     "target_parent_id": "home_staging_corner",
                 }
             ],
         )
-        self.assertEqual(intro["step_results"][0]["status"], "applied")
-
-        # The partner quietly moves the umbrella into the fridge.
-        partner_move = matter.partner_move_shared_object(
-            root,
-            {"object_id": "umbrella_01", "target_parent_id": "home_fridge"},
-            now_iso=DAY3_0930,
-        )
-        self.assertEqual(partner_move["status"], "applied")
-        self.assertIs(partner_move["impression_stale"], True)
 
         # Packing honestly keeps the real prefix and never learns the hiding spot.
         pack_receipt = self._open_act(
@@ -615,7 +677,8 @@ class FullOutlineEmergentWeekTest(unittest.TestCase):
             "canvas_bag",
         )
 
-        # Take the ruler out of the bag and return it to the shared shelf.
+        # Take the ruler out of the bag, carry it back to the shelf, and hand it
+        # back where it is really kept -- a return is a face-to-face hand-over too.
         self._open_act(
             root,
             intent="把木尺从挎包里取出来放回书桌",
@@ -627,6 +690,22 @@ class FullOutlineEmergentWeekTest(unittest.TestCase):
                     "target_parent_id": "study_desk",
                 }
             ],
+        )
+        self._mutate(
+            root,
+            {
+                "action": "start_journey",
+                "target_place": "street_corner",
+                "carry_item_ids": [BORROWED_RULER_ID],
+            },
+            actor_side="subject",
+            now_iso=DAY4_0911,
+        )
+        self._mutate(
+            root,
+            {"action": "advance_or_turnback_journey", "operation": "advance"},
+            actor_side="subject",
+            now_iso=DAY4_0917,
         )
         return_receipt = self._open_act(
             root,
@@ -649,6 +728,20 @@ class FullOutlineEmergentWeekTest(unittest.TestCase):
             BORROWED_RULER_ID
         ]
         self.assertEqual(raw_ruler["loan_meta"]["loan_status"], "returned_received")
+
+        # Walk back home so the next day starts from the flat, still one life.
+        self._mutate(
+            root,
+            {"action": "start_journey", "target_place": "home", "carry_item_ids": []},
+            actor_side="subject",
+            now_iso=DAY4_0921,
+        )
+        self._mutate(
+            root,
+            {"action": "advance_or_turnback_journey", "operation": "advance"},
+            actor_side="subject",
+            now_iso=DAY4_0927,
+        )
 
     # ------------------------------------------------------------------
     # Days 5-7, chains 4-6, still on the SAME shared root
@@ -774,11 +867,25 @@ class FullOutlineEmergentWeekTest(unittest.TestCase):
         self.assertIs(home_again["journey"]["is_turning_back"], True)
 
         # ================= Day 6 -- Chain 5 =================
-        # Borrow one real bookstore book into the home staging corner.
+        # Walk to the open bookshop; a loan is a hand-over at the counter.
+        self._mutate(
+            root,
+            {"action": "start_journey", "target_place": "bookstore"},
+            actor_side="subject",
+            now_iso=DAY6_1100,
+        )
+        self._mutate(
+            root,
+            {"action": "advance_or_turnback_journey", "operation": "advance"},
+            actor_side="subject",
+            now_iso=DAY6_1115,
+        )
+
+        # Borrow one real bookstore book face to face at the counter.
         borrow_receipt = self._open_act(
             root,
-            intent="在旧书店开门时借一本手工志",
-            now_iso=DAY6_1100,
+            intent="走到旧书店柜台借一本手工志",
+            now_iso=DAY6_1116,
             steps=[
                 {
                     "op": "BORROW_NEIGHBORHOOD_ITEM",
@@ -795,11 +902,25 @@ class FullOutlineEmergentWeekTest(unittest.TestCase):
         self.assertEqual(borrowed["loan_meta"]["loan_status"], "borrowed")
         self.assertFalse(borrowed["loan_meta"]["affection_score_coupled"])
 
+        # Carry the book back home in her hand before reading at her own desk.
+        self._mutate(
+            root,
+            {"action": "start_journey", "target_place": "home"},
+            actor_side="subject",
+            now_iso=DAY6_1117,
+        )
+        self._mutate(
+            root,
+            {"action": "advance_or_turnback_journey", "operation": "advance"},
+            actor_side="subject",
+            now_iso=DAY6_1131,
+        )
+
         # An open notebook and a dry leaf; the leaf is tucked at page 42.
         self._open_act(
             root,
             intent="把摊开的笔记本和一片干叶放到书桌上",
-            now_iso=DAY6_1110,
+            now_iso=DAY6_1135,
             steps=[
                 {
                     "op": "INTRODUCE_ITEM",
@@ -825,13 +946,13 @@ class FullOutlineEmergentWeekTest(unittest.TestCase):
         state["matter_objects"]["notebook_01"]["matter_profile"] = dict(
             NOTEBOOK_PROFILE
         )
-        matter._bump(state, DAY6_1110)
+        matter._bump(state, DAY6_1135)
         matter._atomic_write_state(root, state)
 
         tucked = self._open_act(
             root,
             intent="把干叶夹进笔记本第四十二页",
-            now_iso=DAY6_1120,
+            now_iso=DAY6_1140,
             steps=[
                 {
                     "op": "PLACE_INSIDE",
@@ -849,7 +970,7 @@ class FullOutlineEmergentWeekTest(unittest.TestCase):
         self._open_act(
             root,
             intent="合上笔记本把它挪到顺手暂放角",
-            now_iso=DAY6_1130,
+            now_iso=DAY6_1150,
             steps=[
                 {
                     "op": "PLACE_OR_MOVE",
@@ -860,7 +981,7 @@ class FullOutlineEmergentWeekTest(unittest.TestCase):
             ],
         )
         after_move = matter.read_matter_space_view(
-            root, actor_side="subject", now_iso=DAY6_1130
+            root, actor_side="subject", now_iso=DAY6_1150
         )
         self.assertEqual(after_move["llm_calls"], 0)
         notebook_row = _row_by_id(after_move, "notebook_01")
@@ -870,11 +991,28 @@ class FullOutlineEmergentWeekTest(unittest.TestCase):
         self.assertEqual(leaf_row["anchor_page"], 42)
         self.assertNotIn(NOTEBOOK_PAGE_SECRET, _stable(after_move))
 
-        # After the 19:00 closing the store never fakes the shopkeeper taking it.
+        # After the 19:00 closing she walks back to the shop's real return box;
+        # the store never fakes the shopkeeper taking it.
+        self._mutate(
+            root,
+            {
+                "action": "start_journey",
+                "target_place": "bookstore",
+                "carry_item_ids": [BORROWED_BOOK_ID],
+            },
+            actor_side="subject",
+            now_iso=DAY6_2020,
+        )
+        self._mutate(
+            root,
+            {"action": "advance_or_turnback_journey", "operation": "advance"},
+            actor_side="subject",
+            now_iso=DAY6_2034,
+        )
         after_hours = self._open_act(
             root,
             intent="闭店后把书投进书店门口归还箱",
-            now_iso=DAY6_2030,
+            now_iso=DAY6_2035,
             steps=[{"op": "RETURN_BORROWED_ITEM", "object_id": BORROWED_BOOK_ID}],
         )
         returned = after_hours["step_results"][0]
@@ -886,6 +1024,20 @@ class FullOutlineEmergentWeekTest(unittest.TestCase):
         ]["loan_meta"]
         self.assertEqual(raw_loan["loan_status"], "return_box_pending")
         self.assertIs(raw_loan["shopkeeper_received"], False)
+
+        # Walk back home after dropping the book off: still one continuous life.
+        self._mutate(
+            root,
+            {"action": "start_journey", "target_place": "home", "carry_item_ids": []},
+            actor_side="subject",
+            now_iso=DAY6_2040,
+        )
+        self._mutate(
+            root,
+            {"action": "advance_or_turnback_journey", "operation": "advance"},
+            actor_side="subject",
+            now_iso=DAY6_2054,
+        )
 
         # ================= Day 7 -- Chain 6 =================
         # Visited-place booklet: an unvisited page stays honestly blank.

@@ -2288,12 +2288,20 @@ def detect_scoped_teaching(text: Any) -> Optional[tuple[str, str]]:
 
 
 def _w57_mutate_elastic(
-    root: Path, payload: dict[str, Any], *, label: str, now_iso: str, **extra: Any
+    root: Path,
+    payload: dict[str, Any],
+    *,
+    label: str,
+    now_iso: str,
+    actor_side: str = "partner",
+    **extra: Any,
 ) -> dict[str, Any]:
     try:
         from components.phone import v04_elastic_play_view as _epv
 
-        code, env = _epv.mutate_v04_elastic_play_view(root, payload, actor_side="partner", now_iso=now_iso)
+        code, env = _epv.mutate_v04_elastic_play_view(
+            root, payload, actor_side=actor_side, now_iso=now_iso
+        )
     except Exception as exc:
         return _action_result(
             "v04_elastic_play", payload.get("action", ""), "skipped",
@@ -2307,8 +2315,160 @@ def _w57_mutate_elastic(
     return _action_result("v04_elastic_play", payload.get("action", ""), "applied", reason_code=label, **extra)
 
 
+#: Ch.53 §一/§五 chat bridge: a plainly spoken "I name it ..." for the shared prop.
+#: Only the naming verb plus the captured words matter; no name is ever invented.
+_ODD_NAME_VERB_PATTERN = (
+    r"(?:取名(?:叫作|叫做|叫|为)?|起名(?:叫作|叫做|叫|为)?|命名(?:叫作|叫做|叫|为)?"
+    r"|叫作|叫做|就叫它|叫它|叫成|就叫)"
+)
+_ODD_NAME_VERB_RE = re.compile(_ODD_NAME_VERB_PATTERN)
+_ODD_NAME_BARE_RE = re.compile(
+    _ODD_NAME_VERB_PATTERN
+    + r"\s*(?P<name>[^「」『』“”\"‘’《》〈〉，,。！？!?；;：:\n吧呀啊呢哦嘛哈啦了呢]{2,20})"
+)
+_ODD_NAME_QUOTE_RE = re.compile(
+    r"[「『“\"‘'](?P<name>[^「」『』“”\"‘’\n，,。！？!?；;：:]{2,20})[」』”\"’']"
+)
+#: Attribution / guessing words make the clause a report about someone else's words,
+#: not this speaker's own naming.
+_ODD_NAME_REPORT_MARKERS: tuple[str, ...] = (
+    "说", "问", "猜", "觉得", "以为", "记得", "听说", "据说", "叫你",
+)
+_ODD_NAME_SECOND_PERSON_RE = re.compile(r"你(?:会|要|想|来|给|说|猜|叫|觉得|认为)")
+_ODD_NAME_PROP_REFS: tuple[str, ...] = ("它", "这个", "这只", "这杯", "这件")
+_ODD_NAME_TAIL_CHARS = "吧呀啊呢哦嘛哈啦了呢"
+
+
+def detect_odd_naming_nickname(
+    text: Any,
+    *,
+    prop_label: str = "",
+    existing_nicknames: tuple[str, ...] | list[str] = (),
+) -> str:
+    """Return the nickname this speaker plainly gave the shared prop, or ``""``.
+
+    Conservative by design: a question, a hypothetical, a report of someone else's
+    words ("你说它叫..."), a second-person guess ("你会叫它..."), or a clause with
+    no reference to the prop never yields a name.  Ambiguity keeps waiting.
+    """
+
+    cleaned = _clean_text(text, max_len=400)
+    if not cleaned:
+        return ""
+    taken = {str(n).strip() for n in existing_nicknames if str(n).strip()}
+    label = str(prop_label or "").strip()
+    for clause in _DEFER_CLAUSE_SPLIT.split(cleaned):
+        clause = clause.strip(" 　，,。！？!?；;\n")
+        if not clause:
+            continue
+        if _QUESTION_RE.search(clause) or _HYPOTHETICAL_RE.search(clause):
+            continue
+        if any(marker in clause for marker in _ODD_NAME_REPORT_MARKERS):
+            continue
+        if _ODD_NAME_SECOND_PERSON_RE.search(clause):
+            continue
+        # "You called it X" / "she named it X" is a report about someone else's
+        # words, never this speaker's own naming -- unless the same clause also
+        # speaks for the speaker ("我觉得你叫它X" is still a guess, and the
+        # report-marker guard above already drops it).
+        if "你" in clause and "我" not in clause:
+            continue
+        if ("他" in clause or "她" in clause) and "我" not in clause:
+            continue
+        refers_to_prop = (
+            any(ref in clause for ref in _ODD_NAME_PROP_REFS)
+            or (bool(label) and label in clause)
+            # "那就叫 X 吧" / "就叫 X 吧" in a game that is already waiting is a
+            # direct answer, not a name for some other object named in the clause.
+            or clause.startswith(("那就叫", "就叫", "那就取名", "就取名", "那就起名", "就起名"))
+        )
+        if not refers_to_prop:
+            continue
+        verb_match = _ODD_NAME_VERB_RE.search(clause)
+        if verb_match is None:
+            continue
+        quoted = _ODD_NAME_QUOTE_RE.search(clause[verb_match.start():])
+        if quoted is not None:
+            name = quoted.group("name")
+        else:
+            bare = _ODD_NAME_BARE_RE.search(clause)
+            if bare is None:
+                continue
+            name = bare.group("name")
+        name = _clean_text(name, max_len=40).strip("「」『』“”\"'‘’《》〈〉 　")
+        name = name.strip(_ODD_NAME_TAIL_CHARS).strip(" ，,。！？!?；;：:")
+        if len(name) < 2 or len(name) > 20:
+            continue
+        if any(bad in name for bad in ("什么", "啥", "谁", "哪", "怎么", "怎样")):
+            continue
+        if name in taken:
+            continue
+        return name
+    return ""
+
+
+def _extract_odd_naming_chat_turn(
+    root: Path,
+    tg: Mapping[str, Any],
+    user_text: str,
+    assistant_text: str,
+    *,
+    op: str,
+    now_iso: str,
+) -> list[dict[str, Any]]:
+    """Ch.53 §一/§五: submit only the speaker's own plainly spoken name.
+
+    The partner's chat message and the subject's actually emitted reply are read
+    separately.  Only the person the game is waiting for may speak; the other
+    side's words are never turned into that person's turn.
+    """
+
+    existing = [
+        str(row.get("nickname") or "")
+        for row in (tg.get("turns") or [])
+        if isinstance(row, Mapping) and str(row.get("nickname") or "").strip()
+    ]
+    if len(existing) >= 2:
+        return []
+    prop_label = str(tg.get("prop_label") or "")
+    next_actor = str(tg.get("next_actor") or "").strip()
+    speakers: list[tuple[str, str]] = []
+    if next_actor in ("", "partner"):
+        speakers.append(("partner", user_text))
+    if next_actor in ("", "subject"):
+        speakers.append(("subject", assistant_text))
+
+    results: list[dict[str, Any]] = []
+    for actor_side, source_text in speakers:
+        nickname = detect_odd_naming_nickname(
+            source_text, prop_label=prop_label, existing_nicknames=existing
+        )
+        if not nickname:
+            continue
+        results.append(
+            _w57_mutate_elastic(
+                root,
+                {
+                    "action": "play_temporary_game",
+                    "game_op": "play_turn",
+                    "nickname": nickname,
+                    "operation_key": op + "-gname-" + actor_side,
+                },
+                label="CH53_ODD_NAME_FROM_CHAT",
+                now_iso=now_iso,
+                actor_side=actor_side,
+                actor=actor_side,
+                nickname=nickname,
+            )
+        )
+        existing.append(nickname)
+        if len(existing) >= 2:
+            break
+    return results
+
+
 def _extract_w57_elastic_actions(
-    root: Path, text: str, *, turn_key: str, now_iso: str
+    root: Path, text: str, *, turn_key: str, now_iso: str, assistant_text: str = ""
 ) -> list[dict[str, Any]]:
     """Ch.49 / 50 / 52 / 53 / 115: scoped teaching, 15m game, offered surprise, tiebreaker lot."""
     results: list[dict[str, Any]] = []
@@ -2370,12 +2530,26 @@ def _extract_w57_elastic_actions(
                 label="CH50_GAME_STOPPED", now_iso=now_iso,
             ))
         elif not _has_any_phrase(text, STOP_BOUNDARY_PHRASES) and not surprise_decision and not tear_hit:
-            results.append(_w57_mutate_elastic(
-                root,
-                {"action": "play_temporary_game", "game_op": "play_turn",
-                 "turn_text": _clean_text(text, max_len=300), "operation_key": op + "-gturn"},
-                label="CH50_GAME_TURN", now_iso=now_iso,
-            ))
+            real_odd_naming = (
+                str(tg.get("prop_source") or "") == "real_visible"
+                and str(tg.get("game_kind") or "") == "odd_naming"
+            )
+            if real_odd_naming:
+                # Ch.53 §一/§五: an ordinary chat sentence may carry the shared prop's
+                # name, but only the person whose turn it is can submit it.  A silent,
+                # off-topic, quoting or guessing line simply keeps the game waiting.
+                results.extend(
+                    _extract_odd_naming_chat_turn(
+                        root, tg, text, assistant_text, op=op, now_iso=now_iso
+                    )
+                )
+            else:
+                results.append(_w57_mutate_elastic(
+                    root,
+                    {"action": "play_temporary_game", "game_op": "play_turn",
+                     "turn_text": _clean_text(text, max_len=300), "operation_key": op + "-gturn"},
+                    label="CH50_GAME_TURN", now_iso=now_iso,
+                ))
 
     if offered and surprise_decision:
         sid = str(offered[0].get("surprise_id"))
@@ -3193,7 +3367,11 @@ def run_state_actions(
         pass
 
     try:
-        results.extend(_extract_w57_elastic_actions(root, text, turn_key=turn_key, now_iso=stamp))
+        results.extend(
+            _extract_w57_elastic_actions(
+                root, text, turn_key=turn_key, now_iso=stamp, assistant_text=asst_clean
+            )
+        )
     except Exception:
         pass
 

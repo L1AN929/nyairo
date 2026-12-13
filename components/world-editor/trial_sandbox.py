@@ -64,6 +64,14 @@ _DRAFT_CN = {
 _MOISTURE_CN = {"dry": "干爽", "damp": "有点发潮", "wet": "已经湿了"}
 _LEGIBILITY_CN = {"clear": "字迹清楚", "smudged": "字迹晕开了"}
 
+_COMPARISON_SCOPE_CN = (
+    "两份方案使用相同天气、窗态、季节和时刻，各自在临时副本中推进一小时。"
+    "本次比较实际发现的物件、可放东西的位置及其物质属性，还有试住纸片和局部环境结果；"
+    "声明用途另按界面所列固定顺序有界试用，未覆盖项单独列出；"
+    "画布坐标、配色和装饰布局不直接改变这套规则的光线与气流。"
+    "没有测到差异不代表所有生活体验相同，也不代表角色已自主生活一小时。"
+)
+
 
 # ---------------------------------------------------------------------------
 # Lazy repo-module access
@@ -251,6 +259,114 @@ def _spot_observation(spot: Mapping[str, Any]) -> str:
     return f"{light}，{draft}"
 
 
+def _normalize_trial_use_plan(plan):
+    if plan is None:
+        return None
+    if not isinstance(plan, list) or not 1 <= len(plan) <= 12:
+        raise WorldError("试用安排需要1至12步。")
+    clean, previous = [], 0
+    for row in plan:
+        if not isinstance(row, Mapping) or set(row) - {"object_id", "capability_id", "at_minute", "mode", "page", "portions"}:
+            raise WorldError("试用步骤包含不支持的字段。")
+        minute = row.get("at_minute")
+        if isinstance(minute, bool) or not isinstance(minute, int) or not previous <= minute <= 59:
+            raise WorldError("试用分钟必须为0至59的整数，并按先后顺序排列。")
+        previous = minute
+        for key in ("object_id", "capability_id"):
+            if not isinstance(row.get(key), str) or not 1 <= len(row[key]) <= 64:
+                raise WorldError("请选择试用物件和用途。")
+        if sum(k in row for k in ("mode", "page", "portions")) != 1:
+            raise WorldError("每一步只填写一种用途的模式、页码或份数。")
+        if "mode" in row and (not isinstance(row["mode"], str) or not 1 <= len(row["mode"]) <= 40):
+            raise WorldError("请选择有效的设备模式。")
+        for key, limit in (("page", 48), ("portions", 12)):
+            if key in row and (isinstance(row[key], bool) or not isinstance(row[key], int) or not 1 <= row[key] <= limit):
+                raise WorldError("试用页码或份数超出支持范围。")
+        clean.append(dict(row))
+    return clean
+
+
+def _probe_declared_uses(root, package, matter, now_text, use_plan=None):
+    """Bounded scripted smoke in the same temporary world, never user state."""
+    visible = {str(o.get("object_id")) for o in matter.read_matter_space_view(root, now_iso=now_text).get("objects", [])}
+    declared = [(obj, cap) for obj in package.get("objects", [])
+                for cap in (obj.get("use_profile") or {}).get("capabilities", [])]
+    # Enable the selected device modes before attempting dependent reading.
+    declared.sort(key=lambda pair: (0 if pair[1]["kind"] == "device" else 1, pair[0]["id"], pair[1]["capability_id"]))
+    scheduled = []
+    if use_plan is not None:
+        for planned in use_plan:
+            obj = next((o for o in package["objects"] if o["id"] == planned["object_id"]), {"id": planned["object_id"], "name": "原安排的物件（此方案已移除）"})
+            cap = next((c for c in (obj.get("use_profile") or {}).get("capabilities", []) if c["capability_id"] == planned["capability_id"]), {"capability_id": planned["capability_id"], "kind": "missing", "label_cn": "原安排的用途"})
+            scheduled.append((obj, cap, planned))
+    else:
+        scheduled = [(obj, cap, None) for obj, cap in declared]
+    rows, skipped = [], []
+    for obj, cap, planned in scheduled:
+        row = {"probe_id": "plan:" + str(len(rows)) if planned is not None else obj["id"] + ":" + cap["capability_id"], "object_id": obj["id"], "capability_id": cap["capability_id"],
+               "label_cn": obj["name"] + " · " + (cap.get("label_cn") or {"device":"切换模式","readable":"阅读","consume":"取用"}[cap["kind"]])}
+        if planned is None and (obj["id"] not in visible or len(rows) >= 12):
+            row["skip_reason_cn"] = "不在试住起点可见范围" if obj["id"] not in visible else "达到本次12步试用上限"
+            skipped.append(row); continue
+        step = {"op": "USE_OBJECT", "object_id": obj["id"], "capability_id": cap["capability_id"]}
+        action_time = now_text
+        if planned is not None:
+            row["at_minute"] = planned["at_minute"]
+            step.update({k: planned[k] for k in ("mode", "page", "portions") if k in planned})
+            action_time = (datetime.fromisoformat(now_text) + timedelta(minutes=planned["at_minute"])).isoformat()
+            matter.settle_matter_physics(root, now_iso=action_time)
+        elif cap["kind"] == "device": step["mode"] = cap["modes"][-1]
+        elif cap["kind"] == "readable": step["page"] = 1
+        try:
+            receipt = matter.compose_open_act(root, {"intent_cn": "隔离检查这项声明用途", "steps": [step],
+                                                    "operation_key": "trial-use-" + str(len(rows))}, now_iso=action_time)
+            effect = receipt["step_results"][0]
+            row["outcome_cn"] = "已执行"
+            for key in ("current_mode", "resource_left", "resource_cost_applied", "current_page", "page_content_cn", "portions_left"):
+                if key in effect: row[key] = effect[key]
+        except matter.V08MatterError as exc:
+            row["outcome_cn"] = "条件未满足"
+            row["reason_code"] = exc.reason_code
+            row["reason_cn"] = {
+                "RESOURCE_EXHAUSTED":"剩余资源不足", "INSUFFICIENT_RESOURCE":"剩余资源不足",
+                "REQUIRED_MODE_NOT_ACTIVE":"尚未切到要求的模式", "READING_LIGHT_INSUFFICIENT":"当前光线不足",
+                "COOLDOWN_ACTIVE":"还在冷却等待中", "FORBIDDEN_ACTOR_SIDE":"未允许 TA 使用这项用途",
+                "NO_READABLE_CONTENT":"没有实际可读正文", "OBJECT_NOT_AT_EXPECTED_SPOT":"物品不在预期位置",
+                "USE_CONDITION_UNMET":"当前设备模式不符合使用条件", "READING_GLARE":"当前光线刺眼，不适合阅读",
+                "READING_LIGHT_UNAVAILABLE":"当前光线不足或不可确认",
+            }.get(exc.reason_code, "当前状态不允许执行；请核对声明条件、资源和实际正文")
+        rows.append(row)
+    return {"rows": rows, "skipped": skipped, "configured_count": len(scheduled),
+            "scope_note_cn": ("按你安排的分钟和顺序尝试用途，等待时结算原物理规则；两份方案使用相同安排，拒绝后继续下一步。" if use_plan is not None else "固定试用：在起点可见物件中，先把设备切到最后一个声明模式，再读第一页或取用一份；最多12步。") + "结果是这组操作的实际后果，不代表自主选择、内容理解或穷举了所有模式。"}
+
+
+def _attach_use_end_states(use_trials, view):
+    """Read the already settled owner projection; never replay a use to check it."""
+    objects = {o["object_id"]: o for o in view.get("objects", [])}
+    for row in use_trials["rows"]:
+        obj = objects.get(row["object_id"])
+        if obj is None:
+            row["end_state_cn"] = "结束时不可见或已不可用"
+            continue
+        cid = row["capability_id"]
+        state = (obj.get("use_state") or {}).get("by_capability", {}).get(cid)
+        cap = next((c for c in (obj.get("use_profile") or {}).get("capabilities", []) if c["capability_id"] == cid), None)
+        if not isinstance(state, Mapping) or cap is None:
+            row["end_state_cn"] = "结束时未取得这项用途的状态"
+            continue
+        row["end_state_cn"] = "已读取结束状态"
+        for key in ("current_mode", "resource_left", "current_page", "cooldown_active"):
+            if key in state:
+                row["end_" + key] = state[key]
+        if "portions_left" in obj:
+            row["end_portions_left"] = obj["portions_left"]
+        if "timer_status" in state:
+            row["end_timer_cn"] = ({"running": "仍在计时", "due": "到时待结算", "unknown": "起始时间不可确认"}
+                                    .get(state["timer_status"], "已按定时切换" if state.get("last_auto_transition_at") else "未运行定时"))
+        if isinstance(cap.get("availability"), Mapping):
+            row["end_condition_cn"] = "模式前提满足" if cap["availability"].get("available") is True else "模式前提未满足"
+
+
 def _run_trial_once(
     package: Mapping[str, Any],
     *,
@@ -259,6 +375,7 @@ def _run_trial_once(
     season: str,
     hour: int,
     seed_note_cn: str,
+    use_plan=None,
 ) -> dict[str, Any]:
     matter = _matter()
     micro = _microzone()
@@ -307,8 +424,10 @@ def _run_trial_once(
                 raise _as_world_error(exc) from exc
             raise
 
+        use_trials = _probe_declared_uses(root, package, matter, start_text, use_plan)
         settle_counts = matter.settle_matter_physics(root, now_iso=end_text)
         view = matter.read_matter_space_view(root, now_iso=end_text)
+        _attach_use_end_states(use_trials, view)
         conditions = micro.resolve_local_conditions_zero_write(root, now_iso=end_text)
 
     objects = [o for o in (view.get("objects") or []) if isinstance(o, Mapping)]
@@ -341,6 +460,9 @@ def _run_trial_once(
             "label_cn": z.get("label_cn"),
             "capacity_slots": int(z.get("capacity_slots") or 0),
             "occupancy": int(z.get("occupancy") or 0),
+            "ambient_zone": z.get("ambient_zone"),
+            "water_source": z.get("water_source"),
+            "surface_cleanliness": z.get("surface_cleanliness"),
         }
         for z in zones
     ]
@@ -351,6 +473,14 @@ def _run_trial_once(
             "item_kind": o.get("item_kind"),
             "material_units": int(o.get("material_units") or 1),
             "assembly_role": o.get("assembly_role") or "none",
+            **{
+                field: o[field]
+                for field in (
+                    "parent_id", "capacity_slots", "paper_like", "moisture",
+                    "thermal", "freshness", "note_legibility", "portions_left",
+                )
+                if field in o
+            },
         }
         for o in objects
     ]
@@ -396,8 +526,40 @@ def _run_trial_once(
         },
         "discovered_zones": discovered_zones,
         "discovered_objects": discovered_objects,
+        "use_trials": use_trials,
         "settle_counts": dict(settle_counts),
         "trial_steps_cn": trial_steps_cn,
+    }
+
+
+def _entity_diff(
+    before: list[dict[str, Any]],
+    after: list[dict[str, Any]],
+    *,
+    id_field: str,
+    fields: tuple[str, ...],
+) -> dict[str, Any]:
+    """Compare observed state by stable identity, not display text or list order."""
+
+    old = {row[id_field]: row for row in before}
+    new = {row[id_field]: row for row in after}
+    changed = []
+    for entity_id in sorted(old.keys() & new.keys()):
+        changes = [
+            {"field": field, "before": old[entity_id].get(field), "after": new[entity_id].get(field)}
+            for field in fields
+            if old[entity_id].get(field) != new[entity_id].get(field)
+        ]
+        if changes:
+            changed.append({
+                "id": entity_id,
+                "label_cn": new[entity_id].get("label_cn") or entity_id,
+                "changes": changes,
+            })
+    return {
+        "added": [new[key] for key in sorted(new.keys() - old.keys())],
+        "removed": [old[key] for key in sorted(old.keys() - new.keys())],
+        "changed": changed,
     }
 
 
@@ -411,6 +573,25 @@ def _ab_diff(base: Mapping[str, Any], compare: Mapping[str, Any]) -> dict[str, A
     zone_delta = len(compare["discovered_zones"]) - len(base["discovered_zones"])
     object_delta = len(compare["discovered_objects"]) - len(base["discovered_objects"])
     legibility_changed = base["paper_note_state"]["note_legibility"] != compare["paper_note_state"]["note_legibility"]
+    moisture_changed = base["paper_note_state"]["moisture"] != compare["paper_note_state"]["moisture"]
+    zones = _entity_diff(
+        base["discovered_zones"], compare["discovered_zones"], id_field="zone_id",
+        fields=("capacity_slots", "occupancy", "ambient_zone", "water_source", "surface_cleanliness"),
+    )
+    objects = _entity_diff(
+        base["discovered_objects"], compare["discovered_objects"], id_field="object_id",
+        fields=(
+            "item_kind", "material_units", "assembly_role", "parent_id", "capacity_slots",
+            "paper_like", "moisture", "thermal", "freshness", "note_legibility", "portions_left",
+        ),
+    )
+    uses = _entity_diff(base.get("use_trials", {}).get("rows", []), compare.get("use_trials", {}).get("rows", []),
+        id_field="probe_id", fields=("outcome_cn", "reason_cn", "current_mode", "resource_left", "resource_cost_applied", "current_page", "page_content_cn", "portions_left",
+            "end_state_cn", "end_current_mode", "end_resource_left", "end_current_page", "end_portions_left", "end_cooldown_active", "end_timer_cn", "end_condition_cn"))
+    has_changes = bool(
+        light_changed or legibility_changed or moisture_changed
+        or any(zones.values()) or any(objects.values()) or any(uses.values())
+    )
 
     zone_word = "多" if zone_delta >= 0 else "少"
     object_word = "多" if object_delta >= 0 else "少"
@@ -420,11 +601,22 @@ def _ab_diff(base: Mapping[str, Any], compare: Mapping[str, Any]) -> dict[str, A
         + ("窗边光线或风感不一样；" if light_changed else "窗边光线和风感一样；")
         + ("纸片字迹的清晰程度不同。" if legibility_changed else "纸片字迹的清晰程度相同。")
     )
+    if zones["changed"] or objects["changed"]:
+        diff_summary_cn += f"另有 {len(zones['changed'])} 处台面、{len(objects['changed'])} 件物件的可观察属性改变。"
+    if not has_changes:
+        diff_summary_cn = "本次试住范围内，两份方案没有可观察的结果差异。"
+    elif any(uses.values()):
+        diff_summary_cn += "声明用途的试用结果也有变化，详见两侧的实际执行与拒绝。"
     return {
         "light_changed": light_changed,
         "zone_count_delta": zone_delta,
         "object_count_delta": object_delta,
         "legibility_changed": legibility_changed,
+        "moisture_changed": moisture_changed,
+        "has_observable_changes": has_changes,
+        "zones": zones,
+        "objects": objects,
+        "uses": uses,
         "diff_summary_cn": diff_summary_cn,
     }
 
@@ -511,15 +703,20 @@ def run_isolated_trial_hour(
     hour: Any = 14,
     compare_package: Any = None,
     seed_note_cn: Any = "窗边晾着一张刚抄完的卡片",
+    use_plan: Any = None,
 ) -> dict[str, Any]:
     """Run one honest isolated try-living hour and (optionally) an A/B diff."""
 
     validated, _warnings = validate_package(package)
+    # Reject an invalid pair before running either side.  Both are still isolated,
+    # but a failed comparison must not leave the user with a one-sided success.
+    compare_validated = validate_package(compare_package)[0] if compare_package is not None else None
     weather_text = _norm_weather(weather)
     window_text = _norm_window(window_state)
     season_text = _norm_season(season)
     hour_int = _norm_hour(hour)
     note_text = _norm_note(seed_note_cn)
+    planned_uses = _normalize_trial_use_plan(use_plan)
 
     base = _run_trial_once(
         validated,
@@ -528,11 +725,12 @@ def run_isolated_trial_hour(
         season=season_text,
         hour=hour_int,
         seed_note_cn=note_text,
+        use_plan=planned_uses,
     )
 
     ab_diff = None
-    if compare_package is not None:
-        compare_validated, _ = validate_package(compare_package)
+    comparison = None
+    if compare_validated is not None:
         compare = _run_trial_once(
             compare_validated,
             weather=weather_text,
@@ -540,8 +738,32 @@ def run_isolated_trial_hour(
             season=season_text,
             hour=hour_int,
             seed_note_cn=note_text,
+            use_plan=planned_uses,
         )
         ab_diff = _ab_diff(base, compare)
+        baseline_summary, baseline_lines = _build_three_line_trial_summary(validated, base)
+        candidate_summary, candidate_lines = _build_three_line_trial_summary(compare_validated, compare)
+        comparison = {
+            "baseline": {
+                **base,
+                "three_line_summary_cn": baseline_summary,
+                "three_line_summary_lines_cn": baseline_lines,
+            },
+            "candidate": {
+                **compare,
+                "three_line_summary_cn": candidate_summary,
+                "three_line_summary_lines_cn": candidate_lines,
+            },
+            "diff": ab_diff,
+            "conditions": {
+                "weather": weather_text,
+                "window_state": window_text,
+                "season": season_text,
+                "hour": hour_int,
+                "duration_minutes": 60,
+            },
+            "scope_note_cn": _COMPARISON_SCOPE_CN,
+        }
 
     three_line_summary_cn, three_line_lines = _build_three_line_trial_summary(validated, base)
     result = dict(base)
@@ -556,6 +778,8 @@ def run_isolated_trial_hour(
             "llm_calls": 0,
         }
     )
+    if comparison is not None:
+        result["comparison"] = comparison
     return result
 
 
@@ -594,6 +818,8 @@ def _recent_mentions(
             if not isinstance(receipt, Mapping):
                 continue
             steps = [s for s in (receipt.get("step_results") or []) if isinstance(s, Mapping)]
+            if receipt.get("object_id"):
+                steps.append(receipt)
             hit = any(
                 object_id
                 in {
@@ -611,7 +837,8 @@ def _recent_mentions(
                     "operation_key": str(key),
                     "at": receipt.get("at"),
                     "intent_cn": receipt.get("intent_cn"),
-                    "ops": [str(step.get("op") or "") for step in steps],
+                    "ops": [str(step.get("op") or step.get("action") or "") for step in steps],
+                    "status": receipt.get("status"),
                 }
             )
 
@@ -620,7 +847,7 @@ def _recent_mentions(
         for act in acts:
             intent = str(act.get("intent_cn") or "")
             if label_cn and label_cn in intent:
-                mentions.append({"source": "recent_acts", "at": act.get("at"), "intent_cn": intent})
+                mentions.append({"source": "name_mention_only", "at": act.get("at"), "intent_cn": intent})
 
     mentions.sort(key=lambda row: str(row.get("at") or ""))
     return mentions[-6:]
@@ -645,48 +872,33 @@ def explain_matter_provenance_for_builder(
     micro = _microzone()
     now_text = datetime.now(tz=LOCAL_TZ).isoformat(timespec="seconds")
 
-    view = matter.read_matter_space_view(root, actor_side="subject", now_iso=now_text)
-    row = next(
-        (o for o in (view.get("objects") or []) if str(o.get("object_id") or "") == oid),
-        None,
-    )
-    if row is None:
-        raise WorldError(f"找不到物件：{oid}", "NOT_FOUND", 404)
-
-    raw_state = _read_json_zero_write(matter.state_path(root)) or {}
-    raw_objects = raw_state.get("matter_objects") if isinstance(raw_state.get("matter_objects"), Mapping) else {}
-    raw_obj = raw_objects.get(oid) if isinstance(raw_objects, Mapping) else None
-    raw_obj = dict(raw_obj) if isinstance(raw_obj, Mapping) else {}
+    try:
+        snapshot = matter.read_builder_object_zero_write(root, oid, now_iso=now_text)
+    except matter.V08MatterError as exc:
+        raise WorldError(str(exc), exc.reason_code, 404 if exc.reason_code == "NOT_FOUND" else 409) from exc
+    row = snapshot["actual"]
+    known = snapshot["character"]
+    raw_obj = snapshot["raw_object"]
+    raw_state = snapshot["history"]
 
     conditions = micro.resolve_local_conditions_zero_write(root, now_iso=now_text)
     neighborhood = _read_json_zero_write(root / "world" / "v04_neighborhood_state.json") or {}
     env = neighborhood.get("environment") if isinstance(neighborhood.get("environment"), Mapping) else {}
     weather = str(env.get("weather") or conditions.get("weather") or "clear")
 
-    zone_id = _zone_of_raw(raw_state, raw_obj) or (
-        str(row.get("parent_id") or "") if row.get("parent_id") else None
-    )
-    zone_label = None
-    for zone in view.get("zones") or []:
-        if isinstance(zone, Mapping) and str(zone.get("zone_id") or "") == str(zone_id or ""):
-            zone_label = zone.get("label_cn")
-            break
-
+    zone_id = row.get("effective_zone_id")
+    zone_label = row.get("zone_label_cn")
     factors: list[str] = []
     if weather in ("drizzle", "rain"):
         factors.append(f"外面{_WEATHER_CN[weather]}")
     window_state = str(conditions.get("window_state") or "closed")
     if window_state in ("ajar", "open") and bool(row.get("paper_like")):
         factors.append(f"窗户{_WINDOW_CN[window_state]}，潮气容易进来")
-    if zone_label:
-        for zone in view.get("zones") or []:
-            if isinstance(zone, Mapping) and str(zone.get("zone_id") or "") == str(zone_id or ""):
-                ambient = str(zone.get("ambient_zone") or "room")
-                if ambient == "cold":
-                    factors.append("放在冷藏区里")
-                elif ambient == "heating":
-                    factors.append("靠近加热热源")
-                break
+    ambient = str(snapshot["zone"].get("ambient_zone") or "room")
+    if ambient == "cold":
+        factors.append("当前放在冷藏区里")
+    elif ambient == "heating":
+        factors.append("当前靠近加热热源")
 
     mentions = _recent_mentions(raw_state, oid, row.get("label_cn"))
     seen_parent = raw_obj.get("subject_last_seen_parent")
@@ -707,6 +919,8 @@ def explain_matter_provenance_for_builder(
         "object_id": oid,
         "label_cn": row.get("label_cn"),
         "item_kind": row.get("item_kind"),
+        "inscribed_text_cn": row.get("inscribed_text_cn"),
+        "note_legibility": row.get("note_legibility"),
         "parent_zone_id": zone_id,
         "parent_zone_label_cn": zone_label,
         "moisture": row.get("moisture"),
@@ -724,20 +938,18 @@ def explain_matter_provenance_for_builder(
         "missing_history_note_cn": missing_note,
     }
 
-    character = {
-        "label_cn": row.get("label_cn"),
-        "parent_id": row.get("parent_id"),
-        "moisture": row.get("moisture"),
-        "thermal": row.get("thermal"),
-        "note_legibility": row.get("note_legibility"),
-        "derived_role_cn": row.get("derived_role_cn"),
-    }
+    character = ({key: known.get(key) for key in (
+        "label_cn", "parent_id", "moisture", "thermal", "note_legibility", "derived_role_cn"
+    )} if known is not None else None)
 
     return {
         "status": "ok",
         "object_id": oid,
         "builder_provenance": builder,
         "character_surface_view": character,
+        "character_zone_label_cn": known.get("zone_label_cn") if known else None,
+        "observed_at": snapshot["at"],
+        "scope_note_cn": "当前条件不等于已证实的变化原因；保存的操作记录也不是完整生活历史。查询不会让 TA 获知新位置。",
         "zero_write": True,
         "llm_calls": 0,
     }

@@ -47,7 +47,7 @@ from components.life.scripts import (  # noqa: E402
 )
 from components.phone import stance_containment_view as phone_sc  # noqa: E402
 
-FROZEN_ASSEMBLY_SHA256 = "f14fe6291e1a604520318ebf69acedb583dfc876bfde42f538d6f91017f37434"
+FROZEN_ASSEMBLY_SHA256 = "d97c7d0bc6ba34183916d01326a6e1ad8771b264abfe25c8f01ceaaa5d0c7419"
 FROZEN_SHARING_SHA256 = "0becf7df4d9b34881817ff6f1defdcc15929eacbd6183d4c8a38c5a048d46038"
 FORBIDDEN_IMPORTS = {"random", "secrets", "openai", "anthropic", "httpx", "requests"}
 

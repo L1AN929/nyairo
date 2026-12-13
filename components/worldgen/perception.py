@@ -190,6 +190,7 @@ def _world_data(package: WorldPackage):
         is_custom=True,
         package_dir=str(package.package_dir),
         navigation=(package.scene or {}).get("navigation"),
+        ambient_schema_version=package.ambient_schema_version,
     )
 
 

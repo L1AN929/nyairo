@@ -63,15 +63,21 @@ class Storefront(unittest.TestCase):
     def test_readme_puts_windows_desktop_before_wsl_cli(self):
         text = read("README.md")
         quickstart = text.index("## 快速上手")
-        desktop = text.index("nyairo-1.1.0-setup.exe", quickstart)
-        cli = text.index("https://nyairo.com/install.sh", quickstart)
+        version = json.loads(read("scripts/release.json"))["version"]
+        filename = f"nyairo-{version.removeprefix('v')}-setup.exe"
+        digest, asset = read(f"website/downloads/{filename}.sha256").split()
+        self.assertEqual(asset, filename)
+        desktop = text.index(f"releases/download/{version}/{filename}", quickstart)
+        self.assertIn(digest, text[desktop:])
+        cli = text.index(f"https://raw.githubusercontent.com/L1AN929/nyairo/{version}/scripts/bootstrap.sh", quickstart)
+        self.assertIn("https://nyairo.com/install.sh", text[quickstart:])
         self.assertLess(desktop, cli, "desktop installer must precede the WSL CLI path")
         self.assertIn("方式一", text[quickstart:])
 
     def test_readme_highlights_byok_deterministic_continuity(self):
         text = read("README.md")
         self.assertIn("BYOK", text)
-        self.assertIn("1.1.0", text)
+        self.assertIn("1.1.1", text)
         self.assertIn("确定性", text)
         self.assertIn("Token", text)
         for model in ("DeepSeek", "Ollama"):
@@ -87,9 +93,9 @@ class Storefront(unittest.TestCase):
 
     def test_install_advertises_v080(self):
         text = read("INSTALL.md")
-        self.assertIn("v1.1.0", text)
-        self.assertIn("nyairo-v1.1.0.zip", text)
-        self.assertIn("nyairo-1.1.0-setup.exe", text)
+        self.assertIn("v1.1.1", text)
+        self.assertIn("nyairo-v1.1.1.zip", text)
+        self.assertIn("nyairo-1.1.1-setup.exe", text)
         self.assertNotIn("nyairo-0.8.0-setup.exe", text)
         self.assertNotIn("nyairo-0.7.0-setup.exe", text)
 
@@ -119,7 +125,7 @@ class ManifestHygiene(unittest.TestCase):
     def test_manifest_describes_080_tree(self):
         manifest = json.loads(read("MANIFEST.json"))
         files = manifest["files"]
-        self.assertEqual(manifest["version"], "1.1.0")
+        self.assertEqual(manifest["version"], "1.1.1")
         self.assertEqual(manifest["file_count"], len(files))
 
         for name in ARCHIVED_AUDITS:

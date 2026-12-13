@@ -104,6 +104,64 @@
       "name": "收银柜台",
       "note": "柜台上有收银的小盒子。",
       "object_id": "home_goods_store_counter"
+    },
+    {
+      "kind": "return_box",
+      "location_id": "reading_point",
+      "name": "旧书店打烊归还箱",
+      "note": "旧书店未营业时放在阅读角外檐下的归还交接箱，只收投递、等店主开门后清点接收。",
+      "object_id": "bookstore_return_box",
+      "portable": false,
+      "capacity": 2,
+      "capacity_slots": 2,
+      "return_handoff": {
+        "recipient_id": "nukui_shinichi",
+        "recipient_name_cn": "温井慎一",
+        "source_ring": "bookstore",
+        "accepts_rings": ["bookstore"],
+        "v04_place_aliases": ["bookstore", "reading_point"],
+        "after_hours_only": true,
+        "accessible_when_closed": true
+      }
+    },
+    {
+      "kind": "everyday",
+      "location_id": "home",
+      "name": "手机",
+      "note": "放在书桌上的一部手机，电量还剩一些，可以一段一段地看。",
+      "object_id": "phone_home",
+      "use_profile": {
+        "capabilities": [
+          {
+            "capability_id": "watch_clip",
+            "kind": "device",
+            "label_cn": "看一段短片",
+            "modes": ["idle", "playing"],
+            "initial_mode": "idle",
+            "stop_modes": ["idle"],
+            "resource_name_cn": "电量",
+            "resource_initial": 5,
+            "resource_cost": 0,
+            "media_session": {
+              "target_steps": 3,
+              "step_cost": 1,
+              "step_label_cn": "看一小段"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "resident_requests": [
+    {
+      "created_at": "2026-12-01T10:00:00+08:00",
+      "kind": "description_card",
+      "request_id": "request_autumn_street_card",
+      "resident_id": "nukui_shinichi",
+      "resident_name_cn": "温井慎一",
+      "spec_cn": "一张说明卡，写清楚秋天街口现在的样子；摆在柜台展示面上，别写太长。",
+      "spot_hint_cn": "柜台展示面",
+      "title_cn": "一张写秋天街口的说明卡"
     }
   ],
   "schema_version": "worldgen.objects.v1"

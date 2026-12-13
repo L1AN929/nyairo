@@ -77,6 +77,8 @@ REST_VERB = "REST"
 REST_STATES = ("start", "stop")
 REST_MODES = ("rest", "sleep_like")
 REST_PARAMS = ("mode", "state")
+#: Optional seat binding on a REST command chosen at a real seat (both or neither).
+REST_OPTIONAL_PARAMS = ("seat_place_id", "seat_object_id")
 
 #: v0.4 room-living: the two existing furniture/fixture verbs join the allowlist on the
 #: same *narrow* terms as the live bridge copy.  Their owner contracts are wider than what
@@ -213,7 +215,14 @@ def validate_verb_params(verb: str, params: Any) -> dict[str, Any]:
                 % (list(TOGGLE_FIXTURE_STATES), state))
         return {"object_id": object_id, "state": state}
     if verb == REST_VERB:
-        _require_exact_keys(values, REST_PARAMS, REST_VERB)
+        required = set(REST_PARAMS)
+        optional = set(REST_OPTIONAL_PARAMS)
+        missing = sorted(required - set(values))
+        unknown = sorted(set(values) - required - optional)
+        if missing or unknown:
+            raise ActionIntentError(
+                "REST params must be %s plus optional %s (missing %s, unknown %s)"
+                % (list(REST_PARAMS), list(REST_OPTIONAL_PARAMS), missing, unknown))
         state = str(values["state"]).strip().lower()
         if state not in REST_STATES:
             raise ActionIntentError(
@@ -229,6 +238,13 @@ def validate_verb_params(verb: str, params: Any) -> dict[str, Any]:
                 "REST mode %r is only accepted with state=start (got state=%r): the "
                 "owner's own contract refuses a mode on a stop"
                 % (values["mode"], values["state"]))
+        present = [key for key in REST_OPTIONAL_PARAMS if key in values]
+        if present and len(present) != len(REST_OPTIONAL_PARAMS):
+            raise ActionIntentError(
+                "REST seat binding needs both %s (got %s)"
+                % (list(REST_OPTIONAL_PARAMS), present))
+        for key in present:
+            values[key] = _bounded_id(values[key], "REST %s" % key)
         return values
     return values
 

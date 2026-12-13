@@ -28,8 +28,12 @@ from typing import Any, Optional
 
 try:  # package import (``components.life.scripts``)
     from . import state_tx_guard as _tx
+    from . import v04_experiment_sources as _exp_sources
+    from . import v04_personal_project_sources as _project_sources
 except ImportError:  # pragma: no cover - flat ``components/life/scripts`` import path
     import state_tx_guard as _tx  # type: ignore[no-redef]
+    import v04_experiment_sources as _exp_sources
+    import v04_personal_project_sources as _project_sources
 
 STATE_SCHEMA = "nyairo.v04.elastic_play_state.v1"
 VIEW_SCHEMA = "phone.v04.elastic_play.v1"
@@ -80,6 +84,11 @@ ALLOWED_MEDIUM_KINDS: frozenset[str] = frozenset({
 ALLOWED_PROJECT_OPS: frozenset[str] = frozenset({
     "start",
     "add_field_note",
+    "add_work_version",
+    "add_sound_card",
+    "add_walk_observation",
+    "update_plan",
+    "withdraw_page",
     "pause_not_feeling_it",
     "resume",
     "share_page",
@@ -314,6 +323,16 @@ def default_elastic_play_state(*, now_iso: Optional[str] = None) -> dict[str, An
             "rule": "",
             "started_at": "",
             "expires_at": "",
+            # Ch.53 §一/§五: a real, currently shared prop must be named by the
+            # object itself, never by an arbitrary user-supplied label.  Games
+            # without a real prop stay explicitly fictional.
+            "prop_source": "",
+            "real_prop_object_id": "",
+            "real_prop_label_cn": "",
+            "real_prop_zone_at_start": "",
+            "next_actor": "",
+            "round_complete": False,
+            "nicknames": [],
             "turns": [],
             "keepsakes": [],
             # Ch.53 §二: a fictional frame is a shared invention only. It never
@@ -625,6 +644,126 @@ def _effective_temp_game(tg_raw: Mapping[str, Any], now_dt: datetime) -> dict[st
     return tg
 
 
+# ---------------------------------------------------------------------------
+# Ch.53 §一/§五: real shared prop as the only honest source for odd-naming
+# ---------------------------------------------------------------------------
+
+PROP_SOURCE_REAL_VISIBLE = "real_visible"
+PROP_SOURCE_EXPLICIT_FICTION = "explicit_fiction"
+
+_PROP_GONE_NOTE_CN = (
+    "这个道具现在不在这儿，或者已经收进了你看不到的地方；这次只按之前的游戏记录来看。"
+)
+
+
+def _load_matter_space_view_zero_write(
+    day_root: Path | str,
+    *,
+    actor_side: str,
+    now_iso: Optional[str] = None,
+) -> Optional[Mapping[str, Any]]:
+    """Read the v08 matter view through its owner, strictly zero-write."""
+    try:
+        import v08_universal_matter as _matter  # type: ignore[import-not-found]
+    except ImportError:  # pragma: no cover - package import path
+        try:
+            from components.world.scripts import v08_universal_matter as _matter  # type: ignore[no-redef]
+        except ImportError:
+            _matter = None  # type: ignore[assignment]
+    if _matter is None:
+        return None
+    try:
+        return _matter.read_matter_space_view(day_root, actor_side=actor_side, now_iso=now_iso)
+    except Exception:
+        return None
+
+
+def _find_matter_object_zero_write(
+    view: Optional[Mapping[str, Any]], object_id: str
+) -> Optional[dict[str, Any]]:
+    if not isinstance(view, Mapping) or not object_id:
+        return None
+    for row in view.get("objects") or []:
+        if isinstance(row, Mapping) and str(row.get("object_id") or "") == object_id:
+            return dict(row)
+    return None
+
+
+def _prop_effective_zone(row: Mapping[str, Any]) -> str:
+    return str(
+        row.get("effective_zone_id")
+        or row.get("zone_id")
+        or row.get("parent_id")
+        or row.get("location")
+        or ""
+    ).strip()
+
+
+def _visible_shared_prop_zero_write(
+    day_root: Path | str,
+    object_id: str,
+    *,
+    now_iso: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """A real prop is shareable only while the partner can see it right now."""
+    view = _load_matter_space_view_zero_write(
+        day_root, actor_side="partner", now_iso=now_iso
+    )
+    return _find_matter_object_zero_write(view, object_id)
+
+
+def _project_prop_source_zero_write(
+    day_root: Path | str,
+    tg: Mapping[str, Any],
+    *,
+    now_iso: Optional[str] = None,
+) -> dict[str, Any]:
+    """Describe the prop's source without ever renaming or relocating the object.
+
+    A real prop that became private or was moved away is reported as not
+    currently visible at this shared spot.  Its new zone (or private label) is
+    never surfaced here -- only the label both people already played with.
+    """
+    kind = str(tg.get("prop_source") or "")
+    object_id = str(tg.get("real_prop_object_id") or "")
+    label = str(tg.get("real_prop_label_cn") or tg.get("prop_label") or "")
+    if kind != PROP_SOURCE_REAL_VISIBLE or not object_id:
+        return {
+            "kind": PROP_SOURCE_EXPLICIT_FICTION,
+            "is_real_prop": False,
+            "object_id": "",
+            "label_cn": str(tg.get("prop_label") or ""),
+            "currently_visible": False,
+            "moved_since_start": False,
+            "note_cn": "",
+        }
+    view = _load_matter_space_view_zero_write(
+        # A game prop is shared matter: its source is judged from the shared
+        # (partner) view, so a later private turn never surfaces on either side.
+        day_root, actor_side="partner", now_iso=now_iso
+    )
+    row = _find_matter_object_zero_write(view, object_id)
+    start_zone = str(tg.get("real_prop_zone_at_start") or "").strip()
+    now_zone = _prop_effective_zone(row) if row is not None else ""
+    moved = bool(row is not None and start_zone and now_zone and now_zone != start_zone)
+    visible = bool(row is not None and not moved)
+    detail: dict[str, Any] = {
+        "kind": PROP_SOURCE_REAL_VISIBLE,
+        "is_real_prop": True,
+        "object_id": object_id,
+        "label_cn": label,
+        "currently_visible": visible,
+        "moved_since_start": moved,
+        "not_renamed": True,
+        "note_cn": "" if visible else _PROP_GONE_NOTE_CN,
+    }
+    if visible and start_zone:
+        # The shared spot is unchanged, so this is a currently displayable source.
+        detail["zone_id"] = start_zone
+    return detail
+
+
+
 def _place_rows(value: Any) -> list[Mapping[str, Any]]:
     if isinstance(value, Mapping):
         return [row for row in value.values() if isinstance(row, Mapping)]
@@ -714,7 +853,7 @@ def _collect_visited_place_ids_zero_write(root: Path) -> set[str]:
 
 
 def _project_personal_projects_zero_write(
-    state: Mapping[str, Any], *, has_subject_capability: bool
+    state: Mapping[str, Any], *, has_subject_capability: bool, project_source_resolver=None
 ) -> list[dict[str, Any]]:
     """Subject sees everything; partner sees only explicitly shared pages."""
 
@@ -723,6 +862,9 @@ def _project_personal_projects_zero_write(
         if not isinstance(raw, Mapping):
             continue
         project = copy.deepcopy(dict(raw))
+        project["entries"] = [_project_sources.project_entry(entry, project_source_resolver, subject=has_subject_capability)
+            for entry in project.get("entries") or [] if isinstance(entry, Mapping)
+            and (has_subject_capability or entry.get("shared") is True)]
         if has_subject_capability:
             out.append(project)
             continue
@@ -822,12 +964,16 @@ def project_v04_elastic_play(
     *,
     has_subject_capability: bool = False,
     now_iso: Optional[str] = None,
+    work_source_resolver=None,
+    project_source_resolver=None,
 ) -> dict[str, Any]:
     now_dt = parse_iso_moment(now_iso)
     eff_now = format_wall_iso(now_dt)
     state, exists = read_stored_elastic_play_zero_write(day_root, now_iso=eff_now)
     identity = read_character_identity_zero_write(day_root)
     pronoun = identity["pronouns"]
+    state["experiments"] = [_exp_sources.project_experiment(row, work_source_resolver)
+                            for row in state.get("experiments", []) if isinstance(row, Mapping)]
 
     tg_proj = _effective_temp_game(state.get("temporary_game") or {}, now_dt)
 
@@ -852,6 +998,31 @@ def project_v04_elastic_play(
         if str(tg_proj.get("fictional_role_cn") or "").strip()
         else ""
     )
+    # Ch.53 §一/§五: the source is the real shared prop when the session began
+    # from one; otherwise it is explicitly fiction.  Only actually submitted
+    # turns are recounted, and the person whose turn it is is left waiting --
+    # reading never answers for anyone.
+    tg_proj["prop_source"] = str(tg_proj.get("prop_source") or "") or PROP_SOURCE_EXPLICIT_FICTION
+    tg_proj["prop_source_detail"] = _project_prop_source_zero_write(
+        day_root, tg_proj, now_iso=eff_now
+    )
+    submitted_nicknames = [
+        str(turn_row.get("nickname") or "")
+        for turn_row in (tg_proj.get("turns") or [])
+        if isinstance(turn_row, Mapping) and str(turn_row.get("nickname") or "").strip()
+    ]
+    tg_proj["nicknames"] = submitted_nicknames
+    tg_proj["round_complete"] = len(submitted_nicknames) >= 2
+    tg_proj["next_actor"] = (
+        str(tg_proj.get("next_actor") or "")
+        if bool(tg_proj.get("active")) and not tg_proj["round_complete"]
+        else ""
+    )
+    for keepsake_row in tg_proj.get("keepsakes") or []:
+        if isinstance(keepsake_row, Mapping):
+            # A kept game is a record of what really happened, not a live claim
+            # about where the prop is now.
+            keepsake_row["is_historical_game_record"] = True
 
     # Ch.52 §五: unresolved divergence memos stay bound to their work and never
     # nag on ordinary days (``nag_daily=False``) or cost affection.
@@ -859,6 +1030,8 @@ def project_v04_elastic_play(
     for raw_exp in state.get("experiments") or []:
         if not isinstance(raw_exp, Mapping):
             continue
+        if "work_versions" in raw_exp:
+            continue  # Only the source-aware experiment view may expose these memos.
         if str(raw_exp.get("status") or "") != "kept_both_unreplaced":
             continue
         memo = str(raw_exp.get("divergence_memo_cn") or raw_exp.get("outcome") or "")
@@ -985,7 +1158,7 @@ def project_v04_elastic_play(
         },
         "prepared_surprises": visible_surprises,
         "personal_projects": _project_personal_projects_zero_write(
-            state, has_subject_capability=has_subject_capability
+            state, has_subject_capability=has_subject_capability, project_source_resolver=project_source_resolver
         ),
         "grounded_alternatives": copy.deepcopy(list(state.get("grounded_alternatives") or [])),
         "admin_world_edits": copy.deepcopy(list(state.get("admin_world_edits") or [])),
@@ -1021,6 +1194,8 @@ def project_divergence_for_work_zero_write(
     for raw_exp in state.get("experiments") or []:
         if not isinstance(raw_exp, Mapping):
             continue
+        if "work_versions" in raw_exp:
+            continue  # Bound experiments are read via the source-aware phone view.
         if str(raw_exp.get("target_work_ref") or "") != ref:
             continue
         if str(raw_exp.get("status") or "") != "kept_both_unreplaced":
@@ -1524,6 +1699,8 @@ def apply_elastic_play_mutation(
     *,
     actor_side: str,
     now_iso: Optional[str] = None,
+    work_source_resolver=None,
+    project_source_resolver=None,
 ) -> tuple[dict[str, Any], str]:
     """Serialized write entry point: the whole RMW cycle runs under the file lock."""
 
@@ -1533,7 +1710,7 @@ def apply_elastic_play_mutation(
     # The lock is only for write transactions; zero-write projections never enter here.
     with _tx.state_file_lock(elastic_play_state_path(day_root)):
         return _apply_elastic_play_mutation_locked(
-            day_root, payload, actor_side=actor_side, now_iso=now_iso
+            day_root, payload, actor_side=actor_side, now_iso=now_iso, work_source_resolver=work_source_resolver, project_source_resolver=project_source_resolver
         )
 
 
@@ -1543,6 +1720,8 @@ def _apply_elastic_play_mutation_locked(
     *,
     actor_side: str,
     now_iso: Optional[str] = None,
+    work_source_resolver=None,
+    project_source_resolver=None,
 ) -> tuple[dict[str, Any], str]:
     now_dt = parse_iso_moment(now_iso)
     eff_now = format_wall_iso(now_dt)
@@ -1592,6 +1771,7 @@ def _apply_elastic_play_mutation_locked(
             return project_v04_elastic_play(
                 day_root,
                 has_subject_capability=(actor_side == "subject"),
+                work_source_resolver=work_source_resolver, project_source_resolver=project_source_resolver,
                 now_iso=eff_now,
             ), "DUPLICATE"
 
@@ -1965,6 +2145,23 @@ def _apply_elastic_play_mutation_locked(
     elif action == "propose_or_respond_experiment":
         exp_op = str(payload.get("exp_op") or payload.get("operation") or "propose").strip().lower()
         exps = list(state.get("experiments") or [])
+        source_binding = None
+        if "work_versions" in payload:
+            if exp_op != "propose" or payload.get("original_snippet") or payload.get("candidate_snippet") or payload.get("target_work_ref"):
+                raise V04ValidationError("INVALID_FIELDS", "Bound versions cannot be mixed with copied text or work refs")
+            try:
+                source_binding, _ = _exp_sources.resolve_pair(payload["work_versions"], work_source_resolver)
+            except _exp_sources.SourceUnavailable as exc:
+                raise V04ConflictError(str(exc), "Both exact versions must remain delivered and readable") from exc
+        if exp_op != "propose":
+            current_exp = next((x for x in exps if x.get("experiment_id") == payload.get("experiment_id")), None)
+            if not payload.get("experiment_id") and payload.get("target_work_ref") and exp_op in ("pause_keep_both", "shelve_divergence"):
+                current_exp = next((x for x in exps if x.get("target_work_ref") == payload["target_work_ref"]), None)
+            if current_exp and "work_versions" in current_exp:
+                try:
+                    _exp_sources.resolve_pair(current_exp["work_versions"], work_source_resolver, stored=True)
+                except _exp_sources.SourceUnavailable as exc:
+                    raise V04ConflictError(str(exc), "The comparison sources are no longer available") from exc
         if exp_op == "propose":
             title = _clean_line(payload.get("title"), max_len=120, field_name="title")
             question = (
@@ -1992,6 +2189,8 @@ def _apply_elastic_play_mutation_locked(
                 if isinstance(payload.get("target_work_ref"), str) and payload["target_work_ref"].strip()
                 else ""
             )
+            if any(row.get("experiment_id") == eid for row in exps):
+                raise V04ConflictError("EXPERIMENT_ALREADY_EXISTS", "Experiment IDs cannot be reused")
             exps.insert(0, {
                 "experiment_id": eid,
                 "proposed_by": actor_side,
@@ -2007,6 +2206,9 @@ def _apply_elastic_play_mutation_locked(
                 "created_at": eff_now,
                 "updated_at": eff_now,
             })
+            if source_binding:
+                exps[0]["work_versions"] = source_binding
+                exps[0]["target_work_ref"] = source_binding["artifact_id"]
             state["experiments"] = exps[:24]
         elif exp_op == "record_take":
             eid = _clean_line(payload.get("experiment_id"), max_len=64, field_name="experiment_id")
@@ -2206,11 +2408,56 @@ def _apply_elastic_play_mutation_locked(
             gk = str(payload.get("game_kind") or "").strip().lower()
             if gk not in ALLOWED_GAME_KINDS:
                 raise V04ValidationError("INVALID_FIELDS", f"Invalid game_kind: {gk!r}")
-            prop = (
-                _clean_line(payload["prop_label"], max_len=80, field_name="prop_label")
-                if isinstance(payload.get("prop_label"), str) and payload["prop_label"].strip()
-                else "桌边小物"
-            )
+            raw_real_prop = payload.get("real_prop_object_id")
+            real_prop_id = ""
+            real_prop_row: Optional[dict[str, Any]] = None
+            if raw_real_prop is not None and str(raw_real_prop).strip():
+                real_prop_id = _clean_line(
+                    raw_real_prop, max_len=64, field_name="real_prop_object_id"
+                )
+                real_prop_row = _visible_shared_prop_zero_write(
+                    day_root, real_prop_id, now_iso=eff_now
+                )
+                if real_prop_row is None:
+                    raise V04ConflictError(
+                        "PROP_NOT_VISIBLE",
+                        "Only a real object both people can see right now may start this game",
+                    )
+            elif raw_real_prop is not None and not isinstance(raw_real_prop, str):
+                raise V04ValidationError("INVALID_FIELDS", "real_prop_object_id must be a string")
+
+            if real_prop_row is not None:
+                # The object's own current label is the source; an arbitrary
+                # caller-supplied label cannot stand in for a real desk prop.
+                prop = (
+                    str(real_prop_row.get("label_cn") or "").strip()
+                    or str(real_prop_row.get("derived_role_cn") or "").strip()
+                )
+                if not prop:
+                    raise V04ConflictError(
+                        "PROP_UNNAMED", "The visible object has no displayable label"
+                    )
+                if (
+                    isinstance(payload.get("prop_label"), str)
+                    and payload["prop_label"].strip()
+                    and payload["prop_label"].strip() != prop
+                ):
+                    raise V04ValidationError(
+                        "INVALID_FIELDS",
+                        "prop_label must match the visible object; it is named by the real prop",
+                    )
+                prop_source = PROP_SOURCE_REAL_VISIBLE
+                real_prop_label = prop[:80]
+                real_prop_zone = _prop_effective_zone(real_prop_row)
+            else:
+                prop = (
+                    _clean_line(payload["prop_label"], max_len=80, field_name="prop_label")
+                    if isinstance(payload.get("prop_label"), str) and payload["prop_label"].strip()
+                    else "桌边小物"
+                )
+                prop_source = PROP_SOURCE_EXPLICIT_FICTION
+                real_prop_label = ""
+                real_prop_zone = ""
             rule_sum = (
                 _clean_line(payload["rule_summary"], max_len=200, field_name="rule_summary")
                 if isinstance(payload.get("rule_summary"), str) and payload["rule_summary"].strip()
@@ -2241,6 +2488,13 @@ def _apply_elastic_play_mutation_locked(
             tg["game_id"] = f"game-{next_rev}"
             tg["game_kind"] = gk
             tg["prop_label"] = prop
+            tg["prop_source"] = prop_source
+            tg["real_prop_object_id"] = real_prop_id if real_prop_row is not None else ""
+            tg["real_prop_label_cn"] = real_prop_label
+            tg["real_prop_zone_at_start"] = real_prop_zone
+            tg["next_actor"] = ""
+            tg["round_complete"] = False
+            tg["nicknames"] = []
             tg["rule_summary"] = rule_sum
             tg["rule"] = rule_sum
             tg["started_at"] = eff_now
@@ -2255,17 +2509,71 @@ def _apply_elastic_play_mutation_locked(
             eff_tg = _effective_temp_game(tg, now_dt)
             if not eff_tg.get("active"):
                 raise V04ConflictError("NO_ACTIVE_GAME", "Start a temporary game before playing a turn")
-            t_txt = _clean_multiline(payload.get("turn_text"), max_len=300, field_name="turn_text")
+            real_odd_naming = (
+                str(tg.get("prop_source") or "") == PROP_SOURCE_REAL_VISIBLE
+                and str(tg.get("game_kind") or "") == "odd_naming"
+            )
+            raw_nickname = payload.get("nickname")
+            nickname = ""
+            if isinstance(raw_nickname, str) and raw_nickname.strip():
+                nickname = _clean_line(raw_nickname, max_len=40, field_name="nickname")
+            elif raw_nickname is not None and not isinstance(raw_nickname, str):
+                raise V04ValidationError("INVALID_FIELDS", "nickname must be a string")
+            existing_nicknames = [
+                str(row.get("nickname") or "")
+                for row in (tg.get("turns") or [])
+                if isinstance(row, Mapping) and str(row.get("nickname") or "").strip()
+            ]
+            if real_odd_naming:
+                # One real round: the two people alternate, each speaks only for
+                # themselves.  A re-read after a short pause shows whose turn it
+                # is; nobody is answered on their behalf.
+                if len(existing_nicknames) >= 2:
+                    raise V04ConflictError(
+                        "ROUND_COMPLETE", "This round already has two names; save it or stop"
+                    )
+                expected = str(tg.get("next_actor") or "").strip()
+                if expected and actor_side != expected:
+                    raise V04ConflictError(
+                        "NOT_YOUR_TURN", "Only the person whose turn it is may answer"
+                    )
+                if not nickname:
+                    raise V04ValidationError(
+                        "INVALID_FIELDS", "A real-prop naming turn needs a nickname"
+                    )
+                if nickname in existing_nicknames:
+                    raise V04ConflictError(
+                        "NICKNAME_MUST_DIFFER", "Each person gives the prop a different name"
+                    )
+            if isinstance(payload.get("turn_text"), str) and payload["turn_text"].strip():
+                t_txt = _clean_multiline(payload.get("turn_text"), max_len=300, field_name="turn_text")
+            elif nickname:
+                t_txt = nickname
+            else:
+                raise V04ValidationError("INVALID_FIELDS", "turn_text must be a string")
             turns = list(tg.get("turns") or [])
-            turns.append({
+            turn_row: dict[str, Any] = {
                 "actor": actor_side,
                 "turn_text": t_txt,
                 "at": eff_now,
                 "fantasy_scope_isolated": True,
                 "world_object_mutated": False,
                 "world_travel_fabricated": False,
-            })
+            }
+            if nickname:
+                turn_row["nickname"] = nickname
+                turn_row["turn_index"] = len(existing_nicknames) + 1
+            turns.append(turn_row)
             tg["turns"] = turns[-24:]
+            if nickname:
+                nicknames = list(tg.get("nicknames") or [])
+                nicknames.append(nickname)
+                tg["nicknames"] = nicknames[:24]
+                if real_odd_naming:
+                    tg["next_actor"] = (
+                        "subject" if actor_side == "partner" else "partner"
+                    ) if len(nicknames) < 2 else ""
+                    tg["round_complete"] = len(nicknames) >= 2
             tg["expires_at"] = format_wall_iso(now_dt + timedelta(minutes=15))
         elif game_op == "stop":
             tg["active"] = False
@@ -2279,7 +2587,28 @@ def _apply_elastic_play_mutation_locked(
                 else "十分钟小游戏留念"
             )
             turns = list(tg.get("turns") or [])
-            snippet = " / ".join(str(t.get("turn_text") or "")[:40] for t in turns[-2:])
+            participated_nicknames = [
+                str(row.get("nickname") or "")
+                for row in turns
+                if isinstance(row, Mapping) and str(row.get("nickname") or "").strip()
+            ]
+            if (
+                str(tg.get("prop_source") or "") == PROP_SOURCE_REAL_VISIBLE
+                and str(tg.get("game_kind") or "") == "odd_naming"
+                and not participated_nicknames
+            ):
+                raise V04ConflictError(
+                    "NO_PARTICIPATED_TURNS",
+                    "Only actually played turns can be kept from a real-prop game",
+                )
+            snippet = " / ".join(
+                str(t.get("turn_text") or "")[:40] for t in turns[-2:]
+            )
+            if participated_nicknames:
+                snippet = " / ".join(participated_nicknames[-2:])
+            keepsake_source = _project_prop_source_zero_write(
+                day_root, tg, now_iso=eff_now
+            )
             keepsakes = list(tg.get("keepsakes") or [])
             keepsakes.insert(0, {
                 "keepsake_id": f"ks-{next_rev}",
@@ -2289,6 +2618,13 @@ def _apply_elastic_play_mutation_locked(
                 "snippet": snippet,
                 "saved_by": actor_side,
                 "saved_at": eff_now,
+                # Ch.53 §五: a kept game says exactly where the names came from
+                # and keeps only turns that really happened.
+                "prop_source": str(tg.get("prop_source") or PROP_SOURCE_EXPLICIT_FICTION),
+                "real_prop": keepsake_source,
+                "nicknames": participated_nicknames,
+                "turn_count": len(turns),
+                "is_historical_game_record": True,
                 # Ch.53 §二/§五: the kept work records the shared fiction as fiction;
                 # the story's travels never become a real journey.
                 "fictional_prop_object_id": str(tg.get("fictional_prop_object_id") or ""),
@@ -2456,7 +2792,97 @@ def _apply_elastic_play_mutation_locked(
                     "PROJECT_NOT_FOUND", f"Unknown project_id: {project_id!r}"
                 )
 
-            if curate_op == "add_field_note":
+            if curate_op == "update_plan":
+                if exp_rev is None:
+                    raise V04ValidationError("EXPECTED_REVISION_REQUIRED", "Use the current project view revision")
+                if set(payload) - {"action", "op", "project_op", "project_id", "purpose_cn", "next_step_cn",
+                                   "operation_key", "intent_fingerprint", "expected_revision"}:
+                    raise V04ValidationError("INVALID_FIELDS", "Plan changes cannot replace content or change sharing")
+                if not any(key in payload for key in ("purpose_cn", "next_step_cn")):
+                    raise V04ValidationError("INVALID_FIELDS", "Supply a purpose or next step to change")
+                if "purpose_cn" in payload:
+                    project["purpose_cn"] = _clean_line(payload["purpose_cn"], max_len=120, field_name="purpose_cn")
+                if "next_step_cn" in payload:
+                    value = payload["next_step_cn"]
+                    if not isinstance(value, str):
+                        raise V04ValidationError("INVALID_FIELDS", "next_step_cn must be text; empty text clears it")
+                    project["next_step_cn"] = _clean_line(value, max_len=100, field_name="next_step_cn") if value.strip() else ""
+                project["updated_at"] = eff_now
+
+            elif curate_op == "add_work_version":
+                if exp_rev is None:
+                    raise V04ValidationError("EXPECTED_REVISION_REQUIRED", "Use the current project view revision")
+                if any(payload.get(key) for key in ("note_cn", "private_raw_note_cn", "heard_sources", "entry_status")):
+                    raise V04ValidationError("INVALID_FIELDS", "A work page uses the real version, not a supplied copy")
+                try:
+                    ref = _project_sources.clean_reference(payload.get("work_version"))
+                    _project_sources.resolve(ref, project_source_resolver, subject=True)
+                except _project_sources.WorkPageUnavailable as exc:
+                    raise V04ConflictError(str(exc), "The named work version is unavailable") from exc
+                entries = list(project.get("entries") or [])
+                if any(entry.get("work_version") == ref for entry in entries):
+                    raise V04ConflictError("WORK_VERSION_ALREADY_LINKED", "This version is already in this project")
+                entries.append(dict(entry_id=f"page-{next_rev}-{len(entries)+1}", entry_status="work_version",
+                                    work_version=ref, shared=False, created_at=eff_now))
+                project["entries"] = entries[-64:]
+                project["updated_at"] = eff_now
+
+            elif curate_op == "add_sound_card":
+                # Ch.45 §二/§三: she may keep one of her own text sound cards in an
+                # existing project.  The page stores the card reference only -- never
+                # the card's body -- so withdrawing or deleting the card is enough to
+                # take the content back out of the booklet.
+                if exp_rev is None:
+                    raise V04ValidationError("EXPECTED_REVISION_REQUIRED", "Use the current project view revision")
+                if any(payload.get(key) for key in (
+                    "note_cn", "private_raw_note_cn", "heard_sources", "entry_status",
+                    "title_cn", "impression_note", "claimed_real_audio_recording",
+                )):
+                    raise V04ValidationError("INVALID_FIELDS", "A sound-card page uses the real card, not a supplied copy")
+                try:
+                    ref = _project_sources.clean_sound_card_reference(payload.get("sound_card"))
+                    _project_sources.resolve(ref, project_source_resolver, subject=True)
+                except _project_sources.WorkPageUnavailable as exc:
+                    raise V04ConflictError(str(exc), "The named sound card is unavailable") from exc
+                entries = list(project.get("entries") or [])
+                if any(entry.get("sound_card") == ref for entry in entries):
+                    raise V04ConflictError("SOUND_CARD_ALREADY_LINKED", "This sound card is already in this project")
+                entries.append(dict(entry_id=f"page-{next_rev}-{len(entries)+1}", entry_status="sound_card",
+                                    sound_card=ref, shared=False, created_at=eff_now))
+                project["entries"] = entries[-64:]
+                project["updated_at"] = eff_now
+
+            elif curate_op == "add_walk_observation":
+                # 0.2 / Ch.45: a really reached stop's persisted on-site note may join
+                # the same private place booklet.  The page stores the route note's
+                # reference only -- the text and its trip facts stay owned by the route
+                # (``phone/routes_market.json``) and are re-read on every projection.
+                # A partner page is never a disclosure route for this private note.
+                if exp_rev is None:
+                    raise V04ValidationError("EXPECTED_REVISION_REQUIRED", "Use the current project view revision")
+                if any(payload.get(key) for key in (
+                    "note_cn", "private_raw_note_cn", "heard_sources", "entry_status",
+                    "text", "place_id",
+                )):
+                    raise V04ValidationError("INVALID_FIELDS", "A route-note page uses the real saved walk note, not a supplied copy")
+                try:
+                    ref = _project_sources.clean_walk_observation_reference(payload.get("walk_observation"))
+                    _project_sources.resolve(ref, project_source_resolver, subject=True)
+                except _project_sources.WorkPageUnavailable as exc:
+                    raise V04ConflictError(str(exc), "The named saved walk note is unavailable") from exc
+                entries = list(project.get("entries") or [])
+                if any(
+                    isinstance(entry.get("walk_observation"), Mapping)
+                    and entry["walk_observation"].get("observation_id") == ref["observation_id"]
+                    for entry in entries
+                ):
+                    raise V04ConflictError("WALK_OBSERVATION_ALREADY_LINKED", "This saved walk note is already in this project")
+                entries.append(dict(entry_id=f"page-{next_rev}-{len(entries)+1}", entry_status="walk_observation",
+                                    walk_observation=ref, shared=False, created_at=eff_now))
+                project["entries"] = entries[-64:]
+                project["updated_at"] = eff_now
+
+            elif curate_op == "add_field_note":
                 if payload.get("claimed_real_audio_recording") is True:
                     raise V04ConflictError(
                         "UNSUPPORTED_MEDIA_CLAIM",
@@ -2558,23 +2984,40 @@ def _apply_elastic_play_mutation_locked(
                 project["resumed_at"] = eff_now
                 project["updated_at"] = eff_now
 
-            elif curate_op == "share_page":
-                raw_index = payload.get("entry_index")
-                if (
-                    isinstance(raw_index, bool)
-                    or not isinstance(raw_index, int)
-                    or raw_index < 0
-                ):
-                    raise V04ValidationError(
-                        "INVALID_FIELDS", "entry_index must be a non-negative int"
-                    )
+            elif curate_op in ("share_page", "withdraw_page"):
                 entries = list(project.get("entries") or [])
-                if raw_index >= len(entries):
-                    raise V04NotFoundError(
-                        "PAGE_NOT_FOUND", f"No entry at index {raw_index}"
-                    )
-                entries[raw_index]["shared"] = True
-                entries[raw_index]["shared_at"] = eff_now
+                entry_id = payload.get("entry_id")
+                if entry_id is not None:
+                    entry = next((row for row in entries if row.get("entry_id") == entry_id), None)
+                else:
+                    index = payload.get("entry_index")
+                    if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+                        raise V04ValidationError("INVALID_FIELDS", "A stable entry_id or valid entry_index is required")
+                    entry = entries[index] if index < len(entries) else None
+                if entry is None:
+                    raise V04NotFoundError("PAGE_NOT_FOUND", "This project page is unavailable")
+                if ("work_version" in entry or "sound_card" in entry or "walk_observation" in entry
+                        or curate_op == "withdraw_page") and exp_rev is None:
+                    raise V04ValidationError("EXPECTED_REVISION_REQUIRED", "Use the current project view revision")
+                if curate_op == "share_page":
+                    if "work_version" in entry:
+                        try:
+                            source = _project_sources.resolve(entry["work_version"], project_source_resolver, subject=False)
+                        except _project_sources.WorkPageUnavailable as exc:
+                            raise V04ConflictError(str(exc), "Share this exact version through the work owner first") from exc
+                        entry["shared_source_id"] = source["share_id"]
+                    elif "sound_card" in entry:
+                        # Sharing the page never widens the card's own audience: the card
+                        # itself must already be shared through her card tool.
+                        try:
+                            source = _project_sources.resolve(entry["sound_card"], project_source_resolver, subject=False)
+                        except _project_sources.WorkPageUnavailable as exc:
+                            raise V04ConflictError(str(exc), "Share this exact sound card through her card tool first") from exc
+                        entry["shared_source_id"] = source["share_id"]
+                    entry.update(shared=True, shared_at=eff_now)
+                else:
+                    entry["shared"] = False
+                    entry.pop("shared_source_id", None)
                 project["entries"] = entries
                 project["updated_at"] = eff_now
 
@@ -2747,6 +3190,7 @@ def _apply_elastic_play_mutation_locked(
     projected = project_v04_elastic_play(
         day_root,
         has_subject_capability=(actor_side == "subject"),
+        work_source_resolver=work_source_resolver, project_source_resolver=project_source_resolver,
         now_iso=eff_now,
     )
     return projected, "APPLIED"

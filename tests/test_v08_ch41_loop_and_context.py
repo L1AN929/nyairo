@@ -59,7 +59,9 @@ T_LEAF_AFTER = "2026-09-02T04:00:00+08:00"
 T_FEST_BASE = "2026-11-12T09:00:00+08:00"
 T_MISSED = "2026-11-13T10:07:00+08:00"
 PLANT_PREFIX = "v04_porch_plant:"
-WILTING_TITLE = "门廊那盆常春藤叶尖发蔫了，可以浇点水让它缓过来"
+# The gentle cue names the pot's real place and its own name (never a hard-coded
+# species); the assertions below rebuild it from the live projection instead.
+WILTING_TITLE_SUFFIX = "叶尖发蔫了，可以浇点水让它缓过来"
 
 
 def _snap(root: Path) -> dict[str, tuple[int, int, str]]:
@@ -232,7 +234,12 @@ class PlantLoopAndContextTest(unittest.TestCase):
         collected = self._collect(T_WILTED)
         self.assertEqual(_snap(self.root), before, "collect must be zero-write")
         desc = self._plant_descriptor(collected)
-        self.assertEqual(desc["title"], WILTING_TITLE)
+        wilted_plant = wilted["potted_plant"]
+        expected_title = (
+            f"{engine._place_short_name(wilted_plant['place_id'])}"
+            f"那盆{wilted_plant['name']}{WILTING_TITLE_SUFFIX}"
+        )
+        self.assertEqual(desc["title"], expected_title)
         self.assertEqual(desc["v04_action"], "water_or_move_plant")
         self.assertEqual(desc["v04_payload"]["operation"], "water")
         self.assertFalse(desc["requires_outing"])

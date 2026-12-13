@@ -162,6 +162,11 @@ class WorldPackage:
     def ambient_templates(self) -> list[dict[str, Any]]:
         return self._ambient["templates"]
 
+    @property
+    def ambient_schema_version(self) -> Optional[str]:
+        value = self._ambient.get("schema_version")
+        return value if isinstance(value, str) else None
+
     # ---- 内容 ------------------------------------------------------------
 
     def content_entry(self, key: str) -> dict[str, Any]:

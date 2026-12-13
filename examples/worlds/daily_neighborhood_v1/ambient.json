@@ -7,7 +7,8 @@
       "event_type": "street_traffic",
       "location_id": "street_front",
       "start_hour": 7,
-      "summary": "门前街道上偶尔有车经过"
+      "summary": "门前街道上偶尔有车经过",
+      "audible": "门前街道上偶尔有车经过的声响"
     },
     {
       "kind": "single_day",
@@ -15,7 +16,8 @@
       "event_type": "park_birds",
       "location_id": "park",
       "start_hour": 6,
-      "summary": "公园的树上有鸟叫"
+      "summary": "公园的树上有鸟叫",
+      "audible": true
     },
     {
       "kind": "single_day",
@@ -23,7 +25,8 @@
       "event_type": "cafe_morning_grind",
       "location_id": "cafe",
       "start_hour": 8,
-      "summary": "咖啡店刚开门，磨豆机响了一会儿"
+      "summary": "咖啡店刚开门，磨豆机响了一会儿",
+      "audible": true
     },
     {
       "kind": "single_day",
@@ -31,7 +34,8 @@
       "event_type": "cafe_afternoon_seats",
       "location_id": "cafe",
       "start_hour": 13,
-      "summary": "午后靠窗的座位坐了人"
+      "summary": "午后靠窗的座位坐了人",
+      "audible": false
     },
     {
       "kind": "single_day",
@@ -39,7 +43,8 @@
       "event_type": "reading_point_shelf_cart",
       "location_id": "reading_point",
       "start_hour": 10,
-      "summary": "书架旁停着一辆待上架的书车"
+      "summary": "书架旁停着一辆待上架的书车",
+      "audible": false
     },
     {
       "kind": "single_day",
@@ -47,7 +52,8 @@
       "event_type": "reading_point_quiet",
       "location_id": "reading_point",
       "start_hour": 14,
-      "summary": "阅读角里只有翻书声"
+      "summary": "阅读角里只有翻书声",
+      "audible": true
     },
     {
       "kind": "single_day",
@@ -55,7 +61,8 @@
       "event_type": "park_bench_newspaper",
       "location_id": "park",
       "start_hour": 7,
-      "summary": "长椅上摊着一份别人留下的报纸"
+      "summary": "长椅上摊着一份别人留下的报纸",
+      "audible": false
     },
     {
       "kind": "single_day",
@@ -63,7 +70,8 @@
       "event_type": "park_evening_walkers",
       "location_id": "park",
       "start_hour": 17,
-      "summary": "傍晚有人绕着步道散步"
+      "summary": "傍晚有人绕着步道散步",
+      "audible": false
     },
     {
       "kind": "single_day",
@@ -71,7 +79,8 @@
       "event_type": "street_corner_crossing",
       "location_id": "street_corner",
       "start_hour": 7,
-      "summary": "早高峰时段路口等灯的人多了些"
+      "summary": "早高峰时段路口等灯的人多了些",
+      "audible": false
     },
     {
       "kind": "single_day",
@@ -79,7 +88,8 @@
       "event_type": "street_corner_evening",
       "location_id": "street_corner",
       "start_hour": 17,
-      "summary": "放学后路口的声音比平时杂"
+      "summary": "放学后路口的声音比平时杂",
+      "audible": true
     },
     {
       "kind": "single_day",
@@ -95,7 +105,8 @@
       "event_type": "street_front_shadow",
       "location_id": "street_front",
       "start_hour": 15,
-      "summary": "楼影盖住了半条人行道"
+      "summary": "楼影盖住了半条人行道",
+      "audible": false
     },
     {
       "kind": "single_day",
@@ -103,7 +114,8 @@
       "event_type": "cafe_closing_chairs",
       "location_id": "cafe",
       "start_hour": 17,
-      "summary": "店员开始把外面的椅子搬回店里"
+      "summary": "店员开始把外面的椅子搬回店里",
+      "audible": true
     },
     {
       "kind": "single_day",
@@ -111,7 +123,8 @@
       "event_type": "reading_point_return_cart",
       "location_id": "reading_point",
       "start_hour": 19,
-      "summary": "闭馆前有人把翻过的书放回推车"
+      "summary": "闭馆前有人把翻过的书放回推车",
+      "audible": true
     },
     {
       "kind": "single_day",
@@ -119,7 +132,8 @@
       "event_type": "park_lawn_sprinkler",
       "location_id": "park",
       "start_hour": 6,
-      "summary": "草坪边的喷头在浇水"
+      "summary": "草坪边的喷头在浇水",
+      "audible": true
     },
     {
       "kind": "single_day",
@@ -127,7 +141,8 @@
       "event_type": "park_lamp_on",
       "location_id": "park",
       "start_hour": 18,
-      "summary": "公园的灯亮起来"
+      "summary": "公园的灯亮起来",
+      "audible": false
     },
     {
       "kind": "finite",
@@ -144,13 +159,15 @@
             "local_date": "2026-10-24",
             "start_hour": 7,
             "end_hour": 21,
-            "summary": "门前街道贴出排水施工预告，写着明天开挖"
+            "summary": "门前街道贴出排水施工预告，写着明天开挖",
+            "audible": false
           },
           {
             "local_date": "2026-10-25",
             "start_hour": 7,
             "end_hour": 18,
-            "summary": "排水施工开始了，门前留出一条窄道"
+            "summary": "排水施工开始了，门前留出一条窄道",
+            "audible": "门前街道传来排水管施工的敲击声"
           }
         ]
       }

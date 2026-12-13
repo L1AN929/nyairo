@@ -137,6 +137,9 @@ from candidate_sources_ag0 import (
 # decision validator borrows it rather than keeping a second, drifting copy of the shape.
 import life_future_items
 import life_day_plan
+# v0.8 free-form world intent: one closed shape for a draft the Decision may propose.  The
+# validator borrows it so the primitive whitelist and observed-ref rule have one definition.
+import life_freeform_world_intent
 
 
 # ---------------------------------------------------------------------------
@@ -316,6 +319,10 @@ FAILURE_CLASS_INVALID_METHOD_TRIAL = "INVALID_MODEL_OUTPUT:INVALID_METHOD_TRIAL"
 #: recording it as one is exactly the kind of mislabel this module is being repaired for.
 FAILURE_CLASS_FORBIDDEN_HIDDEN_REASONING = "INVALID_MODEL_OUTPUT:FORBIDDEN_HIDDEN_REASONING"
 FAILURE_CLASS_FORBIDDEN_UNIVERSAL_UTILITY = "INVALID_MODEL_OUTPUT:FORBIDDEN_UNIVERSAL_UTILITY"
+#: v0.8 free-form world intent: the draft is malformed, names an unobserved target, an
+#: unsupported primitive, or travels without the free-form candidate being selected.  This is
+#: a fail-closed refusal (no World write, no retry): the model is not asked again.
+FAILURE_CLASS_INVALID_FREEFORM_INTENT = "INVALID_MODEL_OUTPUT:INVALID_FREEFORM_WORLD_INTENT"
 
 #: v0.4 C: the bounded handle a Decision may name for one of her own method drafts.  It is not an
 #: owner id and it authorises nothing: it only says "this is the practice I am following now".
@@ -693,6 +700,7 @@ SCHEMA_FIELD_METHOD_TRIAL = "method_trial"
 SCHEMA_FIELD_METHOD_PROPOSAL = "method_proposal"
 SCHEMA_FIELD_SHARING = "sharing"
 SCHEMA_FIELD_PURCHASE_CHOICE = "purchase_choice"
+SCHEMA_FIELD_FREEFORM_WORLD_INTENT = "freeform_world_intent"
 #: v0.4 explicit-condition PAUSE: the existing output field a PAUSE uses to quote the one condition
 #: this round offered.  A name, not a new key.
 SCHEMA_FIELD_REEVALUATION_HINT_REF = "reevaluation_hint_ref"
@@ -702,6 +710,7 @@ SCHEMA_FIELDS = frozenset({
     SCHEMA_FIELD_LATER_ITEM, SCHEMA_FIELD_FUTURE_ITEM_ACTIONS, SCHEMA_FIELD_METHOD_REF,
     SCHEMA_FIELD_METHOD_TRIAL, SCHEMA_FIELD_METHOD_PROPOSAL, SCHEMA_FIELD_SHARING,
     SCHEMA_FIELD_PURCHASE_CHOICE, SCHEMA_FIELD_REEVALUATION_HINT_REF, SCHEMA_FIELD_PLAN_TODAY,
+    SCHEMA_FIELD_FREEFORM_WORLD_INTENT,
 })
 
 #: The placeholder a refusal uses when it cannot name a field, and the word a bad value is replaced
@@ -752,6 +761,7 @@ SCHEMA_DETAIL_FAILURE_CLASSES = frozenset({
     FAILURE_CLASS_INTERRUPTED_DURING_COGNITION, FAILURE_CLASS_CANDIDATE_EXPLOSION,
     FAILURE_CLASS_INVENTED_METHOD_REF, FAILURE_CLASS_INVALID_METHOD_TRIAL,
     FAILURE_CLASS_FORBIDDEN_HIDDEN_REASONING, FAILURE_CLASS_FORBIDDEN_UNIVERSAL_UTILITY,
+    FAILURE_CLASS_INVALID_FREEFORM_INTENT,
 })
 SCHEMA_DETAIL_UNKNOWN = "UNKNOWN"
 #: The seven JSON type names a ``value_type`` may be; anything else is dropped.
@@ -2694,6 +2704,11 @@ class DecisionRecord:
     sharing_action: Optional[dict[str, Any]] = None
     #: v0.8 open-counter shopping: concrete item name & optional price hint chosen on the spot.
     purchase_choice: Optional[dict[str, Any]] = None
+    #: v0.8 free-form world intent: the one bounded action the Decision proposed in its own
+    #: words (``purpose_cn`` + 1..6 generic micro-actions against observed refs).  It is a
+    #: validated *proposal*, never a write: the cycle rebuilds the owner payload from it and
+    #: only the World owner's receipt can make anything happen.
+    freeform_world_intent: Optional[dict[str, Any]] = None
     short_rationale: Optional[str] = None
     invalid_rationale_claim_dropped: bool = False
     model_run_ref: Optional[str] = None
@@ -2879,6 +2894,22 @@ class DecisionRecord:
         if self.purchase_choice is not None:
             object.__setattr__(self, "purchase_choice",
                                validate_purchase_choice(self.purchase_choice))
+        # v0.8: a committed draft is re-checked for shape on every rebuild (the round's
+        # observed set is not persisted, so target existence is re-proved by the owner at
+        # execution time; the primitive whitelist and ref shape are re-proved here).
+        if self.freeform_world_intent is not None:
+            try:
+                object.__setattr__(
+                    self, "freeform_world_intent",
+                    life_freeform_world_intent.validate_intent(
+                        self.freeform_world_intent, None))
+            except life_freeform_world_intent.FreeformIntentError as exc:
+                raise DecisionValidationError(
+                    f"freeform_world_intent is not a valid bounded draft: {exc}",
+                    failure_class=FAILURE_CLASS_INVALID_FREEFORM_INTENT,
+                    schema_field=SCHEMA_FIELD_FREEFORM_WORLD_INTENT,
+                    schema_rule=SCHEMA_RULE_REFUSED_BY_DOMAIN,
+                ) from exc
         if self.model_run_ref is not None:
             object.__setattr__(
                 self,
@@ -2970,6 +3001,9 @@ class DecisionRecord:
             "sharing_action": copy.deepcopy(self.sharing_action),
             **({"purchase_choice": copy.deepcopy(self.purchase_choice)}
                if self.purchase_choice is not None else {}),
+            # v0.8: the validated draft the Decision proposed, recorded so a rebuilt record
+            # keeps exactly the same intent (and the cycle never re-asks the model).
+            "freeform_world_intent": copy.deepcopy(self.freeform_world_intent),
             "created_at": self.created_at,
         }
 
@@ -3690,6 +3724,11 @@ class DecisionOutputValidator:
         #: legal at all -- an empty tuple means "consulted, nothing relevant", and both refuse a
         #: handle the model invented.  This is an allow-list, not authority: it enables nothing.
         allowed_method_refs: Optional[Sequence[str]] = None,
+        #: v0.8 free-form world intent: the exact observed object/area refs a self-proposed
+        #: action may name this round.  ``None``/empty means the channel was not offered, so a
+        #: draft or the free-form candidate itself is refused.  It is an allow-list, not a grant:
+        #: the World owner still owns every physical outcome.
+        allowed_freeform_target_refs: Optional[Sequence[str]] = None,
     ) -> dict[str, Any]:
         """Sections 55-60, 64-75: Validate raw model or rule decision output."""
         if not isinstance(raw_output, Mapping):
@@ -3729,6 +3768,9 @@ class DecisionOutputValidator:
             "method_proposal",
             "sharing",
             "purchase_choice",
+            # v0.8: the one bounded draft a Decision may propose in its own words.  Only
+            # legal alongside the free-form candidate this round offered; validated below.
+            "freeform_world_intent",
         }
         unknown_keys = set(raw_output.keys()) - allowed_top_keys
         if unknown_keys:
@@ -4109,6 +4151,58 @@ class DecisionOutputValidator:
                 purchase_choice = validate_purchase_choice(raw_output.get("purchase_choice"))
             except DecisionValidationError as exc:
                 raise _annotate_schema_field(exc, SCHEMA_FIELD_PURCHASE_CHOICE)
+        # v0.8 free-form world intent: the model may propose one bounded action of its own.
+        # The proposal is legal only when the free-form candidate itself was selected with
+        # START and every target ref is one this round really observed.  A draft travelling
+        # without that candidate (or a free-form selection with no draft) is refused before
+        # any Decision exists; nothing here creates a fact, a key or a receipt.
+        selected_record = candidates_by_id.get(sel_id) if sel_id else None
+        freeform_selected = life_freeform_world_intent.is_freeform_candidate(selected_record)
+        allowed_freeform = [
+            str(ref).strip()
+            for ref in (allowed_freeform_target_refs or ())
+            if str(ref or "").strip()
+        ]
+        freeform_world_intent = None
+        if raw_output.get("freeform_world_intent") is not None:
+            if decision != DECISION_START:
+                raise DecisionValidationError(
+                    "freeform_world_intent is legal only with decision=START",
+                    failure_class=FAILURE_CLASS_INVALID_FREEFORM_INTENT,
+                    schema_field=SCHEMA_FIELD_FREEFORM_WORLD_INTENT,
+                    schema_rule=SCHEMA_RULE_REFUSED_BY_DOMAIN,
+                )
+            if not freeform_selected:
+                raise DecisionValidationError(
+                    "freeform_world_intent requires selecting the free-form candidate",
+                    failure_class=FAILURE_CLASS_INVALID_FREEFORM_INTENT,
+                    schema_field=SCHEMA_FIELD_FREEFORM_WORLD_INTENT,
+                    schema_rule=SCHEMA_RULE_REFUSED_BY_DOMAIN,
+                )
+            if not allowed_freeform:
+                raise DecisionValidationError(
+                    "no observed target refs were offered for a free-form action",
+                    failure_class=FAILURE_CLASS_INVALID_FREEFORM_INTENT,
+                    schema_field=SCHEMA_FIELD_FREEFORM_WORLD_INTENT,
+                    schema_rule=SCHEMA_RULE_REFUSED_BY_DOMAIN,
+                )
+            try:
+                freeform_world_intent = life_freeform_world_intent.validate_intent(
+                    raw_output.get("freeform_world_intent"), allowed_freeform)
+            except life_freeform_world_intent.FreeformIntentError as exc:
+                raise DecisionValidationError(
+                    str(exc),
+                    failure_class=FAILURE_CLASS_INVALID_FREEFORM_INTENT,
+                    schema_field=SCHEMA_FIELD_FREEFORM_WORLD_INTENT,
+                    schema_rule=SCHEMA_RULE_REFUSED_BY_DOMAIN,
+                ) from exc
+        elif freeform_selected:
+            raise DecisionValidationError(
+                "selecting the free-form candidate requires freeform_world_intent",
+                failure_class=FAILURE_CLASS_INVALID_FREEFORM_INTENT,
+                schema_field=SCHEMA_FIELD_FREEFORM_WORLD_INTENT,
+                schema_rule=SCHEMA_RULE_REFUSED_BY_DOMAIN,
+            )
 
         return {
             "decision": decision,
@@ -4128,6 +4222,7 @@ class DecisionOutputValidator:
             "method_proposal": method_proposal,
             "sharing_action": sharing_action,
             "purchase_choice": purchase_choice,
+            "freeform_world_intent": freeform_world_intent,
             "future_item_actions": future_item_actions,
         }
 
@@ -5141,6 +5236,14 @@ class AgencyDecisionService:
         invalid_target_refs: Optional[Iterable[str]] = None,
         observed_world_refs: Optional[Sequence[str]] = None,
         observed_facts: Optional[Mapping[str, Any]] = None,
+        #: I-r2b: the candidate-bound fact seam.  ``observed_facts`` is assembled by Life before this
+        #: request exists, so a fact bound to a *candidate* (the resident's busy/away verdict on one
+        #: public cue) cannot be keyed on this round's real candidate view from there.  When supplied,
+        #: this callable is handed the exact target refs of the candidate set this request is built
+        #: from and returns the facts to merge into ``observed_facts`` -- so the fact is generated
+        #: from the same refs the model sees, never from another round's list.  ``None`` keeps every
+        #: request byte-identical to before (no extra channel, no merge).
+        resident_bound_facts_provider: Optional[Callable[[frozenset], Mapping[str, Any]]] = None,
         #: E07: the bounded, governance-filtered experience view from the Memory boundary port.
         prior_experiences: Optional[Sequence[Mapping[str, Any]]] = None,
         #: v0.4 stage A: the bounded present situation (reading, her own question, her open "later"
@@ -5160,6 +5263,9 @@ class AgencyDecisionService:
         #: ``method_ref`` / ``method_trial`` the model may name.  ``None`` = no practice workspace
         #: was consulted, so no handle is legal; it enables nothing and grants nothing.
         allowed_method_refs: Optional[Sequence[str]] = None,
+        #: v0.8 free-form world intent: the exact observed object/area refs a self-proposed
+        #: action may name this round.  ``None`` = the channel was not offered.
+        allowed_freeform_target_refs: Optional[Sequence[str]] = None,
     ) -> dict[str, Any]:
         """Evaluate one DecisionOpportunity through the 3-layer AG-1 pipeline."""
         AgencyDecisionAuthority.verify_capability(self.lease, self.capability)
@@ -5194,6 +5300,23 @@ class AgencyDecisionService:
                 if cdict is not None:
                     cands_list.append(CandidateRecord.from_dict(cdict))
         candidates_by_id: dict[str, CandidateRecord] = {c.candidate_id: c for c in cands_list}
+
+        # I-r2b: generate the candidate-bound facts from *this* request's own candidate view.  The
+        # provider sees exactly the target refs the model is about to be offered, so a cue the round
+        # cap cut contributes nothing and a cue that was just added contributes its verdict on the
+        # same request -- the fact can never outlive or lag the offer it is bound to.  An unreadable
+        # provider is no fact: the request keeps exactly the facts it already had.
+        if resident_bound_facts_provider is not None:
+            try:
+                visible_refs = frozenset(
+                    str(ref) for cand in candidates_by_id.values() for ref in cand.target_refs)
+                bound_facts = dict(resident_bound_facts_provider(visible_refs) or {})
+            except Exception:
+                bound_facts = {}
+            if bound_facts:
+                merged_facts = dict(observed_facts or {})
+                merged_facts.update(bound_facts)
+                observed_facts = merged_facts
 
         if fault_hook is not None:
             fault_hook("before_context_snapshot")
@@ -5332,6 +5455,7 @@ class AgencyDecisionService:
                 context_snapshot=context_snapshot,
                 capacity_snapshot=capacity_snapshot,
                 allowed_method_refs=allowed_method_refs,
+                allowed_freeform_target_refs=allowed_freeform_target_refs,
             )
             return self._finalize_and_commit_decision(
                 opportunity=opportunity,
@@ -5405,6 +5529,10 @@ class AgencyDecisionService:
         cog_candidates: list[dict[str, Any]] = []
         union_legal_enums: set[str] = {DECISION_NO_ACTION, DECISION_DEFER}
         for ac in allowed_candidates:
+            # Only admitted candidates receive source-owned display data. Do not
+            # serialize raw descriptors/payloads or offer a second candidate list.
+            describe = getattr(self.candidate_read_service, "get_candidate_description", None)
+            source_description = describe(ac.candidate_id) if callable(describe) else None
             legal_for_c = DecisionOutputValidator.compute_legal_decisions_for_candidate(
                 ac,
                 context_snapshot=context_snapshot,
@@ -5421,7 +5549,8 @@ class AgencyDecisionService:
                     "source_ref": ac.source_ref,
                     "target_refs": list(ac.target_refs),
                     "bounded_description": (
-                        human_by_target.get(str((ac.target_refs or [""])[0]))
+                        source_description
+                        or human_by_target.get(str((ac.target_refs or [""])[0]))
                         or f"{ac.candidate_kind} from {ac.source_kind} ({ac.source_ref})"),
                     "executability_now": exec_info.get("executability", EXEC_NOW),
                     "accessibility_dimensions": copy.deepcopy(acc_info),
@@ -5517,6 +5646,7 @@ class AgencyDecisionService:
                     context_snapshot=context_snapshot,
                     capacity_snapshot=capacity_snapshot,
                     allowed_method_refs=allowed_method_refs,
+                allowed_freeform_target_refs=allowed_freeform_target_refs,
                 )
                 self.valid_cognition_count += 1
                 break
@@ -5535,6 +5665,9 @@ class AgencyDecisionService:
                     FAILURE_CLASS_ILLEGAL_DECISION_ENUM,
                     FAILURE_CLASS_ILLEGAL_DECISION_MATRIX,
                     FAILURE_CLASS_ATOMIC_VIOLATION,
+                    # v0.8 free-form world intent: an unsupported primitive, an unobserved
+                    # target or a smuggled draft fails closed with no automatic re-request.
+                    FAILURE_CLASS_INVALID_FREEFORM_INTENT,
                 }:
                     break
 
@@ -5887,6 +6020,10 @@ class AgencyDecisionService:
             method_proposal=validated_output.get("method_proposal"),
             sharing_action=validated_output.get("sharing_action"),
             purchase_choice=validated_output.get("purchase_choice"),
+            # v0.8: the one bounded draft she proposed, carried through unchanged from the
+            # validated output.  Not authority and not an operation: the cycle and the World
+            # owner still validate and land it.
+            freeform_world_intent=validated_output.get("freeform_world_intent"),
         )
 
         # Build per-candidate disposition audit table (Section 89 & 144)

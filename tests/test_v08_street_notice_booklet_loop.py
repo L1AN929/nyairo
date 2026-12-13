@@ -178,6 +178,25 @@ class StreetDailyCandidatesTest(_V04Base):
         self.assertEqual(code, 200, body)
         self.assertEqual(body["status"], "applied")
 
+    def _walk_to_notice_board(self, *, depart_iso: str, arrive_iso: str) -> None:
+        """真实到场前置：走既有 ``start_journey``，再由 owner 结算到街角公告栏。
+
+        公告是钉在公告栏上的纸，人在家读不到它。这里不写 state、不伪造到达，只把
+        既有的出行与到站结算跑一遍，后面的原场景仍从「已在公告栏」继续。
+        """
+        code, body = mutate_v04_neighborhood_view(
+            self.root,
+            {"action": "start_journey", "target_place": "street_corner"},
+            actor_side="subject",
+            now_iso=depart_iso,
+        )
+        self.assertEqual(code, 200, body)
+        self.assertEqual(body["status"], "applied")
+        engine.advance_v04_neighborhood_processes(self.root, now_iso=arrive_iso)
+        journey = self.state()["journey"]
+        self.assertEqual(journey["state"], "arrived", journey)
+        self.assertEqual(journey["current_place_id"], "street_corner", journey)
+
     def _post_notice(self, *, now_iso: str = T0) -> str:
         code, body = mutate_v04_neighborhood_view(
             self.root,
@@ -249,7 +268,10 @@ class StreetDailyCandidatesTest(_V04Base):
     def test_02_notice_collect_read_privacy_and_expiry(self) -> None:
         self.init_neighborhood()
         notice_id = self._post_notice()
-        collected = self.collect(T0)
+        # 先真实走到公告栏：这张纸钉在墙上，人群候选只在她到场后才给出「读它」。
+        at_board = _iso_add(30)
+        self._walk_to_notice_board(depart_iso=T0, arrive_iso=at_board)
+        collected = self.collect(at_board)
         src = f"v04_public_notice:{notice_id}"
         desc = self.descriptor(collected, src)
         self.assertFalse(desc["requires_outing"])
@@ -258,7 +280,7 @@ class StreetDailyCandidatesTest(_V04Base):
         self.assertNotIn("旧物交换，欢迎", json.dumps(desc, ensure_ascii=False))
         self.assertTrue(desc.get("body_withheld_until_read"))
         code, subject_view = read_v04_neighborhood_view(
-            self.root, has_subject_capability=True, now_iso=T0
+            self.root, has_subject_capability=True, now_iso=at_board
         )
         self.assertEqual(code, 200)
         notice = next(
@@ -268,12 +290,12 @@ class StreetDailyCandidatesTest(_V04Base):
         self.assertIsNone(notice["body"])
         self.assertTrue(notice["body_withheld_until_read"])
 
-        settled = self.settle(self.event_for(desc, tag="notice"), now_iso=T0)
+        settled = self.settle(self.event_for(desc, tag="notice"), now_iso=at_board)
         self.assertEqual(settled["status"], "APPLIED", settled)
         notice_row = self.state()["public_life"]["public_notices"][0]
         self.assertTrue(notice_row["read_by_subject"])
         # Once read, the same clue is no longer offered.
-        self.assertNotIn(src, self.source_refs(self.collect(T0)))
+        self.assertNotIn(src, self.source_refs(self.collect(at_board)))
         # Expired notices are not offered either.
         code, body = mutate_v04_neighborhood_view(
             self.root,
@@ -285,7 +307,7 @@ class StreetDailyCandidatesTest(_V04Base):
                 "valid_hours": 1,
             },
             actor_side="partner",
-            now_iso=T0,
+            now_iso=at_board,
         )
         self.assertEqual(code, 200, body)
         self.assertNotIn(
@@ -353,8 +375,11 @@ class StreetDailyCandidatesTest(_V04Base):
     def test_05_illness_blocks_booklet_not_notice(self) -> None:
         self.init_neighborhood()
         self._post_notice()
+        # 病中也一样：公告要先真实到场才读得到，所以先把这段既有的出行走完。
+        at_board = _iso_add(30)
+        self._walk_to_notice_board(depart_iso=T0, arrive_iso=at_board)
         _write_ecology(self.root, "acute_illness", 0.6)
-        sick = self.collect(T0)
+        sick = self.collect(at_board)
         filtered = sick["gating"]["filtered_candidates"]
         booklet_blocked = [
             row for row in filtered
@@ -494,13 +519,32 @@ class CycleResidentSeamTest(_CycleTest):
         path = self._instance_root() / "world" / "v04_neighborhood_state.json"
         return path.read_bytes() if path.is_file() else b""
 
+    def _walk_to_notice_board(self, *, depart_iso: str, arrive_iso: str) -> None:
+        """真实到场前置：既有 ``start_journey`` + owner 到站结算，不写 state 冒充到达。"""
+        inst = self._instance_root()
+        code, body = mutate_v04_neighborhood_view(
+            inst,
+            {"action": "start_journey", "target_place": "street_corner"},
+            actor_side="subject",
+            now_iso=depart_iso,
+        )
+        self.assertEqual(code, 200, body)
+        engine.advance_v04_neighborhood_processes(inst, now_iso=arrive_iso)
+        journey = json.loads(self._state_bytes().decode("utf-8"))["journey"]
+        self.assertEqual(journey["state"], "arrived", journey)
+        self.assertEqual(journey["current_place_id"], "street_corner", journey)
+
     def test_a_start_writes_the_real_neighborhood_state(self) -> None:
         now_iso = self.NOW
-        notice_id = self._seed_open_notice(now_iso)
+        fixed = datetime.fromisoformat(now_iso)
+        seeded = (fixed - timedelta(hours=1)).isoformat(timespec="seconds")
+        arrived = (fixed - timedelta(minutes=20)).isoformat(timespec="seconds")
+        notice_id = self._seed_open_notice(seeded)
+        # 公告钉在公告栏上：tick 之前她得真的站在街角，否则没有「读这张纸」的候选。
+        self._walk_to_notice_board(depart_iso=seeded, arrive_iso=arrived)
         before = self._state_bytes()
         cognition = _ScriptedCognition(decision="START", select_prefix="v04_public_notice:")
         _data, env, cycle = self._build(cognition)
-        fixed = datetime.fromisoformat(now_iso)
 
         runner_obj = life_runner.AutonomousLifeRunner(
             cycle, state_root=odl.life_state_root(self.instance), env=env,

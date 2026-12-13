@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 from . import sensory_character_view as char_view
+from . import colistening_segments
 from components.life.scripts import attention_view_projector as attn_proj
 from components.life.scripts import life_attention_stance_containment as owner_substrate
 from components.life.scripts import v03_copresence_unifier as copresence_unifier
@@ -501,6 +502,8 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
     }),
 }
 
+ACTION_ALLOWED_FIELDS.update(colistening_segments.COLISTENING_ACTION_ALLOWED_FIELDS)
+
 STANCE_CONTAINMENT_ACTIONS: frozenset[str] = frozenset(ACTION_ALLOWED_FIELDS.keys())
 
 STANCE_CONTAINMENT_SUBJECT_ACTIONS: frozenset[str] = frozenset({
@@ -522,7 +525,7 @@ STANCE_CONTAINMENT_SUBJECT_ACTIONS: frozenset[str] = frozenset({
     "set_primary_activity",
     "prepare_table_dish",
     "slip_into_sofa_crevice",
-})
+}) | colistening_segments.COLISTENING_SUBJECT_ACTIONS
 
 STANCE_CONTAINMENT_FIELDS: frozenset[str] = frozenset().union(*ACTION_ALLOWED_FIELDS.values())
 
@@ -551,7 +554,7 @@ COPRESENCE_SYNC_ACTIONS: frozenset[str] = frozenset(
         "switch_copresence_mode",
         "exit_copresence",
     }
-)
+) | colistening_segments.COLISTENING_SYNC_ACTIONS
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1090,7 +1093,19 @@ def default_stance_containment_state() -> dict[str, Any]:
                 "last_exit_at": None,
                 "note": None,
                 "pending_proposal": None,
+                # Real owner acceptance fact for the *current* bracket.  A normal
+                # re-invitation after coming home is a pending_proposal first; it
+                # becomes a real confirmation only when the other side answers
+                # ``respond_copresence accept``.  ``accepted_locale`` records the
+                # real journey anchor at that moment so a purely online agreement
+                # during the trip never turns into a home reunion by itself.
+                "accepted_at": None,
+                "accepted_by": None,
+                "accepted_locale": None,
+                "accepted_session_id": None,
+                "colistening": colistening_segments.default_colistening_state(),
             },
+            "colistening_segments": [],
             "table_dishes": [],
         },
         "operation_receipts": [],
@@ -1665,7 +1680,32 @@ def _validate_stored_state(raw: Any) -> dict[str, Any]:
             )
         ),
         "pending_proposal": validated_prop,
+        "accepted_at": _iso_or_none(cp_raw.get("accepted_at")),
+        "accepted_by": (
+            None
+            if cp_raw.get("accepted_by") is None
+            else str(cp_raw.get("accepted_by"))[:16]
+        ),
+        "accepted_locale": (
+            None
+            if cp_raw.get("accepted_locale") is None
+            else str(cp_raw.get("accepted_locale"))[:32]
+        ),
+        "accepted_session_id": (
+            None
+            if cp_raw.get("accepted_session_id") is None
+            else _require_id(
+                cp_raw.get("accepted_session_id"), reason_code="SESSION_ID_INVALID"
+            )
+        ),
     }
+    validated_cl, validated_colistening_segs = colistening_segments.validate_colistening_state(
+        cp_raw,
+        dt_dom.get("colistening_segments"),
+        active_modes=ACTIVE_COPRESENCE_MODES,
+        max_minutes=MAX_COPRESENCE_MINUTES,
+    )
+    validated_cp["colistening"] = validated_cl
 
     dishes_raw = dt_dom.get("table_dishes")
     if not isinstance(dishes_raw, list) or len(dishes_raw) > MAX_TABLE_DISHES:
@@ -1877,6 +1917,7 @@ def _validate_stored_state(raw: Any) -> dict[str, Any]:
         "desk_table_domain": {
             "primary_activity": validated_pa,
             "copresence": validated_cp,
+            "colistening_segments": validated_colistening_segs,
             "table_dishes": validated_dishes,
         },
         "operation_receipts": validated_receipts,
@@ -2437,6 +2478,58 @@ def project_stance_containment(
         "break_chat": f"{name}与伴侣在桌边歇口气轻松闲聊，手头主活动保留安全恢复点而不被销毁。",
     }
 
+    # Spatial continuity of the anchored scene.  The bracket can stay open while she
+    # actually walks out; the ordinary user view then becomes remote contact, not
+    # "still at the same desk".  Pure v0.3 instances (no neighborhood world) keep
+    # the original wording untouched; a failed synthesis also falls back to it.
+    unified_scene: Optional[dict[str, Any]] = None
+    if root is not None:
+        try:
+            unified_scene = copresence_unifier.read_unified_copresence_readonly(
+                root, now_iso=now_iso
+            )
+        except Exception:
+            unified_scene = None
+    scene_presentation: Optional[dict[str, Any]] = None
+    scene_locale = "apart" if effective_cp_mode == "off" else "at_shared_scene"
+    scene_physical = effective_cp_mode != "off"
+    scene_in_room = scene_physical
+    scene_reunion_confirmed = scene_physical
+    scene_character_place_id = None
+    scene_character_place_label = None
+    scene_anchored_place_id = None
+    if unified_scene is not None and effective_cp_mode != "off":
+        scene_locale = str(
+            unified_scene.get("copresence_locale") or "at_shared_scene"
+        )
+        scene_physical = bool(unified_scene.get("physical_copresence"))
+        scene_in_room = bool(unified_scene.get("in_room"))
+        scene_reunion_confirmed = bool(unified_scene.get("reunion_confirmed"))
+        scene_character_place_id = unified_scene.get("character_place_id")
+        scene_character_place_label = unified_scene.get("character_place_label")
+        scene_anchored_place_id = unified_scene.get("anchored_scene_place_id")
+        try:
+            scene_presentation = (
+                copresence_unifier.describe_quiet_company_presentation(
+                    name=name, mode=effective_cp_mode, unified=unified_scene
+                )
+            )
+        except Exception:
+            scene_presentation = None
+    status_line = (
+        scene_presentation["status_line"]
+        if scene_presentation
+        else mode_descriptions[effective_cp_mode]
+    )
+
+    cl_proj, cl_segs_proj = colistening_segments.project_colistening_block(
+        root,
+        copresence_raw=cp,
+        segments_raw=dt_dom.get("colistening_segments") or [],
+        effective_cp_mode=effective_cp_mode,
+        subject_view=bool(subject_view),
+    )
+
     copresence_proj: dict[str, Any] = {
         "modes": list(COPRESENCE_MODES),
         "mode": effective_cp_mode,
@@ -2455,7 +2548,23 @@ def project_stance_containment(
         "last_exit_at": cp.get("last_exit_at"),
         "note": cp.get("note"),
         "pending_proposal": copy.deepcopy(cp.get("pending_proposal")),
-        "status_line": mode_descriptions[effective_cp_mode],
+        "accepted_at": cp.get("accepted_at") if effective_cp_mode != "off" else None,
+        "accepted_by": cp.get("accepted_by") if effective_cp_mode != "off" else None,
+        "accepted_locale": (
+            cp.get("accepted_locale") if effective_cp_mode != "off" else None
+        ),
+        "accepted_session_id": (
+            cp.get("accepted_session_id") if effective_cp_mode != "off" else None
+        ),
+        "colistening": cl_proj,
+        "status_line": status_line,
+        "copresence_locale": scene_locale,
+        "physical_copresence": bool(scene_physical),
+        "in_room": bool(scene_in_room),
+        "reunion_confirmed": bool(scene_reunion_confirmed),
+        "character_place_id": scene_character_place_id,
+        "character_place_label": scene_character_place_label,
+        "anchored_scene_place_id": scene_anchored_place_id,
         "hijacks_primary_activity": False,
         "creates_second_foreground": False,
         "exit_anytime": True,
@@ -2494,6 +2603,7 @@ def project_stance_containment(
     desk_table_block: dict[str, Any] = {
         "primary_activity": pa_proj,
         "copresence": copresence_proj,
+        "colistening_segments": cl_segs_proj,
         "table_dishes": projected_dishes,
         "active_dish_count": sum(
             1 for d in projected_dishes if d["portions_remaining"] > 0
@@ -2596,11 +2706,14 @@ def project_stance_containment(
 
     if root is not None:
         try:
-            out_doc["unified_copresence"] = (
-                copresence_unifier.read_unified_copresence_readonly(
-                    root, now_iso=now_iso
+            if unified_scene is not None:
+                out_doc["unified_copresence"] = unified_scene
+            else:
+                out_doc["unified_copresence"] = (
+                    copresence_unifier.read_unified_copresence_readonly(
+                        root, now_iso=now_iso
+                    )
                 )
-            )
         except Exception as exc:  # read-only synthesis must never break projection
             out_doc["unified_copresence"] = {
                 "schema": copresence_unifier.UNIFIED_SCHEMA,
@@ -4712,7 +4825,25 @@ def _apply_stance_containment_action_locked(
         cp["last_changed_by"] = actor
         cp["note"] = prop.get("note")
         cp["pending_proposal"] = None
-        return _commit({"decision": "accept", "copresence_mode": cp["mode"]})
+        # Real owner acceptance fact, dated by the owner clock and anchored to
+        # the real journey locale at this moment.  A proposal alone never lands
+        # here, and the client cannot supply these fields (they are not part of
+        # the action's allowed payload).  ``started_at`` is deliberately kept:
+        # the old bracket does not need an exit, only a fresh confirmation.
+        try:
+            spatial_at_accept = copresence_unifier.read_subject_spatial_continuity_readonly(root)
+        except Exception:
+            spatial_at_accept = {}
+        accepted_locale = str(spatial_at_accept.get("character_locale") or "unknown")
+        cp["accepted_at"] = now_iso
+        cp["accepted_by"] = actor
+        cp["accepted_locale"] = accepted_locale
+        cp["accepted_session_id"] = sess_id
+        return _commit({
+            "decision": "accept",
+            "copresence_mode": cp["mode"],
+            "copresence_accepted_locale": accepted_locale,
+        })
 
     if action == "switch_copresence_mode":
         actor = _resolve_actor(payload, key="actor", subject_view=bool(subject_view))
@@ -4737,6 +4868,13 @@ def _apply_stance_containment_action_locked(
             cp["last_exit_at"] = now_iso
             cp["note"] = note
             cp["pending_proposal"] = None
+            cp["accepted_at"] = None
+            cp["accepted_by"] = None
+            cp["accepted_locale"] = None
+            cp["accepted_session_id"] = None
+            colistening_segments.on_copresence_closed(
+                dt_dom, actor=actor, now_iso=now_iso, reason="copresence_switched_off"
+            )
             cascade_info = cascade_pause_adult_scene_permit(
                 root, now_iso=now_iso, reason="COPRESENCE_SWITCHED_OFF"
             )
@@ -4794,6 +4932,13 @@ def _apply_stance_containment_action_locked(
         cp["last_exit_at"] = now_iso
         cp["note"] = note
         cp["pending_proposal"] = None
+        cp["accepted_at"] = None
+        cp["accepted_by"] = None
+        cp["accepted_locale"] = None
+        cp["accepted_session_id"] = None
+        colistening_segments.on_copresence_closed(
+            dt_dom, actor=actor, now_iso=now_iso, reason="copresence_exited"
+        )
         cascade_info = cascade_pause_adult_scene_permit(
             root, now_iso=now_iso, reason="COPRESENCE_EXITED"
         )
@@ -4804,6 +4949,49 @@ def _apply_stance_containment_action_locked(
             "zero_exit_debt": True,
             "adult_permit_cascade": cascade_info,
         })
+
+    if action in colistening_segments.COLISTENING_ACTIONS:
+        extra, ignored_payload = colistening_segments.handle_colistening_action(
+            action=action,
+            payload=payload,
+            root=root,
+            state=state,
+            now_dt=now_dt,
+            now_iso=now_iso,
+            subject_view=bool(subject_view),
+            resolve_actor=_resolve_actor,
+            active_modes=ACTIVE_COPRESENCE_MODES,
+            default_minutes=DEFAULT_COPRESENCE_MINUTES,
+            max_minutes=MAX_COPRESENCE_MINUTES,
+            stable_id_fn=_stable_id,
+            cps_session_id_fn=_cps_session_id,
+            validation_err=StanceContainmentValidationError,
+            permission_err=StanceContainmentPermissionError,
+            not_found_err=StanceContainmentNotFoundError,
+            conflict_err=StanceContainmentConflictError,
+        )
+        if ignored_payload is not None:
+            proj_ignored = project_stance_containment(
+                state,
+                character_info=char_info,
+                now_dt=now_dt,
+                now_iso=now_iso,
+                subject_view=bool(subject_view),
+                root=root,
+            )
+            out_ignored = dict(proj_ignored)
+            out_ignored.update(ignored_payload)
+            return out_ignored
+        return _commit(
+            extra,
+            receipt_target=str(
+                extra.get("segment_id")
+                or extra.get("agreement_id")
+                or extra.get("invitation_id")
+                or payload.get("audio_note_id")
+                or ""
+            ) or None,
+        )
 
     if action in ("prepare_table_dish", "partner_bring_snack"):
         title = _clean_single_line(

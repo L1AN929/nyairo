@@ -23,6 +23,7 @@ from app.m3_recall_support import (
     FixtureCandidateProvider,
     candidate_cue_terms,
     rank_candidates_by_relevance,
+    score_episode_relevance,
 )
 
 
@@ -52,10 +53,16 @@ P1_FACTUAL_CUES = (
     "那会儿", "当时", "上回", "前阵子", "前段时间", "头一次", "那次",
     "提到过", "提起过", "讲过", "说起过", "说好", "答应过", "还记得",
     "记不记得", "有没有说过", "哪回",
+    # Direct first-person personal factual questions (name, birthday, allergies, preferences).
+    "我叫什么", "我叫啥", "我的名字", "我是谁", "我的生日", "我生日",
+    "什么时候过生日", "几月几号生日", "我不能吃", "我不吃什么", "我有什么忌口", "我忌口",
+    "我对什么过敏", "我过敏", "我住在哪", "我住哪", "我老家", "我喜欢吃什么", "我最喜欢什么",
     # Natural English paraphrases.
     "last time", "previously", "earlier", "back then", "remember when",
     "do you remember", "did i mention", "did i say", "what happened",
     "what did i", "promised", "you said",
+    "what is my name", "what's my name", "when is my birthday", "what's my birthday",
+    "what can't i eat", "what can i not eat", "what am i allergic to", "where do i live",
 )
 TEMPORAL_CUES = (
     "之前", "以前", "上次", "第一次", "昨天", "最近", "什么时候",
@@ -261,6 +268,27 @@ class SourceReader:
                 "adjacent_to_visible": same_conversation and last_sequence == trigger.sequence - 1,
                 "surface_priority": last_sequence,
             })
+        if candidates:
+            trigger_text = str(trigger.event.get("content", ""))
+            max_seq = max(int(item.get("source_max_sequence") or 0) for item in candidates)
+            candidates.sort(
+                key=lambda item: (
+                    -float(
+                        score_episode_relevance(
+                            trigger_text,
+                            str(item.get("content") or ""),
+                            [str(term) for term in (item.get("cue_terms") or ())],
+                            source_max_sequence=int(item.get("source_max_sequence") or 0),
+                            max_sequence=max_seq,
+                        ).get("score", 0.0)
+                    ),
+                    0 if item.get("temporal_relevance") == "match" else 1,
+                    0 if item.get("adjacent_to_visible") else 1,
+                    1 if item.get("visible_duplicate") else 0,
+                    -int(item.get("source_max_sequence") or 0),
+                    str(item.get("episode_id") or ""),
+                )
+            )
         return candidates, current_episode_ids
 
     def linked_m2(self, episode_id: str, trigger: Trigger, sequence_by_id: dict[str, int], m2_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

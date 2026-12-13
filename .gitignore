@@ -39,3 +39,6 @@ website/downloads/*.exe
 components/supply/lifesupply2/
 components/supply/lifesupply_real/
 components/supply/lifysupply/
+
+# Internal agent notes and local run state stay outside public source releases.
+/.agents/

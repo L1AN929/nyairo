@@ -450,6 +450,23 @@ SITUATION_KEYS = (
     "work_target", "work_revision",
     "place", "pose", "orientation",
     "opportunities", "stay_target",
+    #: A reachable place may keep the same target ref while its owner's opening status changes.
+    #: Keep only the bounded OPEN/CLOSED-style World fact keys already in the decision context;
+    #: a raw World revision or clock tick still does not reopen an unchanged situation.
+    "world_openings",
+    #: The same public cue on the same resident can keep its ref while the owner's own
+    #: busy/away verdict changes (at the counter vs stepped out for a moment).  Only the
+    #: bounded presence fact keys this round already read enter here: no phase text, no
+    #: schedule, no opening window, no clock, no raw World revision.
+    "world_residents",
+    #: Ch.41 §一/§二: the surface of the seat she is *standing next to* can go wet -> damp ->
+    #: dry while every target ref around her stays the same (the park still offers the same
+    #: four stays and the same way out).  Only the bounded ``<object_id>=<band>`` pairs the
+    #: round's own observation already produced enter here -- never ``wet_for_minutes``,
+    #: ``minutes_since_rain_end`` or the observation instant, so the drying clock alone can
+    #: never turn "the same wet bench" into a new question every minute.  Away from the place
+    #: the pair set is empty, so a seat drying somewhere else never reopens a quiet round.
+    "local_surface",
     #: v0.4 B: an eligibility LR-4 just opened is a new situation -- it reopens a question
     #: this loop may already have settled (a decline recorded before the eligibility existed
     #: must not silence the resume).  Sorted eligibility ids only, no text.
@@ -503,10 +520,14 @@ def situation_fingerprint(parts: Optional[Mapping[str, Any]]) -> str:
     Two rounds share this fingerprint only when every part she could have acted on is the same:
     which Activity holds the foreground and in what state, what its step target is and at which
     revision, the private material's own state/revision/page, the work's head, where she is and in
-    what pose, the stay plan, and the *set* of opportunity targets the World really offered.
+    what pose, the stay plan, the *set* of opportunity targets the World really offered, the
+    World owner's opening status for those reachable places, and the wet/damp/dry band of the
+    seat surfaces she is standing next to (object ids and band words only).
 
-    A new page, a new head, a new place or pose, a different foreground or a different opportunity
-    set is therefore a new question; an unrelated World tick is not.
+    A new page, a new head, a new place or pose, a different foreground, a different opportunity
+    set, a changed owner opening status, or a seat that really turned from wet to damp to dry is
+    therefore a new question; an unrelated World tick -- and the drying clock ticking on an
+    unchanged band -- is not.
     """
 
     source = parts if isinstance(parts, Mapping) else {}

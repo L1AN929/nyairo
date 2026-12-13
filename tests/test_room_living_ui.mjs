@@ -18,6 +18,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import vm from 'node:vm';
 
 const WEB = new URL('../components/phone/web/', import.meta.url);
@@ -300,7 +301,7 @@ function storeDoc(overrides = {}) {
 /* ---------------- 1. 语法与词表 ---------------- */
 
 test('app.js 通过 node --check（真实进程，不是猜）', () => {
-  execFileSync(process.execPath, ['--check', appPath.pathname.replace(/^\//, '')], {stdio: 'pipe'});
+  execFileSync(process.execPath, ['--check', fileURLToPath(appPath)], {stdio: 'pipe'});
 });
 
 test('旧五动词一字不改；新增动词只在 ALL_WORLD_VERBS 里', () => {

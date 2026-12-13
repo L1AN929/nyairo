@@ -44,6 +44,9 @@ for _entry in (
 from components.world.scripts import v08_universal_matter as engine  # noqa: E402
 from components.world.scripts import v04_neighborhood_living as v04  # noqa: E402
 from components.phone import v08_living_traces_view as view  # noqa: E402
+from components.phone.v04_neighborhood_view import (  # noqa: E402
+    mutate_v04_neighborhood_view,
+)
 
 T_OPEN = "2026-11-16T11:00:00+08:00"
 T_LATER = "2026-11-16T13:00:00+08:00"
@@ -65,6 +68,9 @@ class Ch42HandoffTest(unittest.TestCase):
             self.root,
             {"intent_cn": intent, "steps": steps},
             now_iso=now_iso,
+            work_source_resolver=lambda **ref: {"ok": ref["artifact_id"] == "draft://sec" and ref["version_id"] == "v3",
+                "view": "subject", "artifact_id": ref["artifact_id"], "version_id": ref["version_id"],
+                "version_number": 3, "excerpt": "门廊檐下的风比院心慢半拍。"},
         )
         self.assertEqual(receipt["llm_calls"], 0)
         return receipt
@@ -87,18 +93,66 @@ class Ch42HandoffTest(unittest.TestCase):
         state["matter_objects"].pop("pen_02")
         engine._atomic_write_state(self.root, state)
 
+    def _walk_to(
+        self, target_place: str, depart_iso: str, arrive_iso: str, *, carry: list[str] | None = None
+    ) -> None:
+        """A real walk through the existing product command, then the real arrival."""
+
+        payload: dict = {"action": "start_journey", "target_place": target_place}
+        if carry:
+            payload["carry_item_ids"] = list(carry)
+        code, body = mutate_v04_neighborhood_view(
+            self.root, payload, actor_side="subject", now_iso=depart_iso
+        )
+        self.assertEqual(code, 200, body)
+        self.assertEqual(body["status"], "applied")
+        code, body = mutate_v04_neighborhood_view(
+            self.root,
+            {"action": "advance_or_turnback_journey", "operation": "advance"},
+            actor_side="subject",
+            now_iso=arrive_iso,
+        )
+        self.assertEqual(code, 200, body)
+        journey = v04.project_v04_neighborhood(
+            self.root, has_subject_capability=True, now_iso=arrive_iso
+        )["data"]["journey"]
+        self.assertEqual(journey["current_place_id"], target_place)
+
     # -- 1. shared shelf: borrow / extension / return --------------------
+
+    def _prep_bag(self, now_iso: str) -> None:
+        """A real 出门准备: pack her own canvas bag at home before walking out."""
+
+        receipt = engine.compose_open_act(
+            self.root,
+            {
+                "intent_cn": "出门前把画笔收进帆布挎包，背上包",
+                "steps": [{
+                    "op": "PACK_FOR_OUTING",
+                    "carrier_id": "canvas_bag",
+                    "item_ids": ["pen_01"],
+                }],
+            },
+            actor_side="subject",
+            now_iso=now_iso,
+        )
+        self.assertEqual(receipt["step_results"][0]["status"], "packed", receipt)
 
     def test_borrow_extend_return_shared_shelf_loan(self) -> None:
         self._free_desk_slot()
         shelf_before = self._projection(T_OPEN)["data"]["public_life"]["shared_shelf"]
         expected_label = shelf_before["items_by_id"]["paper_ruler"]["name"]
 
-        borrow = self._act(T_OPEN, [{
+        # The shelf stands at the street corner: she really walks there first,
+        # and only because she packed her bag is a bag in her hand at the corner.
+        self._prep_bag(T_OPEN)
+        self._walk_to(
+            "street_corner", T_OPEN, "2026-11-16T11:06:00+08:00", carry=["canvas_bag"]
+        )
+        borrow = self._act("2026-11-16T11:07:00+08:00", [{
             "op": "BORROW_NEIGHBORHOOD_ITEM",
             "source_ring": "shared_shelf",
             "neighborhood_item_id": "paper_ruler",
-            "target_parent_id": "home_desk",
             "loan_hours": 1,
         }])
         self.assertEqual(borrow["status"], "applied")
@@ -106,6 +160,8 @@ class Ch42HandoffTest(unittest.TestCase):
         oid = step["object_id"]
         self.assertEqual(oid, "nb_shared_shelf_paper_ruler")
         self.assertEqual(step["label_cn"], expected_label)
+        self.assertEqual(step["handover_place_id"], "street_corner")
+        self.assertEqual(step["carried_via"], "canvas_bag")
         meta = step["loan_meta"]
         self.assertEqual(meta["source_ring"], "shared_shelf")
         self.assertEqual(meta["lender_label_cn"], "街角共享架")
@@ -114,45 +170,57 @@ class Ch42HandoffTest(unittest.TestCase):
         self.assertTrue(meta["ownership_preserved"])
         self.assertFalse(meta["affection_score_coupled"])
 
-        home = self._active_objects(T_OPEN)[oid]
-        self.assertEqual(home["parent_id"], "home_desk")
+        # The hand-over puts it in her own bag, never straight onto the home desk.
+        home = self._active_objects("2026-11-16T11:07:00+08:00")[oid]
+        self.assertEqual(home["parent_id"], "canvas_bag")
+        self.assertTrue(home["carried_on_journey"])
         self.assertEqual(home["derived_role_cn"], "借来的物件 · 用完需归还")
         self.assertEqual(home["loan_meta"]["neighborhood_item_id"], "paper_ruler")
 
         # The due time is inside 12h, so one calm "take it back" cue appears.
-        candidates = engine.scan_matter_opportunities_zero_write(self.root, now_iso=T_OPEN)
+        candidates = engine.scan_matter_opportunities_zero_write(
+            self.root, now_iso="2026-11-16T11:07:00+08:00"
+        )
         due_cues = [c for c in candidates if c["target_ref"] == f"v08_matter:return_loan:{oid}"]
         self.assertEqual(len(due_cues), 1)
         self.assertEqual(due_cues[0]["title_hint"], f"顺手把借来的「{expected_label}」拿去还")
 
         # The same lender item cannot be carried home twice.
         with self.assertRaises(engine.V08MatterError) as ctx:
-            self._act(T_OPEN, [{
+            self._act("2026-11-16T11:07:00+08:00", [{
                 "op": "BORROW_NEIGHBORHOOD_ITEM",
                 "source_ring": "shared_shelf",
                 "neighborhood_item_id": "paper_ruler",
-                "target_parent_id": "home_staging_corner",
             }])
         self.assertEqual(ctx.exception.reason_code, "INVALID_TARGET")
         self.assertEqual(ctx.exception.status_code, 409)
+
+        # Walk home with it, then lay it on the desk as a real act.
+        self._walk_to(
+            "home", "2026-11-16T11:10:00+08:00", "2026-11-16T11:20:00+08:00", carry=[oid]
+        )
+        placed = self._act("2026-11-16T11:21:00+08:00", [{
+            "op": "PLACE_OR_MOVE", "object_id": oid, "target_parent_id": "home_desk",
+        }])
+        self.assertEqual(placed["status"], "applied")
+        self.assertEqual(
+            self._active_objects("2026-11-16T11:21:00+08:00")[oid]["parent_id"], "home_desk"
+        )
 
         # Extension is the subject's own calm date move, never affection.
         code, envelope = view.mutate_v08_living_traces_view(
             self.root,
             {"action": "request_loan_extension", "object_id": oid, "extra_hours": 24},
             actor_side="subject",
-            now_iso=T_OPEN,
+            now_iso="2026-11-16T11:22:00+08:00",
         )
         self.assertEqual(code, 200)
         data = envelope["data"]
-        self.assertEqual(data["extension_status"], "extended")
-        self.assertEqual(data["extension_count"], 1)
+        self.assertEqual(data["extension_status"], "pending")
+        self.assertEqual(data["extension_count"], 0)
         self.assertFalse(data["affection_score_coupled"])
-        self.assertGreater(
-            datetime.fromisoformat(data["due_at"]),
-            datetime.fromisoformat(step["due_at"]),
-        )
-        self.assertEqual(self._raw_object(oid)["loan_meta"]["extension_status"], "extended")
+        self.assertEqual(data["due_at"], step["due_at"])
+        self.assertEqual(self._raw_object(oid)["loan_meta"]["extension_status"], "pending")
 
         # The partner door may not extend the subject's loan.
         code, refused = view.mutate_v08_living_traces_view(
@@ -164,8 +232,11 @@ class Ch42HandoffTest(unittest.TestCase):
         self.assertEqual(code, 403)
         self.assertFalse(refused["ok"])
 
-        # Return: the home object leaves custody, the shelf item is back on the shelf.
-        returned = self._act(T_LATER, [{
+        # Return: carry it back to the corner; only there does it leave custody.
+        self._walk_to(
+            "street_corner", T_LATER, "2026-11-16T13:07:00+08:00", carry=[oid]
+        )
+        returned = self._act("2026-11-16T13:08:00+08:00", [{
             "op": "RETURN_BORROWED_ITEM",
             "object_id": oid,
         }])
@@ -173,9 +244,10 @@ class Ch42HandoffTest(unittest.TestCase):
         self.assertEqual(back["loan_status"], "returned_received")
         self.assertTrue(back["returned_out"])
         self.assertFalse(back["shopkeeper_received"])
-        self.assertNotIn(oid, self._active_objects(T_LATER))
+        self.assertEqual(back["handover_place_id"], "street_corner")
+        self.assertNotIn(oid, self._active_objects("2026-11-16T13:08:00+08:00"))
         self.assertTrue(self._raw_object(oid)["returned_out"])
-        shelf_after = self._projection(T_LATER)["data"]["public_life"]["shared_shelf"]
+        shelf_after = self._projection("2026-11-16T13:08:00+08:00")["data"]["public_life"]["shared_shelf"]
         self.assertEqual(shelf_after["items_by_id"]["paper_ruler"]["status"], "on_shelf")
 
     # -- 2. bookstore: borrow open, return closed ------------------------
@@ -184,11 +256,11 @@ class Ch42HandoffTest(unittest.TestCase):
         books = self._projection(T_OPEN)["data"]["public_life"]["bookstore"]["books_by_id"]
         expected_title = books["book_paper_joinery"]["title"]
 
-        borrow = self._act(T_OPEN, [{
+        self._walk_to("bookstore", T_OPEN, "2026-11-16T11:12:00+08:00")
+        borrow = self._act("2026-11-16T11:13:00+08:00", [{
             "op": "BORROW_NEIGHBORHOOD_ITEM",
             "source_ring": "bookstore",
             "neighborhood_item_id": "book_paper_joinery",
-            "target_parent_id": "home_staging_corner",
             "loan_days": 7,
         }])
         step = borrow["step_results"][0]
@@ -197,12 +269,19 @@ class Ch42HandoffTest(unittest.TestCase):
         self.assertEqual(step["label_cn"], expected_title)
         self.assertEqual(step["item_kind"], "paper")
         self.assertTrue(step["paper_like"])
+        self.assertEqual(step["handover_place_id"], "bookstore")
         self.assertEqual(step["loan_meta"]["lender_label_cn"], "街角旧书店")
         self.assertEqual(step["loan_meta"]["return_target_id"], "bookstore_return_box")
         self.assertIsNotNone(step["due_at"])
 
-        # 20:30 -- the shop is closed, so the return waits in the box honestly.
-        returned = self._act(T_CLOSED, [{
+        # Home first, then out to the porch return box: 20:30, the shop is shut.
+        self._walk_to(
+            "home", "2026-11-16T11:15:00+08:00", "2026-11-16T11:30:00+08:00", carry=[oid]
+        )
+        self._walk_to(
+            "porch", T_CLOSED, "2026-11-16T20:32:00+08:00", carry=[oid]
+        )
+        returned = self._act("2026-11-16T20:33:00+08:00", [{
             "op": "RETURN_BORROWED_ITEM",
             "object_id": oid,
         }])
@@ -210,7 +289,8 @@ class Ch42HandoffTest(unittest.TestCase):
         self.assertEqual(back["loan_status"], "return_box_pending")
         self.assertFalse(back["shopkeeper_received"])
         self.assertTrue(back["returned_out"])
-        self.assertNotIn(oid, self._active_objects(T_CLOSED))
+        self.assertEqual(back["handover_place_id"], "porch")
+        self.assertNotIn(oid, self._active_objects("2026-11-16T20:33:00+08:00"))
         raw_meta = self._raw_object(oid)["loan_meta"]
         self.assertEqual(raw_meta["loan_status"], "return_box_pending")
         self.assertFalse(raw_meta["shopkeeper_received"])

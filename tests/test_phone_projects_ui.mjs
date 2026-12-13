@@ -268,3 +268,254 @@ test('入口与样式：项目 app 已注册，正文块有可读样式', () => 
   assert.deepEqual([...P.APP_ORDER].sort(),
     ['body', 'inventory', 'notes', 'reading', 'references', 'shop', 'wallet']);
 });
+
+/* ------------------------------------------------------------------ *
+ * 项目页新增的 v04 私人小项目只读区。
+ *
+ * 这里用最小 stub DOM 真的启动 app.js，点「私人项目」，让它沿页面现有
+ * request() 去读 GET /v04/elastic-play，再检查屏幕上实际出现的文本。
+ * 不连服务、不读个人角色数据、不调用模型；响应体按后端投影形状构造。
+ * ------------------------------------------------------------------ */
+
+const WALK_EXCERPT = '雨停后，站牌下的水光像一条细银线。';
+const PRIVATE_NOTE = '只属于我自己的旧手抄正文';
+
+function subjectPlayDoc() {
+  return {
+    ok: true,
+    status: 'ok',
+    data: {
+      personal_projects: [{
+        project_id: 'walk-booklet',
+        purpose_cn: '街角速写',
+        status: 'active',
+        entries: [{
+          entry_id: 'page-1',
+          entry_status: 'walk_observation',
+          shared: false,
+          source_available: true,
+          source_excerpt: WALK_EXCERPT,
+          source_kind: 'walk_observation',
+          source_route_title: '回家的散步',
+          source_stop_name: '旧书报亭',
+          source_place_id: 'place:newsstand',
+          source_journey_seq: 1,
+          source_stop_index: 0
+        }]
+      }]
+    }
+  };
+}
+
+function deletedSourcePlayDoc() {
+  return {
+    ok: true,
+    status: 'ok',
+    data: {
+      personal_projects: [{
+        project_id: 'walk-booklet',
+        purpose_cn: '街角速写',
+        entries: [{
+          entry_id: 'page-1',
+          entry_status: 'walk_observation',
+          shared: false,
+          source_available: false,
+          source_excerpt: '',
+          // 旧副本即使还躺在响应里，界面也不能拿它回填。
+          note_cn: PRIVATE_NOTE,
+          private_raw_note_cn: PRIVATE_NOTE,
+          text: PRIVATE_NOTE
+        }]
+      }]
+    }
+  };
+}
+
+function partnerPlayDoc() {
+  return {
+    ok: true,
+    status: 'ok',
+    data: {
+      personal_projects: [{
+        project_id: 'shared-page',
+        purpose_cn: '共享的一页',
+        unshared_entry_count_withheld: true,
+        entries: [{
+          entry_id: 'page-1',
+          entry_status: 'walk_observation',
+          shared: true,
+          source_available: false,
+          source_excerpt: '',
+          note_cn: '',
+          private_raw_note_cn: '',
+          raw_note_withheld: true
+        }]
+      }]
+    }
+  };
+}
+
+function makeProjectsDom(v04Doc) {
+  class StubNode {
+    constructor(tag) {
+      this.tagName = String(tag).toUpperCase();
+      this.children = [];
+      this.attributes = {};
+      this.listeners = {};
+      this.textContent = '';
+      this.className = '';
+      this.dataset = {};
+      this.disabled = false;
+      this.value = '';
+    }
+    setAttribute(name, value) { this.attributes[name] = String(value); }
+    getAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null;
+    }
+    append() { for (const node of arguments) if (node) this.children.push(node); }
+    prepend(node) { if (node) this.children.unshift(node); }
+    replaceChildren() { this.children = Array.prototype.slice.call(arguments).filter(Boolean); }
+    addEventListener(type, fn) {
+      if (!this.listeners[type]) this.listeners[type] = [];
+      this.listeners[type].push(fn);
+    }
+    removeEventListener() {}
+    focus() {}
+    findAll(predicate, out = []) {
+      for (const child of this.children) {
+        if (!child || typeof child !== 'object') continue;
+        if (predicate(child)) out.push(child);
+        if (child.findAll) child.findAll(predicate, out);
+      }
+      return out;
+    }
+    get allText() {
+      const kids = this.children.map((child) => (child && child.allText !== undefined
+        ? child.allText : String(child || '')));
+      return [String(this.textContent || ''), ...kids].join(' ');
+    }
+  }
+
+  const byId = new Map();
+  const document = {
+    readyState: 'complete',
+    hidden: false,
+    getElementById(id) {
+      if (!byId.has(id)) byId.set(id, new StubNode('div'));
+      return byId.get(id);
+    },
+    createElement(tag) { return new StubNode(tag); },
+    createElementNS(_ns, tag) { return new StubNode(tag); },
+    createTextNode(text) {
+      const node = new StubNode('#text');
+      node.textContent = String(text);
+      return node;
+    },
+    addEventListener() {}
+  };
+
+  const requests = [];
+  const sandbox = {
+    document,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    AbortController,
+    sessionStorage: {getItem: () => null, setItem() {}, removeItem() {}},
+    addEventListener() {},
+    fetch: async (url, init) => {
+      const method = (init && init.method) || 'GET';
+      const path = String(url).replace('/api/phone', '');
+      requests.push({method, path, headers: (init && init.headers) || {}});
+      let doc = null;
+      if (method === 'GET' && path === '/state') {
+        doc = {ok: true, read_only: true, instance: {name: '妹妹', subject: 'chiyo', mode: 'demo'}, apps: {}};
+      } else if (method === 'GET' && path === '/projects') {
+        doc = {
+          ok: true, status: 'applied',
+          projects: [{artifact_id: 'artifact:' + 'a'.repeat(32), title: 'Supply 的项目',
+            lifecycle: 'ACTIVE', revision: 1, updated_at: 1760000000}],
+          counts: {active: 1, archived: 0}, excluded_artifact_ids: []
+        };
+      } else if (method === 'GET' && path === '/v04/elastic-play') {
+        doc = v04Doc;
+      }
+      if (!doc) return {ok: false, status: 404, text: async () => ''};
+      return {ok: true, status: 200, text: async () => JSON.stringify(doc)};
+    }
+  };
+  return {sandbox, document, requests};
+}
+
+const settleProjects = async () => {
+  for (let i = 0; i < 16; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+};
+
+const findButtonByText = (root, text) =>
+  (root && root.findAll ? root.findAll((node) => node.tagName === 'BUTTON'
+    && node.allText.includes(text))[0] : null);
+
+async function openProjectsPage(harness) {
+  const context = vm.createContext(harness.sandbox);
+  vm.runInContext(src, context, {filename: 'components/phone/web/app.js'});
+  await settleProjects();
+  const body = harness.document.getElementById('screen-body');
+  const entry = findButtonByText(body, '私人项目');
+  assert.ok(entry, '主屏要有私人项目入口');
+  entry.listeners.click[0]({target: entry});
+  await settleProjects();
+  return body;
+}
+
+const hasCapabilityHeader = (request) =>
+  Object.keys(request.headers || {}).some((name) => /capab|authorization/i.test(name));
+
+test('（stub DOM）项目页沿现有 request 读取 /v04/elastic-play，主体手记的地点与正文可见', async () => {
+  const harness = makeProjectsDom(subjectPlayDoc());
+  const body = await openProjectsPage(harness);
+
+  assert.ok(harness.requests.some((entry) => entry.method === 'GET'
+    && entry.path === '/v04/elastic-play'), '项目页要真的请求既有 v04 只读入口');
+  assert.equal(harness.requests.some(hasCapabilityHeader), false,
+    '前端不另拼认证，也不把 capability 放进请求头');
+
+  const text = body.allText;
+  assert.ok(text.includes('Supply 的项目'), '既有 Supply 项目区照旧显示');
+  assert.ok(text.includes('街角速写'), '要显示 v04 项目标题');
+  assert.ok(text.includes('回家的散步'), '要显示手记来源（路线）');
+  assert.ok(text.includes('地点：旧书报亭'), '要显示手记到达的地点');
+  assert.ok(text.includes(WALK_EXCERPT), '要显示后端投影的 source_excerpt');
+});
+
+test('（stub DOM）来源删除后只显示扣留提示，不回填旧正文', async () => {
+  const harness = makeProjectsDom(deletedSourcePlayDoc());
+  const body = await openProjectsPage(harness);
+  const text = body.allText;
+
+  assert.ok(text.includes('不显示旧正文'), '来源不可用时要有明确的扣留提示');
+  assert.equal(text.includes(PRIVATE_NOTE), false, '不能从 note_cn / private_raw_note_cn / text 回填');
+  assert.equal(text.includes(WALK_EXCERPT), false, '没有可用正文时不留旧内容');
+  assert.ok(text.includes('Supply 的项目'), 'v04 缺正文不影响既有 Supply 项目区');
+});
+
+test('（stub DOM）伙伴投影不显示主体私密手记', async () => {
+  const harness = makeProjectsDom(partnerPlayDoc());
+  const body = await openProjectsPage(harness);
+  const text = body.allText;
+
+  assert.equal(text.includes(WALK_EXCERPT), false, '伙伴侧不显示主体路线手记正文');
+  assert.equal(text.includes(PRIVATE_NOTE), false, '伙伴侧不显示主体私密文本');
+  assert.equal(text.includes('街角速写'), false, '未共享的项目标题也不出现');
+  assert.ok(text.includes('没有共享给这一侧'), '被后端扣留的手记只显示扣留提示');
+  assert.ok(text.includes('Supply 的项目'), '伙伴侧仍能看既有 Supply 项目区');
+});
+
+test('（stub DOM）v04 请求失败不影响旧 Supply 项目区', async () => {
+  const harness = makeProjectsDom(null);
+  const body = await openProjectsPage(harness);
+  const text = body.allText;
+
+  assert.ok(text.includes('Supply 的项目'), 'v04 读不到时 Supply 项目区照常显示');
+  assert.ok(text.includes('v04 小项目这次没读到'), 'v04 的失败只写在它自己的小区域');
+});

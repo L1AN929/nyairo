@@ -435,6 +435,8 @@ def to_editor_world(
             fields["affordance_traits"] = _object_affordance_traits(obj, fields)
         if _supports_matter_profile(editor):
             fields["matter_profile"] = _object_matter_profile(obj, fields)
+        if getattr(editor, "SUPPORTS_USE_PROFILE", False) and "use_profile" in obj:
+            fields["use_profile"] = copy.deepcopy(obj["use_profile"])
         if _supports_sale_spec(editor) and obj.get("sale_spec") is not None:
             fields["sale_spec"] = copy.deepcopy(obj["sale_spec"])
         objects.append(
@@ -941,6 +943,8 @@ def import_from_editor(
                 f"对象 {editor_id}.matter_profile",
             )
         world_objects[editor_id]["matter_profile"] = new_profile
+        if "use_profile" in actual_obj:
+            world_objects[editor_id]["use_profile"] = schema.normalize_object_use_profile(actual_obj["use_profile"], editor_id)
         new_sale_spec = _edited_sale_spec(actual_obj, editor_id)
         if new_sale_spec is not None:
             world_objects[editor_id]["sale_spec"] = new_sale_spec
@@ -981,6 +985,12 @@ def import_from_editor(
                 world_obj["matter_profile"] = actual_profile
                 updates["matter_profile"] = actual_profile
         actual_sale = _edited_sale_spec(actual_obj, editor_id)
+        if getattr(editor, "SUPPORTS_USE_PROFILE", False) and actual_obj.get("use_profile") != expected_obj.get("use_profile"):
+            if "use_profile" in actual_obj:
+                world_obj["use_profile"] = schema.normalize_object_use_profile(actual_obj["use_profile"], editor_id)
+            else:
+                world_obj.pop("use_profile", None)
+            updates["use_profile"] = copy.deepcopy(world_obj.get("use_profile"))
         if actual_sale is not None:
             expected_sale = expected_obj.get("sale_spec")
             if actual_sale != expected_sale:

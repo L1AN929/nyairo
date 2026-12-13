@@ -492,6 +492,12 @@ class AutonomousLifeRunner:
                                  else [])
         block["selected_candidate_ref"] = (str(out["selected_candidate_ref"])
                                            if out.get("selected_candidate_ref") else None)
+        # v0.8: the bridge's own settlement report travels with the wake (the post-tick
+        # feedback reader already looks for it here).  A round that never produced one
+        # keeps exactly the old shape.
+        daily = out.get("v02_v03_daily")
+        if isinstance(daily, Mapping) and daily:
+            block["v02_v03_daily"] = dict(daily)
         #: v0.4 day-life: the writer's legal ``no_change`` rides along as its own structured block
         #: (reason/enum + two booleans only), so "decided CONTINUE; execution produced no new
         #: version" is readable in this same record instead of only as a bare NO_ACTION outcome.

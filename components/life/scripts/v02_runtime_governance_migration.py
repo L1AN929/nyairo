@@ -3768,87 +3768,97 @@ def apply_runtime_migration_mutation(
         carrier_prev_model_id: Optional[str] = None
         carrier_new_model_id: Optional[str] = None
 
-        if action == "export_suitcase":
-            exp_bundle, exp_summary = _apply_export_suitcase(
-                root, state=state, payload=payload, now_iso=resolved_iso
-            )
-            extra_projection_fields["suitcase_bundle"] = exp_bundle
-            extra_projection_fields["summary"] = exp_summary
-            extra_projection_fields["migration_loss_manifest"] = copy.deepcopy(
-                exp_summary["migration_loss_manifest"]
-            )
-        elif action == "import_suitcase":
-            imp_receipt = _apply_import_suitcase(
-                root, state=state, payload=payload, now_iso=resolved_iso
-            )
-            extra_projection_fields["import_receipt"] = imp_receipt
-            extra_projection_fields["migration_loss_manifest"] = copy.deepcopy(
-                imp_receipt["migration_loss_manifest"]
-            )
-        elif action == "reconcile_backup_restore":
-            rec_receipt = _apply_reconcile_backup_restore_vc_barrier(
-                root,
-                external_watermark_seal=payload.get("external_watermark_seal"),
-                now_iso=resolved_iso,
-            )
-            extra_projection_fields["vc_reconcile_receipt"] = rec_receipt
-        else:
-            if action == "record_carrier_check":
-                prev_fp_before = (
-                    (state.get("carrier_migration") or {}).get("carrier_fingerprint")
-                    or DEFAULT_CARRIER_FINGERPRINT
+        import_rollbacks: list[Callable[[], None]] = []
+        try:
+            if action == "export_suitcase":
+                exp_bundle, exp_summary = _apply_export_suitcase(
+                    root, state=state, payload=payload, now_iso=resolved_iso
                 )
-                carrier_prev_model_id = str(prev_fp_before.get("model_id") or "")
-            state_receipt = _run_state_only_action(
-                root,
-                state=state,
-                action=action,
-                payload=payload,
-                now_dt=now_dt,
-                now_iso=resolved_iso,
-                actor_side=actor_side,
-            )
-            if isinstance(state_receipt, Mapping):
-                extra_projection_fields["action_receipt"] = copy.deepcopy(dict(state_receipt))
-            if action == "record_carrier_check":
-                new_fp_after = (state.get("carrier_migration") or {}).get("carrier_fingerprint") or {}
-                carrier_new_model_id = str(new_fp_after.get("model_id") or "")
+                extra_projection_fields["suitcase_bundle"] = exp_bundle
+                extra_projection_fields["summary"] = exp_summary
+                extra_projection_fields["migration_loss_manifest"] = copy.deepcopy(
+                    exp_summary["migration_loss_manifest"]
+                )
+            elif action == "import_suitcase":
+                imp_receipt = _apply_import_suitcase(
+                    root,
+                    state=state,
+                    payload=payload,
+                    now_iso=resolved_iso,
+                    rollback_out=import_rollbacks,
+                )
+                extra_projection_fields["import_receipt"] = imp_receipt
+                extra_projection_fields["migration_loss_manifest"] = copy.deepcopy(
+                    imp_receipt["migration_loss_manifest"]
+                )
+            elif action == "reconcile_backup_restore":
+                rec_receipt = _apply_reconcile_backup_restore_vc_barrier(
+                    root,
+                    external_watermark_seal=payload.get("external_watermark_seal"),
+                    now_iso=resolved_iso,
+                )
+                extra_projection_fields["vc_reconcile_receipt"] = rec_receipt
+            else:
+                if action == "record_carrier_check":
+                    prev_fp_before = (
+                        (state.get("carrier_migration") or {}).get("carrier_fingerprint")
+                        or DEFAULT_CARRIER_FINGERPRINT
+                    )
+                    carrier_prev_model_id = str(prev_fp_before.get("model_id") or "")
+                state_receipt = _run_state_only_action(
+                    root,
+                    state=state,
+                    action=action,
+                    payload=payload,
+                    now_dt=now_dt,
+                    now_iso=resolved_iso,
+                    actor_side=actor_side,
+                )
+                if isinstance(state_receipt, Mapping):
+                    extra_projection_fields["action_receipt"] = copy.deepcopy(dict(state_receipt))
+                if action == "record_carrier_check":
+                    new_fp_after = (state.get("carrier_migration") or {}).get("carrier_fingerprint") or {}
+                    carrier_new_model_id = str(new_fp_after.get("model_id") or "")
 
-        state["revision"] = int(state.get("revision") or 0) + 1
-        state["updated_at"] = resolved_iso
+            state["revision"] = int(state.get("revision") or 0) + 1
+            state["updated_at"] = resolved_iso
 
-        if op_key is not None:
-            ledger_entry: dict[str, Any] = {
-                "action": action,
-                "actor_side": actor_side,
-                "payload_sha256": payload_fp,
-                "recorded_at": resolved_iso,
-                "revision": state["revision"],
-            }
-            if "import_receipt" in extra_projection_fields:
-                ledger_entry["response_extra"] = {
-                    "import_receipt": copy.deepcopy(extra_projection_fields["import_receipt"]),
-                    "migration_loss_manifest": copy.deepcopy(
-                        extra_projection_fields["migration_loss_manifest"]
-                    ),
+            if op_key is not None:
+                ledger_entry: dict[str, Any] = {
+                    "action": action,
+                    "actor_side": actor_side,
+                    "payload_sha256": payload_fp,
+                    "recorded_at": resolved_iso,
+                    "revision": state["revision"],
                 }
-            elif "vc_reconcile_receipt" in extra_projection_fields:
-                ledger_entry["response_extra"] = {
-                    "vc_reconcile_receipt": copy.deepcopy(
-                        extra_projection_fields["vc_reconcile_receipt"]
-                    ),
-                }
-            elif "action_receipt" in extra_projection_fields:
-                ledger_entry["response_extra"] = {
-                    "action_receipt": copy.deepcopy(extra_projection_fields["action_receipt"]),
-                }
-            ledger[op_key] = ledger_entry
-            if len(ledger) > MAX_OPERATION_LEDGER:
-                oldest_keys = list(ledger.keys())[: len(ledger) - MAX_OPERATION_LEDGER]
-                for ok_del in oldest_keys:
-                    ledger.pop(ok_del, None)
+                if "import_receipt" in extra_projection_fields:
+                    ledger_entry["response_extra"] = {
+                        "import_receipt": copy.deepcopy(extra_projection_fields["import_receipt"]),
+                        "migration_loss_manifest": copy.deepcopy(
+                            extra_projection_fields["migration_loss_manifest"]
+                        ),
+                    }
+                elif "vc_reconcile_receipt" in extra_projection_fields:
+                    ledger_entry["response_extra"] = {
+                        "vc_reconcile_receipt": copy.deepcopy(
+                            extra_projection_fields["vc_reconcile_receipt"]
+                        ),
+                    }
+                elif "action_receipt" in extra_projection_fields:
+                    ledger_entry["response_extra"] = {
+                        "action_receipt": copy.deepcopy(extra_projection_fields["action_receipt"]),
+                    }
+                ledger[op_key] = ledger_entry
+                if len(ledger) > MAX_OPERATION_LEDGER:
+                    oldest_keys = list(ledger.keys())[: len(ledger) - MAX_OPERATION_LEDGER]
+                    for ok_del in oldest_keys:
+                        ledger.pop(ok_del, None)
 
-        _save_state_atomic(root, state)
+            _save_state_atomic(root, state)
+        except Exception:
+            for rb_fn in reversed(import_rollbacks):
+                rb_fn()
+            raise
 
     if (
         action == "record_carrier_check"
@@ -7458,6 +7468,7 @@ def _apply_import_suitcase(
     payload: Mapping[str, Any],
     now_iso: str,
     dry_run: bool = False,
+    rollback_out: Optional[list[Callable[[], None]]] = None,
 ) -> dict[str, Any]:
     raw_bundle = payload.get("bundle")
     validated_slice_names, validated_world_names, validated_wp_names = (
@@ -7536,6 +7547,32 @@ def _apply_import_suitcase(
 
     if merged_tombstones:
         _assert_not_symlink_chain(day_root, (STATE_DIRNAME, "v02_recall_projection.json"), label="phone/v02_recall_projection.json")
+    _assert_not_symlink_chain(day_root, ("memory", "v02_recall_projection_state.json"), label="memory/v02_recall_projection_state.json")
+    if is_cross_world_relocation:
+        _assert_not_symlink_chain(day_root, ("world", "v08_matter_space.json"), label="world/v08_matter_space.json")
+
+    raw_legacy_delivery = raw_bundle.get("legacy_delivery_records")
+    migrated_delivery_records: list[dict[str, Any]] = []
+    if raw_legacy_delivery is not None:
+        if isinstance(raw_legacy_delivery, (str, bytes)) or not isinstance(raw_legacy_delivery, Sequence):
+            raise V02ValidationError("INVALID_FIELDS", "bundle.legacy_delivery_records must be a JSON array")
+        for rec in raw_legacy_delivery:
+            if not isinstance(rec, Mapping):
+                raise V02ValidationError("INVALID_FIELDS", "Each legacy_delivery_records item must be an object")
+            msg_id = str(rec.get("msg_id") or "").strip()
+            src_ver = str(rec.get("meaning_version") or "unknown").strip() or "unknown"
+            raw_status = str(rec.get("status") or "UNKNOWN").strip().upper() or "UNKNOWN"
+            verified_read = (src_ver == "delivery.v2" and bool(rec.get("verified_read_receipt")))
+            downgraded_status = raw_status if verified_read else "UNKNOWN"
+            migrated_delivery_records.append({
+                "msg_id": msg_id,
+                "source_meaning_version": src_ver,
+                "original_status": raw_status,
+                "downgraded_status": downgraded_status,
+                "treated_as_read": bool(verified_read),
+                "meaning_downgraded": not verified_read,
+                "migrated_at": now_iso,
+            })
 
     if dry_run:
         return {}
@@ -7620,355 +7657,424 @@ def _apply_import_suitcase(
         base_rp["updated_at"] = now_iso
         slices_to_write["v02_recall_projection.json"] = base_rp
 
-    restored_slices: list[str] = []
-    for sname in SUITCASE_ALLOWED_SLICE_FILES:
-        if sname in slices_to_write:
-            _atomic_write_json_doc(phone_dir / sname, slices_to_write[sname])
-            for mirror_rel in _SUITCASE_CANONICAL_RESTORE_MIRRORS.get(sname, ()):
-                _atomic_write_json_doc(day_root.joinpath(*mirror_rel), slices_to_write[sname])
-            restored_slices.append(sname)
-        elif all_tombstone_ids or vc_digests:
-            # Scrub any existing allowlisted phone slice and its canonical companion on disk
-            _scrub_existing_json_file_if_present(
-                day_root, (STATE_DIRNAME, sname), all_tombstone_ids, vc_sealed_digests=vc_digests
-            )
-            for comp_rel in _SUITCASE_CANONICAL_RESTORE_MIRRORS.get(sname, ()):
-                _scrub_existing_json_file_if_present(
-                    day_root, comp_rel, all_tombstone_ids, vc_sealed_digests=vc_digests
-                )
-            for comp_rel in _SUITCASE_COMPANION_FALLBACKS.get(sname, ()):
-                _scrub_existing_json_file_if_present(
-                    day_root, comp_rel, all_tombstone_ids, vc_sealed_digests=vc_digests
-                )
+    candidate_backup_paths: list[Path] = []
+    seen_backup_paths: set[Path] = set()
 
+    def _register_backup_target(p: Path) -> None:
+        if p not in seen_backup_paths:
+            seen_backup_paths.add(p)
+            candidate_backup_paths.append(p)
+
+    for sname in SUITCASE_ALLOWED_SLICE_FILES:
+        _register_backup_target(phone_dir / sname)
+        for mirror_rel in _SUITCASE_CANONICAL_RESTORE_MIRRORS.get(sname, ()):
+            _register_backup_target(day_root.joinpath(*mirror_rel))
+        for comp_rel in _SUITCASE_COMPANION_FALLBACKS.get(sname, ()):
+            _register_backup_target(day_root.joinpath(*comp_rel))
+    _register_backup_target(phone_dir / "character_pack_state.json")
+    _register_backup_target(phone_dir / "autonomy_rhythm.json")
+    _register_backup_target(phone_dir / "dietary_rules.json")
+    for wname in SUITCASE_ALLOWED_WORLD_FILES:
+        _register_backup_target(world_dir / wname)
+        for w_rel in _WORLD_SLICE_READ_CANDIDATES.get(wname, (("world", wname),)):
+            _register_backup_target(day_root.joinpath(*w_rel))
+    _register_backup_target(world_dir / "v08_microzone_state.json")
+    _register_backup_target(phone_dir / "v08_living_traces.json")
+    _register_backup_target(world_dir / "v05_home_craft.json")
+    _register_backup_target(world_dir / "v08_matter_space.json")
+    for pname in SUITCASE_ALLOWED_WORLD_PACKAGE_FILES:
+        _register_backup_target(wp_dir / pname)
+    _register_backup_target(day_root / "life" / "move_history.json")
+    _register_backup_target(day_root / "memory" / "v02_recall_projection_state.json")
+
+    pre_write_file_backups: dict[Path, Optional[bytes]] = {}
+    for target_p in candidate_backup_paths:
+        if target_p.is_file() and not target_p.is_symlink():
+            pre_write_file_backups[target_p] = target_p.read_bytes()
+        elif not target_p.exists() and not target_p.is_symlink():
+            pre_write_file_backups[target_p] = None
+
+    pre_existing_dirs = {
+        d: d.exists()
+        for d in (phone_dir, world_dir, wp_dir, day_root / "life", day_root / "memory")
+    }
+
+    restored_slices: list[str] = []
     restored_world_slices: list[str] = []
     restored_world_package_files: list[str] = []
     moving_carton_id: Optional[str] = None
     moving_carton_items_count = 0
     archived_old_town_id: Optional[str] = None
+    restored_char_pack = False
 
-    if not is_cross_world_relocation:
-        for wname in SUITCASE_ALLOWED_WORLD_FILES:
-            if wname in world_slices_to_write:
-                wdoc = world_slices_to_write[wname]
-                _atomic_write_json_doc(world_dir / wname, wdoc)
-                if wname == "v08_microzone_ecology.json":
-                    _atomic_write_json_doc(world_dir / "v08_microzone_state.json", wdoc)
-                elif (
-                    wname == "v08_open_affordance.json"
-                    and str(wdoc.get("schema_version") or "") == "world.v08.open_affordance.v1"
-                ):
-                    _atomic_write_json_doc(phone_dir / "v08_living_traces.json", wdoc)
-                restored_world_slices.append(wname)
+    def _rollback_import_writes() -> None:
+        for orig_p, orig_bytes in pre_write_file_backups.items():
+            try:
+                if orig_p.is_symlink():
+                    continue
+                if orig_bytes is None:
+                    if orig_p.is_file():
+                        orig_p.unlink()
+                else:
+                    orig_p.parent.mkdir(parents=True, exist_ok=True)
+                    orig_p.write_bytes(orig_bytes)
+            except OSError:
+                pass
+        for created_d, existed in pre_existing_dirs.items():
+            if not existed and created_d.is_dir() and not created_d.is_symlink():
+                try:
+                    if not any(created_d.iterdir()):
+                        created_d.rmdir()
+                except OSError:
+                    pass
+
+    try:
+        for sname in SUITCASE_ALLOWED_SLICE_FILES:
+            if sname in slices_to_write:
+                _atomic_write_json_doc(phone_dir / sname, slices_to_write[sname])
+                for mirror_rel in _SUITCASE_CANONICAL_RESTORE_MIRRORS.get(sname, ()):
+                    _atomic_write_json_doc(day_root.joinpath(*mirror_rel), slices_to_write[sname])
+                restored_slices.append(sname)
             elif all_tombstone_ids or vc_digests:
-                for w_rel in _WORLD_SLICE_READ_CANDIDATES.get(wname, (("world", wname),)):
+                # Scrub any existing allowlisted phone slice and its canonical companion on disk
+                _scrub_existing_json_file_if_present(
+                    day_root, (STATE_DIRNAME, sname), all_tombstone_ids, vc_sealed_digests=vc_digests
+                )
+                for comp_rel in _SUITCASE_CANONICAL_RESTORE_MIRRORS.get(sname, ()):
                     _scrub_existing_json_file_if_present(
-                        day_root, w_rel, all_tombstone_ids, vc_sealed_digests=vc_digests
+                        day_root, comp_rel, all_tombstone_ids, vc_sealed_digests=vc_digests
+                    )
+                for comp_rel in _SUITCASE_COMPANION_FALLBACKS.get(sname, ()):
+                    _scrub_existing_json_file_if_present(
+                        day_root, comp_rel, all_tombstone_ids, vc_sealed_digests=vc_digests
                     )
 
-        for pname in SUITCASE_ALLOWED_WORLD_PACKAGE_FILES:
-            if pname in wp_files_to_write:
-                _atomic_write_json_any(wp_dir / pname, wp_files_to_write[pname])
-                restored_world_package_files.append(pname)
-            elif all_tombstone_ids or vc_digests:
-                _scrub_existing_json_file_if_present(
-                    day_root,
-                    ("world-package", pname),
-                    all_tombstone_ids,
-                    allow_list_root=True,
-                    vc_sealed_digests=vc_digests,
-                )
-    else:
-        # Ch.106 3-Tier Cross-World Relocation
-        # Enforce tombstones without overwriting destination town terrain or new world-package map!
-        if all_tombstone_ids or vc_digests:
+        if not is_cross_world_relocation:
             for wname in SUITCASE_ALLOWED_WORLD_FILES:
-                for w_rel in _WORLD_SLICE_READ_CANDIDATES.get(wname, (("world", wname),)):
-                    _scrub_existing_json_file_if_present(
-                        day_root, w_rel, all_tombstone_ids, vc_sealed_digests=vc_digests
-                    )
-            for pname in SUITCASE_ALLOWED_WORLD_PACKAGE_FILES:
-                _scrub_existing_json_file_if_present(
-                    day_root,
-                    ("world-package", pname),
-                    all_tombstone_ids,
-                    allow_list_root=True,
-                    vc_sealed_digests=vc_digests,
-                )
-
-        # Tier 1: Person-bound locks & dietary & reading progress
-        pbl_raw = raw_bundle.get("person_bound_layer")
-        pbl = _sanitize_suitcase_tree(
-            pbl_raw if isinstance(pbl_raw, Mapping) else {},
-            source_label="import/person_bound_layer",
-            stripped_bindings=dummy_stripped,
-        )
-        if not isinstance(pbl, Mapping):
-            pbl = {}
-        incoming_locks = list(pbl.get("refused_firm_locks") or raw_bundle.get("refused_firm_locks") or [])
-        if incoming_locks:
-            ar_path = phone_dir / "autonomy_rhythm.json"
-            existing_ar = _read_nonsymlink_json_readonly(day_root, STATE_DIRNAME, "autonomy_rhythm.json")
-            ar_doc = copy.deepcopy(dict(existing_ar)) if isinstance(existing_ar, Mapping) else {
-                "schema_version": 1,
-                "active_locks": [],
-            }
-            cur_locks = [dict(lk) for lk in (ar_doc.get("active_locks") or []) if isinstance(lk, Mapping)]
-            cur_lock_ids = {str(lk.get("lock_id") or "") for lk in cur_locks if str(lk.get("lock_id") or "")}
-            for lk in incoming_locks:
-                if not isinstance(lk, Mapping):
-                    continue
-                clean_lk = _scrub_tombstoned_ids_from_tree(
-                    dict(lk), all_tombstone_ids, vc_sealed_digests=vc_digests
-                )
-                if not isinstance(clean_lk, dict):
-                    continue
-                lid = str(clean_lk.get("lock_id") or "")
-                if lid and lid in cur_lock_ids:
-                    continue
-                if lid:
-                    cur_lock_ids.add(lid)
-                cur_locks.append(clean_lk)
-            ar_doc["active_locks"] = cur_locks
-            _atomic_write_json_doc(ar_path, ar_doc)
-
-        incoming_diet = pbl.get("dietary_boundaries") or raw_bundle.get("dietary_boundaries")
-        if isinstance(incoming_diet, Mapping) and incoming_diet:
-            diet_path = phone_dir / "dietary_rules.json"
-            existing_diet = _read_nonsymlink_json_readonly(day_root, STATE_DIRNAME, "dietary_rules.json")
-            diet_doc = copy.deepcopy(dict(existing_diet)) if isinstance(existing_diet, Mapping) else {}
-            diet_doc.update(_sanitize_suitcase_tree(
-                dict(incoming_diet),
-                source_label="import/dietary_boundaries",
-                stripped_bindings=dummy_stripped,
-            ))
-            _atomic_write_json_doc(diet_path, diet_doc)
-
-        # Tier 2: Pack shared keepsakes & patina into <dst_root>/world/v05_home_craft.json moving_carton (entryway)
-        carton_items: list[dict[str, str]] = []
-        seen_carton_labels: set[str] = set()
-
-        def _append_carton_candidate(label: Any, note: Any, oid: Any = "", parent_id: Any = "") -> None:
-            lab = str(label or "").strip()
-            if not lab or lab in seen_carton_labels:
-                return
-            oid_s = str(oid or "").strip()
-            pid_s = str(parent_id or "").strip()
-            if (oid_s and (oid_s in all_tombstone_ids or _is_under_private_drawer(oid_s, {}))) or (
-                pid_s and _is_under_private_drawer(pid_s, {})
-            ):
-                return
-            if vc_digests and ((oid_s and compute_vc_item_digest(oid_s) in vc_digests) or compute_vc_item_digest(lab) in vc_digests):
-                return
-            seen_carton_labels.add(lab)
-            note_s = str(note or "随身从旧镇带来的珍藏旧物").strip() or "随身从旧镇带来的珍藏旧物"
-            carton_items.append({
-                "label_cn": lab[:80],
-                "keepsake_note_cn": note_s[:160],
-            })
-
-        for cand_source in (
-            raw_bundle.get("treasured_keepsakes_layer"),
-            raw_bundle.get("treasured_keepsakes"),
-        ):
-            if isinstance(cand_source, list):
-                for elem in cand_source:
-                    if isinstance(elem, str):
-                        _append_carton_candidate(elem, "旧居珍藏搬迁物件")
-                    elif isinstance(elem, Mapping):
-                        if _is_under_private_drawer(str(elem.get("object_id") or ""), {}):
-                            continue
-                        _append_carton_candidate(
-                            elem.get("label_cn") or elem.get("name") or elem.get("title") or elem.get("object_id"),
-                            elem.get("keepsake_note_cn") or elem.get("note_cn") or elem.get("finished_note"),
-                            elem.get("object_id") or "",
-                            elem.get("parent_id") or "",
+                if wname in world_slices_to_write:
+                    wdoc = world_slices_to_write[wname]
+                    _atomic_write_json_doc(world_dir / wname, wdoc)
+                    if wname == "v08_microzone_ecology.json":
+                        _atomic_write_json_doc(world_dir / "v08_microzone_state.json", wdoc)
+                    elif (
+                        wname == "v08_open_affordance.json"
+                        and str(wdoc.get("schema_version") or "") == "world.v08.open_affordance.v1"
+                    ):
+                        _atomic_write_json_doc(phone_dir / "v08_living_traces.json", wdoc)
+                    restored_world_slices.append(wname)
+                elif all_tombstone_ids or vc_digests:
+                    for w_rel in _WORLD_SLICE_READ_CANDIDATES.get(wname, (("world", wname),)):
+                        _scrub_existing_json_file_if_present(
+                            day_root, w_rel, all_tombstone_ids, vc_sealed_digests=vc_digests
                         )
 
-        ms_raw_src = raw_world_slices.get("v08_matter_space.json")
-        raw_mobjs = ms_raw_src.get("matter_objects") if isinstance(ms_raw_src, Mapping) else None
-        ms_sanitized = world_slices_to_write.get("v08_matter_space.json")
-        if isinstance(ms_sanitized, Mapping) and isinstance(ms_sanitized.get("matter_objects"), Mapping):
-            mobjs = ms_sanitized["matter_objects"]
-            check_map = raw_mobjs if isinstance(raw_mobjs, Mapping) else mobjs
-            for oid, obj in sorted(mobjs.items()):
-                if not isinstance(obj, Mapping):
-                    continue
-                if _is_under_private_drawer(str(oid), check_map):
-                    continue
-                _append_carton_candidate(
-                    obj.get("label_cn") or obj.get("name") or oid,
-                    obj.get("note_cn") or "搬进新家玄关纸箱的旧屋器物",
-                    oid,
-                )
+            for pname in SUITCASE_ALLOWED_WORLD_PACKAGE_FILES:
+                if pname in wp_files_to_write:
+                    _atomic_write_json_any(wp_dir / pname, wp_files_to_write[pname])
+                    restored_world_package_files.append(pname)
+                elif all_tombstone_ids or vc_digests:
+                    _scrub_existing_json_file_if_present(
+                        day_root,
+                        ("world-package", pname),
+                        all_tombstone_ids,
+                        allow_list_root=True,
+                        vc_sealed_digests=vc_digests,
+                    )
+        else:
+            # Ch.106 3-Tier Cross-World Relocation
+            # Enforce tombstones without overwriting destination town terrain or new world-package map!
+            if all_tombstone_ids or vc_digests:
+                for wname in SUITCASE_ALLOWED_WORLD_FILES:
+                    for w_rel in _WORLD_SLICE_READ_CANDIDATES.get(wname, (("world", wname),)):
+                        _scrub_existing_json_file_if_present(
+                            day_root, w_rel, all_tombstone_ids, vc_sealed_digests=vc_digests
+                        )
+                for pname in SUITCASE_ALLOWED_WORLD_PACKAGE_FILES:
+                    _scrub_existing_json_file_if_present(
+                        day_root,
+                        ("world-package", pname),
+                        all_tombstone_ids,
+                        allow_list_root=True,
+                        vc_sealed_digests=vc_digests,
+                    )
 
-        gl_doc = slices_to_write.get("longterm_gifts_lantern.json")
-        if isinstance(gl_doc, Mapping):
-            for gift in (gl_doc.get("shared_gifts") or []):
-                if isinstance(gift, Mapping):
+            # Tier 1: Person-bound locks & dietary & reading progress
+            pbl_raw = raw_bundle.get("person_bound_layer")
+            pbl = _sanitize_suitcase_tree(
+                pbl_raw if isinstance(pbl_raw, Mapping) else {},
+                source_label="import/person_bound_layer",
+                stripped_bindings=dummy_stripped,
+            )
+            if not isinstance(pbl, Mapping):
+                pbl = {}
+            incoming_locks = list(pbl.get("refused_firm_locks") or raw_bundle.get("refused_firm_locks") or [])
+            if incoming_locks:
+                ar_path = phone_dir / "autonomy_rhythm.json"
+                existing_ar = _read_nonsymlink_json_readonly(day_root, STATE_DIRNAME, "autonomy_rhythm.json")
+                ar_doc = copy.deepcopy(dict(existing_ar)) if isinstance(existing_ar, Mapping) else {
+                    "schema_version": 1,
+                    "active_locks": [],
+                }
+                cur_locks = [dict(lk) for lk in (ar_doc.get("active_locks") or []) if isinstance(lk, Mapping)]
+                cur_lock_ids = {str(lk.get("lock_id") or "") for lk in cur_locks if str(lk.get("lock_id") or "")}
+                for lk in incoming_locks:
+                    if not isinstance(lk, Mapping):
+                        continue
+                    clean_lk = _scrub_tombstoned_ids_from_tree(
+                        dict(lk), all_tombstone_ids, vc_sealed_digests=vc_digests
+                    )
+                    if not isinstance(clean_lk, dict):
+                        continue
+                    lid = str(clean_lk.get("lock_id") or "")
+                    if lid and lid in cur_lock_ids:
+                        continue
+                    if lid:
+                        cur_lock_ids.add(lid)
+                    cur_locks.append(clean_lk)
+                ar_doc["active_locks"] = cur_locks
+                _atomic_write_json_doc(ar_path, ar_doc)
+
+            incoming_diet = pbl.get("dietary_boundaries") or raw_bundle.get("dietary_boundaries")
+            if isinstance(incoming_diet, Mapping) and incoming_diet:
+                diet_path = phone_dir / "dietary_rules.json"
+                existing_diet = _read_nonsymlink_json_readonly(day_root, STATE_DIRNAME, "dietary_rules.json")
+                diet_doc = copy.deepcopy(dict(existing_diet)) if isinstance(existing_diet, Mapping) else {}
+                diet_doc.update(_sanitize_suitcase_tree(
+                    dict(incoming_diet),
+                    source_label="import/dietary_boundaries",
+                    stripped_bindings=dummy_stripped,
+                ))
+                _atomic_write_json_doc(diet_path, diet_doc)
+
+            # Tier 2: Pack shared keepsakes & patina into <dst_root>/world/v05_home_craft.json moving_carton (entryway)
+            carton_items: list[dict[str, str]] = []
+            seen_carton_labels: set[str] = set()
+
+            def _append_carton_candidate(label: Any, note: Any, oid: Any = "", parent_id: Any = "") -> None:
+                lab = str(label or "").strip()
+                if not lab or lab in seen_carton_labels:
+                    return
+                oid_s = str(oid or "").strip()
+                pid_s = str(parent_id or "").strip()
+                if (oid_s and (oid_s in all_tombstone_ids or _is_under_private_drawer(oid_s, {}))) or (
+                    pid_s and _is_under_private_drawer(pid_s, {})
+                ):
+                    return
+                if vc_digests and ((oid_s and compute_vc_item_digest(oid_s) in vc_digests) or compute_vc_item_digest(lab) in vc_digests):
+                    return
+                seen_carton_labels.add(lab)
+                note_s = str(note or "随身从旧镇带来的珍藏旧物").strip() or "随身从旧镇带来的珍藏旧物"
+                carton_items.append({
+                    "label_cn": lab[:80],
+                    "keepsake_note_cn": note_s[:160],
+                })
+
+            for cand_source in (
+                raw_bundle.get("treasured_keepsakes_layer"),
+                raw_bundle.get("treasured_keepsakes"),
+            ):
+                if isinstance(cand_source, list):
+                    for elem in cand_source:
+                        if isinstance(elem, str):
+                            _append_carton_candidate(elem, "旧居珍藏搬迁物件")
+                        elif isinstance(elem, Mapping):
+                            if _is_under_private_drawer(str(elem.get("object_id") or ""), {}):
+                                continue
+                            _append_carton_candidate(
+                                elem.get("label_cn") or elem.get("name") or elem.get("title") or elem.get("object_id"),
+                                elem.get("keepsake_note_cn") or elem.get("note_cn") or elem.get("finished_note"),
+                                elem.get("object_id") or "",
+                                elem.get("parent_id") or "",
+                            )
+
+            ms_raw_src = raw_world_slices.get("v08_matter_space.json")
+            raw_mobjs = ms_raw_src.get("matter_objects") if isinstance(ms_raw_src, Mapping) else None
+            ms_sanitized = world_slices_to_write.get("v08_matter_space.json")
+            if isinstance(ms_sanitized, Mapping) and isinstance(ms_sanitized.get("matter_objects"), Mapping):
+                mobjs = ms_sanitized["matter_objects"]
+                check_map = raw_mobjs if isinstance(raw_mobjs, Mapping) else mobjs
+                for oid, obj in sorted(mobjs.items()):
+                    if not isinstance(obj, Mapping):
+                        continue
+                    if _is_under_private_drawer(str(oid), check_map):
+                        continue
                     _append_carton_candidate(
-                        gift.get("title"),
-                        gift.get("finished_note") or gift.get("draft_seed_note"),
-                        gift.get("gift_id") or "",
+                        obj.get("label_cn") or obj.get("name") or oid,
+                        obj.get("note_cn") or "搬进新家玄关纸箱的旧屋器物",
+                        oid,
                     )
 
-        # Also include non-private object_patina keepsakes from bundle or pre-relocation home_craft
-        for hc_cand_doc in (
-            raw_bundle.get("home_craft") if isinstance(raw_bundle.get("home_craft"), Mapping) else None,
-            (raw_bundle.get("town_terrain_snapshot") or {}).get("home_craft")
-            if isinstance(raw_bundle.get("town_terrain_snapshot"), Mapping)
-            else None,
-            _read_nonsymlink_json_readonly(day_root, "world", "v05_home_craft.json"),
-        ):
-            if not isinstance(hc_cand_doc, Mapping):
-                continue
-            patina_list = [r for r in (hc_cand_doc.get("object_patina") or []) if isinstance(r, Mapping)]
-            patina_list.sort(
-                key=lambda r: (
-                    0
-                    if (
-                        bool(r.get("patina_notes"))
-                        or str(r.get("object_id") or "").startswith("keepsake_")
-                    )
-                    else 1
-                )
-            )
-            for pobj in patina_list:
-                if bool(pobj.get("private")) or str(pobj.get("visibility") or "shared").lower() == "private":
-                    continue
-                pmz = str(pobj.get("micro_zone") or "").lower()
-                if pmz in ("private_drawer", "subject_private_drawer"):
-                    continue
-                poid = str(pobj.get("object_id") or "")
-                plabel = pobj.get("name_cn") or pobj.get("label_cn") or pobj.get("name") or poid
-                pnotes = pobj.get("patina_notes")
-                latest_pn = (
-                    str(pnotes[-1].get("note_cn") or "").strip()
-                    if isinstance(pnotes, list) and pnotes and isinstance(pnotes[-1], Mapping)
-                    else ""
-                )
-                pnote = (
-                    pobj.get("keepsake_note_cn")
-                    or pobj.get("patina_note_cn")
-                    or pobj.get("note_cn")
-                    or latest_pn
-                    or pobj.get("origin_cn")
-                    or "带着旧日包浆的器物"
-                )
-                _append_carton_candidate(plabel, pnote, poid, pmz)
+            gl_doc = slices_to_write.get("longterm_gifts_lantern.json")
+            if isinstance(gl_doc, Mapping):
+                for gift in (gl_doc.get("shared_gifts") or []):
+                    if isinstance(gift, Mapping):
+                        _append_carton_candidate(
+                            gift.get("title"),
+                            gift.get("finished_note") or gift.get("draft_seed_note"),
+                            gift.get("gift_id") or "",
+                        )
 
-        if carton_items:
-            try:
-                from components.world.scripts import v05_home_craft_engine as _hc_engine
-            except ImportError:
-                import v05_home_craft_engine as _hc_engine  # type: ignore[no-redef]
-            bounded_carton_items = carton_items[:12]
-            origin_town_label = source_town_name or source_world_id or "旧小镇"
-            pack_res = _hc_engine.pack_moving_carton(
-                day_root,
-                origin_town_cn=origin_town_label,
-                items=bounded_carton_items,
-                author_side="partner",
-                now_iso=now_iso,
-            )
-            packed_carton = pack_res.get("carton") if isinstance(pack_res, Mapping) else None
-            moving_carton_id = str(packed_carton.get("carton_id") or "") if isinstance(packed_carton, Mapping) else None
-            moving_carton_items_count = len(packed_carton.get("items") or []) if isinstance(packed_carton, Mapping) else len(bounded_carton_items)
-            hc_path = world_dir / "v05_home_craft.json"
-            hc_doc = _read_nonsymlink_json_readonly(day_root, "world", "v05_home_craft.json")
-            if isinstance(hc_doc, Mapping):
-                hc_mut = copy.deepcopy(dict(hc_doc))
-                mc_sec = hc_mut.get("moving_carton")
-                if isinstance(mc_sec, dict):
-                    mc_sec["micro_zone"] = "entryway"
-                    mc_sec["location"] = "entryway"
-                    for c in (mc_sec.get("cartons") or []):
-                        if isinstance(c, dict) and (not moving_carton_id or c.get("carton_id") == moving_carton_id):
-                            c["micro_zone"] = "entryway"
-                            c["location"] = "entryway"
-                            c["status"] = "UNPACKING"
-                _atomic_write_json_doc(hc_path, hc_mut)
-            if hasattr(_hc_engine, "_sync_entryway_moving_carton_to_matter_if_present"):
-                _hc_engine._sync_entryway_moving_carton_to_matter_if_present(
+            # Also include non-private object_patina keepsakes from bundle or pre-relocation home_craft
+            for hc_cand_doc in (
+                raw_bundle.get("home_craft") if isinstance(raw_bundle.get("home_craft"), Mapping) else None,
+                (raw_bundle.get("town_terrain_snapshot") or {}).get("home_craft")
+                if isinstance(raw_bundle.get("town_terrain_snapshot"), Mapping)
+                else None,
+                _read_nonsymlink_json_readonly(day_root, "world", "v05_home_craft.json"),
+            ):
+                if not isinstance(hc_cand_doc, Mapping):
+                    continue
+                patina_list = [r for r in (hc_cand_doc.get("object_patina") or []) if isinstance(r, Mapping)]
+                patina_list.sort(
+                    key=lambda r: (
+                        0
+                        if (
+                            bool(r.get("patina_notes"))
+                            or str(r.get("object_id") or "").startswith("keepsake_")
+                        )
+                        else 1
+                    )
+                )
+                for pobj in patina_list:
+                    if bool(pobj.get("private")) or str(pobj.get("visibility") or "shared").lower() == "private":
+                        continue
+                    pmz = str(pobj.get("micro_zone") or "").lower()
+                    if pmz in ("private_drawer", "subject_private_drawer"):
+                        continue
+                    poid = str(pobj.get("object_id") or "")
+                    plabel = pobj.get("name_cn") or pobj.get("label_cn") or pobj.get("name") or poid
+                    pnotes = pobj.get("patina_notes")
+                    latest_pn = (
+                        str(pnotes[-1].get("note_cn") or "").strip()
+                        if isinstance(pnotes, list) and pnotes and isinstance(pnotes[-1], Mapping)
+                        else ""
+                    )
+                    pnote = (
+                        pobj.get("keepsake_note_cn")
+                        or pobj.get("patina_note_cn")
+                        or pobj.get("note_cn")
+                        or latest_pn
+                        or pobj.get("origin_cn")
+                        or "带着旧日包浆的器物"
+                    )
+                    _append_carton_candidate(plabel, pnote, poid, pmz)
+
+            if carton_items:
+                try:
+                    from components.world.scripts import v05_home_craft_engine as _hc_engine
+                except ImportError:
+                    import v05_home_craft_engine as _hc_engine  # type: ignore[no-redef]
+                bounded_carton_items = carton_items[:12]
+                origin_town_label = source_town_name or source_world_id or "旧小镇"
+                pack_res = _hc_engine.pack_moving_carton(
                     day_root,
-                    carton_id=moving_carton_id or "moving_carton",
                     origin_town_cn=origin_town_label,
-                    item_count=moving_carton_items_count,
-                    now_str=now_iso,
+                    items=bounded_carton_items,
+                    author_side="partner",
+                    now_iso=now_iso,
                 )
+                packed_carton = pack_res.get("carton") if isinstance(pack_res, Mapping) else None
+                moving_carton_id = str(packed_carton.get("carton_id") or "") if isinstance(packed_carton, Mapping) else None
+                moving_carton_items_count = len(packed_carton.get("items") or []) if isinstance(packed_carton, Mapping) else len(bounded_carton_items)
+                hc_path = world_dir / "v05_home_craft.json"
+                hc_doc = _read_nonsymlink_json_readonly(day_root, "world", "v05_home_craft.json")
+                if isinstance(hc_doc, Mapping):
+                    hc_mut = copy.deepcopy(dict(hc_doc))
+                    mc_sec = hc_mut.get("moving_carton")
+                    if isinstance(mc_sec, dict):
+                        mc_sec["micro_zone"] = "entryway"
+                        mc_sec["location"] = "entryway"
+                        for c in (mc_sec.get("cartons") or []):
+                            if isinstance(c, dict) and (not moving_carton_id or c.get("carton_id") == moving_carton_id):
+                                c["micro_zone"] = "entryway"
+                                c["location"] = "entryway"
+                                c["status"] = "UNPACKING"
+                    _atomic_write_json_doc(hc_path, hc_mut)
+                if hasattr(_hc_engine, "_sync_entryway_moving_carton_to_matter_if_present"):
+                    _hc_engine._sync_entryway_moving_carton_to_matter_if_present(
+                        day_root,
+                        carton_id=moving_carton_id or "moving_carton",
+                        origin_town_cn=origin_town_label,
+                        item_count=moving_carton_items_count,
+                        now_str=now_iso,
+                    )
 
-        # Tier 3: Archive old-town terrain snapshot to <dst_root>/life/move_history.json
-        mh_path = day_root / "life" / "move_history.json"
-        existing_mh = _read_nonsymlink_json_readonly(day_root, "life", "move_history.json")
-        mh_doc = copy.deepcopy(dict(existing_mh)) if isinstance(existing_mh, Mapping) else {
-            "schema": "nyairo.life.move_history.v1",
-            "visited_places": ["home"],
-            "moves": [],
-            "former_town_snapshots": [],
-        }
-        snapshots = mh_doc.get("former_town_snapshots")
-        if not isinstance(snapshots, list):
-            snapshots = []
-        raw_snap = raw_bundle.get("town_terrain_snapshot") if isinstance(raw_bundle.get("town_terrain_snapshot"), Mapping) else {}
-        old_neigh = (
-            raw_snap.get("neighborhood_state")
-            or world_slices_to_write.get("v04_neighborhood_state.json")
-            or raw_bundle.get("town_terrain_state")
-            or {}
-        )
-        old_wp_manifest = (
-            raw_world_package.get("manifest.json")
-            if isinstance(raw_world_package.get("manifest.json"), Mapping)
-            else {}
-        )
-        sanitized_snap_entry = _sanitize_suitcase_tree(
-            {
-                "world_id": source_world_id or "previous_town",
-                "town_name": source_town_name or source_world_id or "旧小镇",
-                "archived_at": now_iso,
-                "target_world_id": effective_target_world_id,
-                "town_terrain_state": copy.deepcopy(dict(old_neigh)) if isinstance(old_neigh, Mapping) else {},
-                "world_director": copy.deepcopy(dict(raw_snap.get("world_director") or {})) if isinstance(raw_snap.get("world_director"), Mapping) else {},
-                "world_package_manifest": copy.deepcopy(dict(old_wp_manifest)),
-            },
-            source_label="life/move_history.json",
-            stripped_bindings=dummy_stripped,
-        )
-        if isinstance(sanitized_snap_entry, dict):
-            snapshots.append(sanitized_snap_entry)
-            archived_old_town_id = str(sanitized_snap_entry.get("world_id") or "")
-        mh_doc["former_town_snapshots"] = snapshots
-        mh_doc["updated_at"] = now_iso
-        _atomic_write_json_doc(mh_path, mh_doc)
-
-    # Sync tombstones into memory/v02_recall_projection_state.json if present
-    mem_rp_path = day_root / "memory" / "v02_recall_projection_state.json"
-    if (merged_tombstones or vc_digests) and _is_safe_nonsymlink_rel(day_root, ("memory", "v02_recall_projection_state.json")):
-        ex_m, ok_m, doc_m = _read_json_safe(mem_rp_path)
-        if ex_m and ok_m and isinstance(doc_m, Mapping):
-            scrubbed_m = _scrub_tombstoned_ids_from_tree(
-                doc_m, all_tombstone_ids, vc_sealed_digests=vc_digests
+            # Tier 3: Archive old-town terrain snapshot to <dst_root>/life/move_history.json
+            mh_path = day_root / "life" / "move_history.json"
+            existing_mh = _read_nonsymlink_json_readonly(day_root, "life", "move_history.json")
+            mh_doc = copy.deepcopy(dict(existing_mh)) if isinstance(existing_mh, Mapping) else {
+                "schema": "nyairo.life.move_history.v1",
+                "visited_places": ["home"],
+                "moves": [],
+                "former_town_snapshots": [],
+            }
+            snapshots = mh_doc.get("former_town_snapshots")
+            if not isinstance(snapshots, list):
+                snapshots = []
+            raw_snap = raw_bundle.get("town_terrain_snapshot") if isinstance(raw_bundle.get("town_terrain_snapshot"), Mapping) else {}
+            old_neigh = (
+                raw_snap.get("neighborhood_state")
+                or world_slices_to_write.get("v04_neighborhood_state.json")
+                or raw_bundle.get("town_terrain_state")
+                or {}
             )
-            if isinstance(scrubbed_m, dict):
-                scrubbed_m["tombstones"] = copy.deepcopy(merged_tombstones)
-                scrubbed_m["updated_at"] = now_iso
-                _atomic_write_json_doc(mem_rp_path, scrubbed_m)
+            old_wp_manifest = (
+                raw_world_package.get("manifest.json")
+                if isinstance(raw_world_package.get("manifest.json"), Mapping)
+                else {}
+            )
+            sanitized_snap_entry = _sanitize_suitcase_tree(
+                {
+                    "world_id": source_world_id or "previous_town",
+                    "town_name": source_town_name or source_world_id or "旧小镇",
+                    "archived_at": now_iso,
+                    "target_world_id": effective_target_world_id,
+                    "town_terrain_state": copy.deepcopy(dict(old_neigh)) if isinstance(old_neigh, Mapping) else {},
+                    "world_director": copy.deepcopy(dict(raw_snap.get("world_director") or {})) if isinstance(raw_snap.get("world_director"), Mapping) else {},
+                    "world_package_manifest": copy.deepcopy(dict(old_wp_manifest)),
+                },
+                source_label="life/move_history.json",
+                stripped_bindings=dummy_stripped,
+            )
+            if isinstance(sanitized_snap_entry, dict):
+                snapshots.append(sanitized_snap_entry)
+                archived_old_town_id = str(sanitized_snap_entry.get("world_id") or "")
+            mh_doc["former_town_snapshots"] = snapshots
+            mh_doc["updated_at"] = now_iso
+            _atomic_write_json_doc(mh_path, mh_doc)
 
-    restored_char_pack = False
-    if isinstance(raw_char_pack, Mapping) and raw_char_pack:
-        sanitized_pack = _sanitize_suitcase_tree(
-            raw_char_pack,
-            source_label="phone/character_pack_state.json",
-            stripped_bindings=dummy_stripped,
-            strip_pack_host_sections=True,
-        )
-        sanitized_pack = _scrub_tombstoned_ids_from_tree(
-            sanitized_pack, all_tombstone_ids, vc_sealed_digests=vc_digests
-        )
-        if isinstance(sanitized_pack, dict):
-            _atomic_write_json_doc(phone_dir / "character_pack_state.json", sanitized_pack)
-            restored_slices.append("character_pack_state.json")
-            restored_char_pack = True
+        # Sync tombstones into memory/v02_recall_projection_state.json if present
+        mem_rp_path = day_root / "memory" / "v02_recall_projection_state.json"
+        if (merged_tombstones or vc_digests) and _is_safe_nonsymlink_rel(day_root, ("memory", "v02_recall_projection_state.json")):
+            ex_m, ok_m, doc_m = _read_json_safe(mem_rp_path)
+            if ex_m and ok_m and isinstance(doc_m, Mapping):
+                scrubbed_m = _scrub_tombstoned_ids_from_tree(
+                    doc_m, all_tombstone_ids, vc_sealed_digests=vc_digests
+                )
+                if isinstance(scrubbed_m, dict):
+                    scrubbed_m["tombstones"] = copy.deepcopy(merged_tombstones)
+                    scrubbed_m["updated_at"] = now_iso
+                    _atomic_write_json_doc(mem_rp_path, scrubbed_m)
+
+        if isinstance(raw_char_pack, Mapping) and raw_char_pack:
+            sanitized_pack = _sanitize_suitcase_tree(
+                raw_char_pack,
+                source_label="phone/character_pack_state.json",
+                stripped_bindings=dummy_stripped,
+                strip_pack_host_sections=True,
+            )
+            sanitized_pack = _scrub_tombstoned_ids_from_tree(
+                sanitized_pack, all_tombstone_ids, vc_sealed_digests=vc_digests
+            )
+            if isinstance(sanitized_pack, dict):
+                _atomic_write_json_doc(phone_dir / "character_pack_state.json", sanitized_pack)
+                restored_slices.append("character_pack_state.json")
+                restored_char_pack = True
+    except Exception:
+        _rollback_import_writes()
+        raise
+    if rollback_out is not None:
+        rollback_out.append(_rollback_import_writes)
 
     raw_target_model = payload.get("target_model_id")
     raw_target_carrier = payload.get("target_carrier_mode")
@@ -8029,28 +8135,7 @@ def _apply_import_suitcase(
         for entry in (carrier_sec.get("loss_report") or [])
         if isinstance(entry, Mapping) and entry.get("loss_code") != "LEGACY_DELIVERY_MEANING_DOWNGRADED"
     ]
-    raw_legacy_delivery = raw_bundle.get("legacy_delivery_records")
-    migrated_delivery_records: list[dict[str, Any]] = []
-    if raw_legacy_delivery is not None:
-        if isinstance(raw_legacy_delivery, (str, bytes)) or not isinstance(raw_legacy_delivery, Sequence):
-            raise V02ValidationError("INVALID_FIELDS", "bundle.legacy_delivery_records must be a JSON array")
-        for rec in raw_legacy_delivery:
-            if not isinstance(rec, Mapping):
-                raise V02ValidationError("INVALID_FIELDS", "Each legacy_delivery_records item must be an object")
-            msg_id = str(rec.get("msg_id") or "").strip()
-            src_ver = str(rec.get("meaning_version") or "unknown").strip() or "unknown"
-            raw_status = str(rec.get("status") or "UNKNOWN").strip().upper() or "UNKNOWN"
-            verified_read = (src_ver == "delivery.v2" and bool(rec.get("verified_read_receipt")))
-            downgraded_status = raw_status if verified_read else "UNKNOWN"
-            migrated_delivery_records.append({
-                "msg_id": msg_id,
-                "source_meaning_version": src_ver,
-                "original_status": raw_status,
-                "downgraded_status": downgraded_status,
-                "treated_as_read": bool(verified_read),
-                "meaning_downgraded": not verified_read,
-                "migrated_at": now_iso,
-            })
+    if migrated_delivery_records:
         if any(item["meaning_downgraded"] for item in migrated_delivery_records):
             carrier_sec["loss_report"].append({
                 "loss_code": "LEGACY_DELIVERY_MEANING_DOWNGRADED",

@@ -431,6 +431,8 @@ class AffordablePurchaseTest(_V03DailyBase):
 
     def test_02_market_wish_is_an_affordable_purchase_candidate(self) -> None:
         self.write_ecology()
+        # 2026-11-15's festival slots include pressed_leaf_bookmark (¥220); the wish's
+        # ¥600 is only her upper bound, never the charged price.
         write_routes_market_state(self.root, {
             "schema_version": 1,
             "revision": 0,
@@ -438,9 +440,9 @@ class AffordablePurchaseTest(_V03DailyBase):
             "routes": [],
             "market_wishes": [{
                 "wish_id": "wish_card",
-                "stall_code": "sketch_postcard_rack",
-                "stall_title": "水彩风景明信片",
-                "memo": "想收一张河岸明信片",
+                "stall_code": "pressed_leaf_bookmark",
+                "stall_title": "压花叶脉书签摊",
+                "memo": "想收一枚银杏书签",
                 "budget_cap_jpy": 600,
                 "shared": False,
                 "updated_at": None,
@@ -450,8 +452,9 @@ class AffordablePurchaseTest(_V03DailyBase):
         collected = self.collect()
         self.assertIn("market_wish:wish_card", self.source_refs(collected))
         wish = self.descriptor(collected, "market_wish:wish_card")
-        self.assertEqual(wish["price_cents"], 600)
-        self.assertEqual(wish["item_title"], "水彩风景明信片")
+        self.assertEqual(wish["price_cents"], 220)
+        self.assertEqual(wish["budget_cap_jpy"], 600)
+        self.assertEqual(wish["item_title"], "压花叶脉书签")
 
         start_balance = _economy(self.root)["available_balance_cents"]
         bought = self.settle(
@@ -459,13 +462,14 @@ class AffordablePurchaseTest(_V03DailyBase):
         )
         self.assertEqual(bought["status"], "APPLIED", bought)
         self.assertEqual(
-            _economy(self.root)["available_balance_cents"], start_balance - 600
+            _economy(self.root)["available_balance_cents"], start_balance - 220
         )
         state = _read_eco_state(self.root)
         self.assertEqual(len(state["economy"]["budget_deliberations"]), 1)
         delib = state["economy"]["budget_deliberations"][0]
         self.assertTrue(delib["purchased_independently"])
         self.assertTrue(delib["purchase_transaction_id"])
+        self.assertEqual(delib["price_cents"], 220)
         self.assertEqual(bought.get("llm_calls", 0), 0)
 
 

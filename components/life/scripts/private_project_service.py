@@ -127,6 +127,8 @@ COMPARE_CONTEXT_CHARS = 120
 REASON_PORT_LACKS_READ_VERSION = "PORT_LACKS_READ_VERSION"
 REASON_VERSION_NOT_IN_ARTIFACT = "VERSION_NOT_IN_ARTIFACT"
 REASON_SOURCE_NOT_READABLE = "SOURCE_NOT_READABLE"
+#: A deliberately chosen "older version" that turns out to be the head is not history at all.
+REASON_SELECTED_VERSION_IS_HEAD = "SELECTED_VERSION_IS_HEAD"
 
 #: The port surface this service calls.  Checked once at construction so a wiring mistake is a
 #: clear refusal instead of an ``AttributeError`` halfway through a write.
@@ -748,6 +750,95 @@ class PrivateProjectService:
             "source_gate": gate,
         }
         return answer
+
+    def selected_version_excerpt(self, artifact_id: str, version_id: str, *,
+                                 max_chars: int = 600) -> dict[str, Any]:
+        """A bounded look at **one named older version** the subject chose on purpose.
+
+        This is the deliberate counterpart of :meth:`continuation_excerpt`: that one always answers
+        "the version just before the head", this one answers about the version that was actually
+        chosen this round, and refuses everything else by name.  The version must still be this
+        subject's, still belong to *this* artifact (the owner's row binding is re-checked), still be
+        readable under today's source gate, and still be older than the current head -- a choice
+        that names the head, another artifact's version, a tombstoned history or a body that cannot
+        be read now is withheld, never served as "close enough".
+
+        Reading it writes nothing: no version, no Activity, no memory, no content mutation.  The
+        body never leaves this answer except as the bounded excerpt the caller asked for.
+        """
+        target = _artifact_id(artifact_id)
+        cap = max(1, min(int(max_chars), MAX_EARLIER_EXCERPT_CHARS))
+        read = self.read_project_version(target, version_id)
+        if not read.get("ok"):
+            # The port's own answer -- VERSION_NOT_IN_ARTIFACT, ARTIFACT_TOMBSTONED, a refused
+            # owner -- is passed through with no body added.
+            read["excerpt"] = None
+            read["private_text_included"] = False
+            return read
+        if read.get("derived_text_withheld"):
+            return self._withholding(read.get("source_gate") or {}, artifact_id=target,
+                                     excerpt=None, version_id=str(read.get("version_id") or ""),
+                                     private_text_included=False)
+        reader = getattr(self.port, "read_head", None)
+        if not callable(reader):
+            # Without the head there is no way to tell "an older version" from "the current text",
+            # and answering anyway would name a source it cannot vouch for: withhold instead.
+            return {"ok": False, "status": STATUS_REJECTED,
+                    "reason_code": "SELECTED_VERSION_HEAD_UNREADABLE", "artifact_id": target,
+                    "version_id": str(read.get("version_id") or ""), "source": SOURCE_OWNER,
+                    "excerpt": None, "private_text_included": False}
+        try:
+            head = reader(target) or {}
+        except (LifeArtifactUnavailable, ArtifactOwnerRefused, LifeArtifactError) as exc:
+            answer = self._owner_failure(exc)
+            answer.update({"artifact_id": target, "excerpt": None,
+                           "version_id": str(read.get("version_id") or "")})
+            return answer
+        except Exception as exc:
+            return self._unavailable("PROJECT_PORT_ERROR", exc, artifact_id=target, excerpt=None)
+        body = read.get("content") if isinstance(read.get("content"), str) else ""
+        head_number = head.get("version_number")
+        chosen_number = read.get("version_number")
+        if (str(read.get("version_id") or "") == str(head.get("version_id") or "")
+                or (isinstance(head_number, int) and isinstance(chosen_number, int)
+                    and not isinstance(head_number, bool) and not isinstance(chosen_number, bool)
+                    and chosen_number >= head_number)):
+            # "The head" is not history: continuing with the current text in front of the model is
+            # the writer's own job, and dressing the head up as a selected old source would be a
+            # different claim than the one that was made.
+            return {"ok": False, "status": STATUS_REJECTED,
+                    "reason_code": REASON_SELECTED_VERSION_IS_HEAD, "artifact_id": target,
+                    "version_id": str(read.get("version_id") or ""), "source": SOURCE_OWNER,
+                    "excerpt": None, "private_text_included": False,
+                    "head_version_id": head.get("version_id"),
+                    "head_version_number": head_number}
+        if not body.strip():
+            return {"ok": True, "status": STATUS_OK, "source": SOURCE_OWNER,
+                    "artifact_id": target, "version_id": read.get("version_id"),
+                    "version_number": chosen_number, "excerpt": None,
+                    "reason_code": "SELECTED_VERSION_EMPTY", "private_text_included": False,
+                    "head_version_id": head.get("version_id"),
+                    "head_version_number": head_number}
+        excerpt = body[:cap]
+        return {
+            "ok": True,
+            "status": STATUS_OK,
+            "source": SOURCE_OWNER,
+            "artifact_id": target,
+            "version_id": read.get("version_id"),
+            "version_number": chosen_number,
+            "parent_version_id": read.get("parent_version_id"),
+            "created_at": read.get("created_at"),
+            "excerpt": excerpt,
+            "excerpt_chars": len(excerpt),
+            "truncated": len(body) > len(excerpt),
+            "content_sha256": read.get("content_sha256"),
+            "head_version_id": head.get("version_id"),
+            "head_version_number": head_number,
+            "reason_code": "",
+            "private_text_included": True,
+            "source_gate": read.get("source_gate"),
+        }
 
     def _read_version_raw(self, target: str, version_id: Any) -> dict[str, Any]:
         wanted = _version_id(version_id)

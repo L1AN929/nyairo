@@ -40,8 +40,9 @@ owner 自己的记录。
 ``cycle.reconcile_unknown_step``（同一 action/execution，不重发 START、不 sleep 碰绿）。
 
 不继承任何既有 TestCase；夹具以**组合**方式复用 ``tests/test_world_daily_life_continuous.py`` 的
-``EpisodeFixture`` 实例（只读 import，不改它）。所有 home 落在 ``/tmp/nyaw05r.jdK3q/nb-life-*``
-（runner 把 ``shutil.rmtree`` 置 no-op），保留不删。
+``EpisodeFixture`` 实例（只读 import，不改它）。每次运行在自己的临时根里跑；本文件的
+``close`` 沿用“清空 ``_temp_dirs``”的显式保留交接，需要证据时 root 会保留，默认路径则由夹具
+先停子服务再清理。
 """
 
 from __future__ import annotations

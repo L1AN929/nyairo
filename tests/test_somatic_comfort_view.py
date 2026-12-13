@@ -37,6 +37,7 @@ for entry in (str(ROOT), str(ROOT / "components"),
 from components.phone import capability as phone_capability  # noqa: E402
 from components.phone import service as phone_service  # noqa: E402
 from components.phone import somatic_comfort_view as view  # noqa: E402
+from components.world.scripts import v08_microzone_ecology as microzone  # noqa: E402
 
 SUBJECT = "chiyo"
 CSRF = "somatic-comfort-csrf"
@@ -45,7 +46,7 @@ CAP_TOKEN = "{{SECRET_somatic9cap}}"
 #: The two frozen load-bearing files must stay byte-identical for this slice.
 FROZEN_ANCHORS = {
     "components/life/scripts/autonomous_life_assembly.py":
-        "f14fe6291e1a604520318ebf69acedb583dfc876bfde42f538d6f91017f37434",
+        "d97c7d0bc6ba34183916d01326a6e1ad8771b264abfe25c8f01ceaaa5d0c7419",
     "components/life/scripts/life_sharing_service.py":
         "0becf7df4d9b34881817ff6f1defdcc15929eacbd6183d4c8a38c5a048d46038",
 }
@@ -169,6 +170,71 @@ class SomaticProjectionTest(unittest.TestCase):
         self.assertIn(open_thermal["salience"], view.SALIENCE)
         self.assertNotEqual(ajar["modalities"]["thermal"]["salience"],
                             open_thermal["salience"])
+
+    def test_stale_window_declaration_stops_current_cool_until_a_real_move_back(self):
+        """The phone declaration stays, but the micro-zone spot decides "where now"."""
+
+        now = "2026-11-11T12:00:00+08:00"
+        view.write_state(self.root, _window_side_state("open"))
+
+        # No micro-zone state file: keep the existing declared-position semantics.
+        fresh, reason = view.read_state(self.root)
+        self.assertIsNone(reason)
+        self.assertNotIn(view.EFFECTIVE_SPOT_KEY, fresh)
+        self.assertEqual(_somatic(fresh)["modalities"]["thermal"]["quality"], "cool")
+
+        # A present file with no valid spot is not evidence of any room position.
+        mz_path = microzone.state_path(self.root)
+        mz_path.parent.mkdir(parents=True, exist_ok=True)
+        mz_path.write_text('{"schema_version": 1, "active_spot_id": "attic"}',
+                           encoding="utf-8")
+        unknown_spot, _reason = view.read_state(self.root)
+        self.assertNotIn(view.EFFECTIVE_SPOT_KEY, unknown_spot)
+        self.assertEqual(_somatic(unknown_spot)["modalities"]["thermal"]["quality"],
+                         "cool")
+
+        # The real micro-zone owner moves her to desk_inner; phone JSON stays untouched.
+        microzone.adjust_microzone_comfort(
+            self.root, {"target_spot_id": "desk_inner"},
+            actor_side="subject", now_iso=now)
+        phone_bytes = view.state_path(self.root).read_bytes()
+        mz_bytes = microzone.state_path(self.root).read_bytes()
+        read, reason = view.read_state(self.root)
+        self.assertIsNone(reason)
+        self.assertEqual(read["local_position"]["zone"], "window_side")
+        self.assertEqual(read["window"]["state"], "open")
+        self.assertEqual(read[view.EFFECTIVE_SPOT_KEY], "desk_inner")
+        thermal = _somatic(read)["modalities"]["thermal"]
+        self.assertEqual(thermal["status"], "unknown")
+        self.assertEqual(thermal["reason_code"], "NO_WINDOW_PROXIMITY_EVIDENCE")
+        self.assertNotEqual(thermal["quality"], "cool")
+        self.assertEqual(thermal["effective_spot_id"], "desk_inner")
+        # The read itself wrote neither owner file.
+        self.assertEqual(view.state_path(self.root).read_bytes(), phone_bytes)
+        self.assertEqual(microzone.state_path(self.root).read_bytes(), mz_bytes)
+
+        # Closed window is still none, even with the stale declaration.
+        closed, _c, _e = view.set_window(read, "closed", now)
+        view.write_state(self.root, closed)
+        closed_read, _reason = view.read_state(self.root)
+        closed_thermal = _somatic(closed_read)["modalities"]["thermal"]
+        self.assertEqual(closed_thermal["status"], "none")
+        self.assertEqual(closed_thermal["reason_code"],
+                         "WINDOW_CLOSED_NO_THERMAL_SOURCE")
+
+        # A real move back to the window side, then a real open window: cool returns.
+        microzone.adjust_microzone_comfort(
+            self.root, {"target_spot_id": "window_side"},
+            actor_side="subject", now_iso=now)
+        reopened, _c, _e = view.set_window(closed_read, "open", now)
+        view.write_state(self.root, reopened)
+        restored, _reason = view.read_state(self.root)
+        self.assertEqual(restored[view.EFFECTIVE_SPOT_KEY], "window_side")
+        restored_thermal = _somatic(restored)["modalities"]["thermal"]
+        self.assertEqual(restored_thermal["status"], "available")
+        self.assertEqual(restored_thermal["quality"], "cool")
+        self.assertIn("local:window:open", restored_thermal["source_refs"])
+        self.assertIn("local:position:window_side", restored_thermal["source_refs"])
 
     def test_outerwear_is_exclusive_and_new_instance_is_unknown(self):
         state = view.empty_state()

@@ -477,7 +477,9 @@ class TestW60DesireMainlineFiveActsAndArbitrator(unittest.TestCase):
             now_iso="2026-11-27T15:00:00+08:00",
         )
         self.assertEqual(b_act3_enter["action_receipt"]["current_act"], "act_3_bottleneck_and_crumpled_drafts")
-        self.assertGreaterEqual(b_act3_enter["action_receipt"]["crumpled_draft_count"], 1)
+        self.assertEqual(b_act3_enter["action_receipt"]["crumpled_draft_count"], 0)
+        self.assertFalse(b_act3_enter["action_receipt"]["grounded"])
+        self.assertEqual(b_act3_enter["action_receipt"]["progression_mode"], "story_template")
 
         # Act 3: crumpled drafts accumulate -> partner gently respects space -> breakthrough -> Act 4!
         _, b_act3_stuck = spark_view.handle_v05_inner_spark_action(
@@ -488,7 +490,8 @@ class TestW60DesireMainlineFiveActsAndArbitrator(unittest.TestCase):
         )
         self.assertEqual(b_act3_stuck["action_receipt"]["current_act"], "act_3_bottleneck_and_crumpled_drafts")
         self.assertEqual(b_act3_stuck["action_receipt"]["recovery_stage"], "breathing_space")
-        self.assertGreaterEqual(b_act3_stuck["action_receipt"]["crumpled_draft_count"], 4)
+        self.assertEqual(b_act3_stuck["action_receipt"]["crumpled_draft_count"], 3)
+        self.assertTrue(b_act3_stuck["action_receipt"]["grounded"])
 
         c_intv, b_intv = spark_view.handle_v05_inner_spark_action(
             root,
@@ -506,6 +509,8 @@ class TestW60DesireMainlineFiveActsAndArbitrator(unittest.TestCase):
             now_iso="2026-11-27T19:00:00+08:00",
         )
         self.assertEqual(b_act4_enter["action_receipt"]["current_act"], "act_4_secret_exploration_and_territory")
+        self.assertEqual(b_act4_enter["action_receipt"]["recovery_stage"], "breakthrough")
+        self.assertTrue(b_act4_enter["action_receipt"]["grounded"])
         self.assertEqual(b_act4_enter["action_receipt"]["territory_mode"], "private_nook")
 
         # Act 4 Territory Negotiation & Privacy:

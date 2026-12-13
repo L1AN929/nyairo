@@ -11,7 +11,8 @@
     tests.test_v08_courtyard_drying_loop \
     tests.test_v04_neighborhood_living
   ```
-- 结果：`Ran 62 tests … OK`（本文件 9 条：8 个故障 + 1 条七天连续）。
+- 结果：`Ran 62 tests … OK`（本文件 9 条：8 个故障 + 1 条七天连续；这是容量行为加入前的记录，
+  容量回归结果见 §一.4）。
 
 ## 一、成本与边界
 
@@ -31,10 +32,13 @@
    的第二次物理动作会命中 Day 1 的回执并成为 `already_applied`（世界不再变化）。本次第 2 天
    的重新挂出改走**独立 operation_key 的正式 `settle_*_round_consequences`**（仍是
    bridge → phone view → v0.4 owner），测试与本文如实区分两条路。
-4. **支撑位没有物理容量语义**：`CLOTH_SUPPORTS` 只有 `place_id / shelter / label`，没有
-   容量字段，`porch_hook` 不是“容量 1 的槽位”。故障 3 因此不伪造 `SUPPORT_AT_CAPACITY`：
-   两件不同 item_id 的布巾可以同挂一处且互不覆盖；真正被 `409` 明确拒绝的是同一
-   `operation_key` 携带不同意图的重放（`OPERATION_KEY_CONFLICT`）。
+4. **支撑位容量已按定义生效**：`CLOTH_SUPPORTS` 增加可选 `capacity` 字段，`porch_hook`
+   声明 `capacity=1`；未声明容量的既有支撑位保持原行为（不限件数）。权威 owner 对第二件
+   不同 `item_id` 的占用返回 `409 SUPPORT_AT_CAPACITY`，不改被拒物件的物理位置、不覆盖
+   先占者；同一已落账命令重放幂等，挪走占用者即释放槽位。读投影与日常候选使用同一份
+   `capacity / occupancy` 事实，候选不会预告已满的支撑位。剩余边界：老存档若已有多件
+   同挂某容量位，投影如实给出 `occupancy > capacity`（`over_capacity=True`），不自动迁移
+   或驱逐；本容量只约束 `CLOTH_SUPPORTS` 的布巾占用，不是通用摆放引擎。
 5. 引擎既有行为：行程在中段因封路暂停时 `current_place_id` 为 `None`，投影的
    `carried_effective_location` 会回退到 `origin_place_id`（本例 `home`）。布巾自身仍在
    `hand_bag` 且 `carried_item_ids` 保留，本测试只断言真实携带事实，不改引擎既有投影。
@@ -47,7 +51,7 @@
 | --- | --- | --- | --- |
 | 1 | 拿到巾后移动受阻 | `start_journey(carry_item_ids)` + `set_roadblock` + `advance_v04_neighborhood_processes` | `hand_bag` 保持；`carried_item_ids` 含布巾；`paused_at_node` + `ROADBLOCK_ENCOUNTERED` + `blocked_route_id=open_shortcut`；`paused_walked_seconds=60`；绝不回 `home_rack` |
 | 2 | 挂上巾已提交但响应丢失 | 同 `operation_key="fault_hang_lost_resp"` 重放 | 第二次 `already_applied=True`，`result` 与首次逐字相同；`drying_items` 仍 1 条；状态文件字节与修订号不变 |
-| 3 | 同挂钩“同时占用” | 第二件布巾同挂 `porch_hook`；同 key 不同意图重放 | 引擎无支撑位容量 → 两件共存且先挂者 75.0 不被覆盖；同 key 不同 payload → `409 OPERATION_KEY_CONFLICT`，先落账者不动 |
+| 3 | 同挂钩“同时占用” | 第二件布巾同挂 `porch_hook`；同 key 不同意图重放 | 第二件 `409 SUPPORT_AT_CAPACITY`（capacity 1 / occupancy 1），被拒布巾未移动、先挂者 75.0 原样；同命令重放 `already_applied` 且状态字节不变；先挂者挪走后第二件才可放入；同 key 不同 payload → `409 OPERATION_KEY_CONFLICT`，先落账者不动 |
 | 4 | 晾到一半下雨 | 晴天 1h → `rain` → 2h → `clear` 至干 | 分段精确值 `75→47.0`（露天晴天）×`→92.0`（露天雨）→干透；`sleeping_dry=True`，`segment_count≥3`，绝不整段按晴天 |
 | 5 | 关服务后重新启动 | `load_state_readonly` 全新读取 + 只读投影 | `drying_items` / `journey` / `revision` 逐字一致；只读观察零字节变化；半干时不出现“已干可收/已收回”候选（对象重建见 §六 Day 5） |
 | 6 | 用户频繁刷新地图 | 20 轮 `read_v04_neighborhood_view` + `collect_*_loop_candidates` | 目录树（路径/字节/mtime）完全不变；`revision` 不递增；所有返回 `llm_calls == 0` |

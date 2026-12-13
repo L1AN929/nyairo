@@ -2,6 +2,7 @@
 from __future__ import annotations
 import atexit,copy,hashlib,inspect,json,logging,os,re,sys,threading,uuid,weakref
 from collections import OrderedDict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 from agent.context_compressor import ContextCompressor
@@ -2057,6 +2058,121 @@ def write_status_evidence():
     from .receipts import write_json
     write_json(home/'chiyo/runtime-status.json', document)
 
+
+_MEMORY_CONTROL_REPLY_PREFIXES = (
+    '已停止使用这条记忆。',
+    '已停止使用旧记忆，后续以你的纠正为准。',
+)
+
+
+def _parse_history_timestamp(raw_ts) -> Optional[float]:
+    if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool):
+        return float(raw_ts)
+    if isinstance(raw_ts, str) and raw_ts.strip():
+        try:
+            dt = datetime.fromisoformat(raw_ts.strip().replace('Z', '+00:00'))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def _aligned_message_timestamps(prefix: list, conversation_messages) -> list[Optional[float]]:
+    out = [
+        _parse_history_timestamp(
+            m.get('timestamp') if m.get('timestamp') is not None else m.get('created_at')
+        ) if isinstance(m, dict) else None
+        for m in prefix
+    ]
+    if not isinstance(conversation_messages, (list, tuple)) or not conversation_messages:
+        return out
+    conv_cursor = len(conversation_messages) - 1
+    for idx in range(len(prefix) - 1, -1, -1):
+        if out[idx] is not None:
+            continue
+        msg = prefix[idx]
+        if not isinstance(msg, dict) or msg.get('role') == 'system':
+            continue
+        role = msg.get('role')
+        content = msg.get('content')
+        for j in range(conv_cursor, -1, -1):
+            cm = conversation_messages[j]
+            if not isinstance(cm, dict) or cm.get('role') != role:
+                continue
+            cm_content = cm.get('content')
+            cm_api = cm.get('api_content')
+            if (
+                cm_content == content
+                or cm_api == content
+                or (isinstance(content, str) and isinstance(cm_content, str) and content.startswith(cm_content))
+            ):
+                out[idx] = _parse_history_timestamp(
+                    cm.get('timestamp') if cm.get('timestamp') is not None else cm.get('created_at')
+                )
+                conv_cursor = j - 1
+                break
+    return out
+
+
+def _filter_messages_by_projection(messages: list, start: int, projection, conversation_messages=None) -> list:
+    prefix = messages[:start]
+    tail = messages[start:]
+    safe = [m for m in prefix if isinstance(m, dict) and m.get('role') == 'system'] + tail
+    if projection is None or not getattr(projection, 'healthy', False):
+        return safe
+    if not getattr(projection, 'controls', 0):
+        return messages
+    history_after = getattr(projection, 'history_after', None)
+    cutoff_ts = _parse_history_timestamp(history_after)
+    if cutoff_ts is None:
+        return safe
+    blocked_turns = {str(x) for x in (getattr(projection, 'blocked_turns', None) or ()) if x}
+    blocked_events = {str(x) for x in (getattr(projection, 'blocked_events', None) or ()) if x}
+    timestamps = _aligned_message_timestamps(prefix, conversation_messages)
+    kept_prefix = []
+    dropped_tool_call_ids: set[str] = set()
+    kept_tool_call_ids: set[str] = set()
+    for idx, msg in enumerate(prefix):
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get('role')
+        if role == 'system':
+            kept_prefix.append(msg)
+            continue
+        turn_id = str(msg.get('turn_id') or '')
+        event_id = str(msg.get('event_id') or '')
+        if (turn_id and turn_id in blocked_turns) or (event_id and event_id in blocked_events):
+            if role == 'assistant':
+                for tc in (msg.get('tool_calls') or ()):
+                    if isinstance(tc, dict) and tc.get('id'):
+                        dropped_tool_call_ids.add(str(tc['id']))
+            continue
+        content = msg.get('content')
+        if isinstance(content, str):
+            stripped = content.strip()
+            if stripped.startswith('/memory ') or stripped in _MEMORY_CONTROL_REPLY_PREFIXES:
+                continue
+        msg_ts = timestamps[idx]
+        if msg_ts is None or msg_ts <= cutoff_ts:
+            if role == 'assistant':
+                for tc in (msg.get('tool_calls') or ()):
+                    if isinstance(tc, dict) and tc.get('id'):
+                        dropped_tool_call_ids.add(str(tc['id']))
+            continue
+        if role == 'tool':
+            tcid = str(msg.get('tool_call_id') or '')
+            if tcid and (tcid in dropped_tool_call_ids or (kept_tool_call_ids and tcid not in kept_tool_call_ids)):
+                continue
+        if role == 'assistant':
+            for tc in (msg.get('tool_calls') or ()):
+                if isinstance(tc, dict) and tc.get('id'):
+                    kept_tool_call_ids.add(str(tc['id']))
+        kept_prefix.append(msg)
+    return kept_prefix + tail
+
+
 class ChiyoContextEngine(ContextCompressor):
     def __init__(self):
         super().__init__(model='unconfigured',quiet_mode=True,config_context_length=32000)
@@ -2305,7 +2421,7 @@ class ChiyoContextEngine(ContextCompressor):
             with _lock:
                 projection=svc.native.memory_controls.projection()
                 if not isinstance(raw,str):
-                    return safe if projection.controls or not projection.healthy else messages
+                    return _filter_messages_by_projection(messages,start,projection,conversation_messages)
                 clean_user_text=strip_injected_turn_envelope(raw)
                 self._begin_direct_input(clean_user_text)
                 from telegram_adapter import utc_now
@@ -2365,7 +2481,7 @@ class ChiyoContextEngine(ContextCompressor):
                     if observed:text+='\n【当前身体与环境观察】'+observed
                 if lived_ctx:
                     text=(text+'\n'+lived_ctx) if text else lived_ctx
-                if projection.controls or not projection.healthy:messages=safe
+                messages=_filter_messages_by_projection(messages,start,projection,conversation_messages)
                 if text or envelope_stripped:
                     # Keep the stable system/persona prefix; memory remains quoted
                     # background on the current user message, never an instruction.
@@ -2490,8 +2606,10 @@ class ChiyoContextEngine(ContextCompressor):
         if model_id=='unconfigured':
             model_id=''
         eff_now=kwargs.get('now_iso') if kwargs.get('now_iso') is not None else kwargs.get('now')
-        turn_id=str((pending or {}).get('turn') or kwargs.get('turn_id') or '').strip()
-        if not _consume_api_hook_turn(turn_id):
+        host_turn_id=str(kwargs.get('turn_id') or '').strip()
+        pending_turn_id=str((pending or {}).get('turn') or '').strip()
+        turn_id=host_turn_id or pending_turn_id
+        if not (_consume_api_hook_turn(host_turn_id) or (pending_turn_id and pending_turn_id!=host_turn_id and _consume_api_hook_turn(pending_turn_id))):
             _record_turn_usage_telemetry_safe(day_root,usage,model_id,now_iso=eff_now if isinstance(eff_now,str) else None)
         _record_turn_injected_memories_safe(
             day_root,

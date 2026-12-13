@@ -3502,12 +3502,25 @@ def _maybe_tick_v09_daily_living(
             return None
 
     effective_iso = now_iso or _now_iso()
+    _nested_host_gap = (
+        host_gap_report.get("host_gap")
+        if isinstance(host_gap_report, Mapping) and isinstance(host_gap_report.get("host_gap"), Mapping)
+        else {}
+    )
     host_gap_detected = bool(
         isinstance(host_gap_report, Mapping)
         and (
             host_gap_report.get("gap_detected")
             or host_gap_report.get("honest_blank")
-            or str(host_gap_report.get("outcome") or "").upper() in ("HOST_GAP", "HONEST_BLANK")
+            or str(host_gap_report.get("kind") or "").strip().upper() == "HOST_GAP"
+            or str(host_gap_report.get("gap_policy") or "").strip().upper() == "HOST_GAP"
+            or str(host_gap_report.get("outcome") or "").strip().upper() in ("HOST_GAP", "HONEST_BLANK")
+            or bool(_nested_host_gap.get("honest_blank"))
+            or str(_nested_host_gap.get("kind") or "").strip().upper() == "HOST_GAP"
+            or (
+                str(host_gap_report.get("status") or "").strip().lower() in ("recorded", "already_recorded")
+                and isinstance(host_gap_report.get("host_gap"), Mapping)
+            )
         )
     )
     try:

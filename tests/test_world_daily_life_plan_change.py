@@ -15,13 +15,15 @@
 
 Life 不写"闭店必去 X"的路由：营业事实由 World owner 给，候选由 AG-1 给，"怎么选"是模型那一侧的
 同一个规则。夹具复用 ``EpisodeFixture``（同一个真实 runtime/World 服务/注入时钟），不继承主链的
-drill 用例。所有 home 落在 ``/tmp/nyaw05r.jdK3q/`` 并**保留**。
+drill 用例。每次运行在夹具自己的临时根里跑，结束时先停子服务再清理（不再固定落在
+``/tmp/nyaw05r.jdK3q``）。
 """
 
 from __future__ import annotations
 
 import sys
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,7 +37,7 @@ for entry in (str(ROOT), str(ROOT / "components"),
         sys.path.insert(0, entry)
 
 from test_one_day_life import posix_only  # noqa: E402
-from test_world_daily_life_continuous import EpisodeFixture  # noqa: E402
+from test_world_daily_life_continuous import EpisodeFixture, JST  # noqa: E402
 
 WISH = "read_at:reading_point"
 READ_STAY = "stay:reading_point:READ_HERE:600"
@@ -96,6 +98,54 @@ class PlanChangeContrastTest(EpisodeFixture):
         self.assertEqual(self.current_place(), "reading_point")
         print("R2 CONTRAST reading stay=%s planned=%s" % (started.get("checkpoint_ref"),
                                                           started.get("planned_seconds")))
+
+    def test_opening_change_reopens_a_quiet_choice_without_a_clock_only_bypass(self):
+        self.cognition.goal = WISH
+        self.move("street_front", goal=WISH)
+        local = self.clock.now.astimezone(JST)
+        self.clock.now = local.replace(hour=9, minute=59, second=58, microsecond=0)
+
+        calls = 0
+        original_choose = self.cognition._choose
+
+        def quiet_once_then_follow_opening(candidates, facts, here, experiences=()):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return None, "", "closed shop; choose no action"
+            return original_choose(candidates, facts, here, experiences)
+
+        self.cognition._choose = quiet_once_then_follow_opening
+        closed = self.round("opening:closed")
+        self.assertEqual(closed.get("outcome"), "NO_ACTION", closed)
+        self.assertEqual(self.cognition.reads[-1]["facts"].get("reading_point"), "CLOSED")
+
+        def owner_opening_status():
+            catalog = self.provider.last_catalog or {}
+            row = next(item for item in catalog.get("opportunities", [])
+                       if item.get("location_id") == "reading_point")
+            return str((row.get("availability") or {}).get("status") or "")
+
+        self.assertEqual(owner_opening_status(), "CLOSED")
+
+        unchanged = self.round("opening:still-closed", advance=1, because="clock tick before opening")
+        self.assertEqual(unchanged.get("outcome"), "QUIET", unchanged)
+        self.assertEqual(calls, 1, "the identical closed-shop situation stays quiet")
+
+        opened = self.round("opening:now-open", advance=1, because="bookstore opens")
+        self.assertEqual(owner_opening_status(), "OPEN")
+        self.assertEqual(calls, 2, "the owner's OPEN fact must reopen the decision")
+        self.assertEqual(self.cognition.reads[-1]["facts"].get("reading_point"), "OPEN")
+        self.assertEqual(self.cognition.reads[-1]["chose"], "place:reading_point")
+        self.assertEqual(opened.get("outcome"), "IN_TRANSIT", opened)
+
+        journey = opened.get("journey") or {}
+        arrival = str(journey.get("expected_arrival_at") or "")
+        self.assertTrue(arrival, opened)
+        settled = self.cycle.settle_world_journey(
+            observed_at=datetime.fromisoformat(arrival.replace("Z", "+00:00")).isoformat())
+        self.assertTrue(settled.get("arrived"), settled)
+        self.assertEqual(self.current_place(), "reading_point")
 
 
 if __name__ == "__main__":

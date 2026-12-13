@@ -362,6 +362,10 @@ LIGHT_BEARING_AMBIENT_TYPES: frozenset[str] = frozenset({
     "nearby_street_evening_lights",
 })
 
+#: 相邻地点未声明可听投影时，不把整段混合叙述照搬到隔墙可听面。
+#: 保留「那里有可辨的环境声」，但内容保持未知，不编具体是谁/发生了什么。
+UNDECLARED_ADJACENT_SOUND_SUMMARY = "邻处传来无法分辨内容的环境声"
+
 
 class CharacterPackValidationError(ValueError):
     """Raised when a character pack or identity/physiology input violates contract rules."""
@@ -2984,6 +2988,66 @@ def _is_audible_ambient(ev: Mapping[str, Any]) -> bool:
     return True
 
 
+def _declared_audible_text(
+    ev: Mapping[str, Any],
+    *,
+    environment: Optional[Mapping[str, str]] = None,
+) -> tuple[bool, Optional[str]]:
+    """Author-declared audible projection for this event.
+
+    Returns ``(declared, text)``.  ``declared=False`` means the author made no
+    structured declaration; the caller must not infer audibility from the
+    free-text summary.  ``(True, None)`` means explicitly not audible.
+    """
+
+    try:
+        import world_ambient_events as ambient
+
+        declared = ambient.declared_audible_projection(ev, environment=environment)
+    except Exception:
+        return False, None
+    if declared is None:
+        return False, None
+    if declared.get("audible") is False:
+        return True, None
+    text = str(declared.get("summary") or "").strip()
+    return True, (text or None)
+
+
+def _audible_summary_for(
+    ev: Mapping[str, Any],
+    *,
+    adjacent: bool,
+    environment: Optional[Mapping[str, str]] = None,
+) -> Optional[str]:
+    """The audible text this event contributes at this distance, or ``None``.
+
+    Same-place facts may fall back to the existing type-based filter for legacy
+    packs.  Through-wall (adjacent) facts require an author declaration; an
+    undeclared mixed narration is never copied wholesale -- the place stays
+    audible with unknown content instead.
+    """
+
+    declared, text = _declared_audible_text(ev, environment=environment)
+    if declared:
+        return text
+    declaration_capable = False
+    try:
+        import world_ambient_events as ambient
+
+        declaration_capable = ambient.audible_declaration_capable(environment)
+    except Exception:
+        declaration_capable = False
+    if declaration_capable:
+        # New-format packs opted into explicit declarations.  An undeclared
+        # mixed narration is neither copied through the wall nor recorded as a
+        # same-place sound; the place scene itself remains in World observation.
+        return UNDECLARED_ADJACENT_SOUND_SUMMARY if adjacent else None
+    if not _is_audible_ambient(ev):
+        return None
+    return _event_summary(ev) or None
+
+
 def _is_light_ambient(ev: Mapping[str, Any]) -> bool:
     etype = str(ev.get("event_type") or "").strip()
     if etype in LIGHT_BEARING_AMBIENT_TYPES:
@@ -3110,9 +3174,7 @@ def derive_sensory_field(
 
     local_sounds: list[dict[str, Any]] = []
     for ev in local_events:
-        if not _is_audible_ambient(ev):
-            continue
-        summary = _event_summary(ev)
+        summary = _audible_summary_for(ev, adjacent=False, environment=environment)
         if not summary:
             continue
         source_id = str(ev.get("event_type") or ev.get("event_id") or "ambient_sound")
@@ -3129,9 +3191,9 @@ def derive_sensory_field(
             n_id = neighbor["place_id"]
             n_label = neighbor["label"]
             for ev in ambient_by_place.get(n_id, ()):
-                if not _is_audible_ambient(ev):
-                    continue
-                summary = _event_summary(ev)
+                summary = _audible_summary_for(
+                    ev, adjacent=True, environment=environment
+                )
                 if not summary:
                     continue
                 source_id = str(ev.get("event_type") or ev.get("event_id") or f"{n_id}_sound")

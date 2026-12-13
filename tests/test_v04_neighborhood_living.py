@@ -25,13 +25,14 @@ from components.phone.v04_neighborhood_view import (  # noqa: E402
     read_v04_neighborhood_view,
     v04_neighborhood_state_path,
 )
+from components.world.scripts import v04_neighborhood_living as engine  # noqa: E402
 from components.world.scripts.v04_neighborhood_living import (  # noqa: E402
     advance_v04_neighborhood_processes,
 )
 
 FROZEN_ANCHORS = {
     "components/life/scripts/autonomous_life_assembly.py":
-        "f14fe6291e1a604520318ebf69acedb583dfc876bfde42f538d6f91017f37434",
+        "d97c7d0bc6ba34183916d01326a6e1ad8771b264abfe25c8f01ceaaa5d0c7419",
     "components/life/scripts/life_sharing_service.py":
         "0becf7df4d9b34881817ff6f1defdcc15929eacbd6183d4c8a38c5a048d46038",
 }
@@ -848,6 +849,29 @@ class TestV04NeighborhoodLiving(unittest.TestCase):
         )
 
     def test_19_shared_shelf_loan_borrow_extension_and_return_zero_affection_coupling(self) -> None:
+        # 真实准备（Ch.42 §三）：共享架在街角，借和还都得人在架前。这条用例先让她
+        # 真走一趟（既有的 start_journey + advance），再谈借；延期是远程就能办的
+        # 非物理协商，所以先走回家再提；要还的时候再真走回街角。
+
+        def walk(target: str, depart_iso: str, arrive_iso: str) -> None:
+            code, body = mutate_v04_neighborhood_view(
+                self.day_root,
+                {"action": "start_journey", "target_place": target},
+                actor_side="subject",
+                now_iso=depart_iso,
+            )
+            self.assertEqual(code, 200, body)
+            code, body = mutate_v04_neighborhood_view(
+                self.day_root,
+                {"action": "advance_or_turnback_journey", "operation": "advance"},
+                actor_side="subject",
+                now_iso=arrive_iso,
+            )
+            self.assertEqual(code, 200, body)
+            self.assertEqual(body["journey"]["current_place_id"], target)
+
+        walk("street_corner", "2026-11-13T10:00:00+08:00", "2026-11-13T10:12:00+08:00")
+
         c1, r1 = mutate_v04_neighborhood_view(
             self.day_root,
             {"action": "shared_shelf_loan", "item_id": "paper_ruler", "operation": "borrow", "loan_hours": 24},
@@ -856,8 +880,12 @@ class TestV04NeighborhoodLiving(unittest.TestCase):
         )
         self.assertEqual(c1, 200)
         self.assertEqual(r1["shared_shelf"]["items_by_id"]["paper_ruler"]["status"], "borrowed")
+        self.assertEqual(r1["shared_shelf"]["items_by_id"]["paper_ruler"]["holder"], "subject")
 
-        # Request extension -> recorded cleanly, zero affection penalty
+        # Request extension -> recorded cleanly, zero affection penalty.  She is
+        # back home by now: an extension is a date move talked over, not a parcel,
+        # so it needs no trip back to the shelf.
+        walk("home", "2026-11-13T11:00:00+08:00", "2026-11-13T11:12:00+08:00")
         c2, r2 = mutate_v04_neighborhood_view(
             self.day_root,
             {
@@ -872,11 +900,14 @@ class TestV04NeighborhoodLiving(unittest.TestCase):
         )
         self.assertEqual(c2, 200)
         ruler = r2["shared_shelf"]["items_by_id"]["paper_ruler"]
-        self.assertEqual(ruler["extension_count"], 1)
+        self.assertEqual(ruler["extension_count"], 0)
+        self.assertEqual(ruler["extension_request"]["state"], "pending")
+        self.assertEqual(ruler["due_at"], r1["shared_shelf"]["items_by_id"]["paper_ruler"]["due_at"])
         self.assertEqual(r2["result"]["affection_penalty"], 0)
         self.assertFalse(r2["shared_shelf"]["affection_score_coupled"])
 
-        # Return to shelf
+        # Return to shelf -- walked back for real, because a hand-over is not remote.
+        walk("street_corner", "2026-11-14T15:40:00+08:00", "2026-11-14T15:52:00+08:00")
         c3, r3 = mutate_v04_neighborhood_view(
             self.day_root,
             {"action": "shared_shelf_loan", "item_id": "paper_ruler", "operation": "return"},
@@ -885,6 +916,7 @@ class TestV04NeighborhoodLiving(unittest.TestCase):
         )
         self.assertEqual(c3, 200)
         self.assertEqual(r3["shared_shelf"]["items_by_id"]["paper_ruler"]["status"], "on_shelf")
+        self.assertEqual(r3["shared_shelf"]["items_by_id"]["paper_ruler"]["holder"], "shared_shelf")
 
     def test_20_public_notice_unread_glance_approach_read_syncs_roadblock_and_real_truth_wins(self) -> None:
         # Post notice warning open_shortcut is blocked (valid 2 hours)
@@ -913,7 +945,21 @@ class TestV04NeighborhoodLiving(unittest.TestCase):
         self.assertIsNone(notice_proj["body"])
         self.assertEqual(unread_v["journey"]["discovered_roadblocks"], [])
 
-        # Approach and call read_public_notice -> body revealed & open_shortcut synced!
+        # 公告是钉在公告栏上的纸：先真的从家走到街角，才谈得上读它（在家直接读会被拒绝）。
+        mutate_v04_neighborhood_view(
+            self.day_root,
+            {"action": "start_journey", "target_place": "street_corner"},
+            actor_side="subject",
+            now_iso="2026-11-13T10:02:00+08:00",
+        )
+        mutate_v04_neighborhood_view(
+            self.day_root,
+            {"action": "advance_or_turnback_journey", "operation": "advance"},
+            actor_side="subject",
+            now_iso="2026-11-13T10:08:00+08:00",
+        )
+
+        # 走到公告栏前再调用 read_public_notice -> body revealed & open_shortcut synced!
         c_rd, r_rd = mutate_v04_neighborhood_view(
             self.day_root,
             {"action": "read_public_notice", "notice_id": "n_road_1"},
@@ -926,6 +972,7 @@ class TestV04NeighborhoodLiving(unittest.TestCase):
 
         # After 2 hours (12:30), notice auto-marks expired=True!
         # Also test conflict: notice said blocked, but real roadblock was never set -> explicit traversal on open_shortcut succeeds!
+        # 她读完后停在街角，所以先从街角走回小院，再从小院原路走上近路。
         mutate_v04_neighborhood_view(
             self.day_root,
             {"action": "start_journey", "target_place": "yard"},
@@ -936,13 +983,13 @@ class TestV04NeighborhoodLiving(unittest.TestCase):
             self.day_root,
             {"action": "advance_or_turnback_journey", "operation": "advance"},
             actor_side="subject",
-            now_iso="2026-11-13T12:27:00+08:00",
+            now_iso="2026-11-13T12:33:00+08:00",
         )
         c_walk, r_walk = mutate_v04_neighborhood_view(
             self.day_root,
             {"action": "start_journey", "target_place": "street_corner", "route_id": "open_shortcut"},
             actor_side="subject",
-            now_iso="2026-11-13T12:30:00+08:00",
+            now_iso="2026-11-13T12:35:00+08:00",
         )
         self.assertEqual(c_walk, 200)
         self.assertEqual(r_walk["journey"]["state"], "in_transit")
@@ -1250,6 +1297,165 @@ class TestV04NeighborhoodLiving(unittest.TestCase):
         for rel_path, expected_sha in FROZEN_ANCHORS.items():
             actual = hashlib.sha256((REPO_ROOT / rel_path).read_bytes()).hexdigest()
             self.assertEqual(actual, expected_sha, f"Frozen anchor modified: {rel_path}")
+
+    def test_29_capacity_is_a_generic_support_attribute_not_an_object_branch(self) -> None:
+        """容量只认支撑位定义：另一处具名 fixture 容量 2 同样生效，未声明则不限。"""
+        fixture_id = "test_porch_shelf"
+        engine.CLOTH_SUPPORTS[fixture_id] = {
+            "place_id": "porch",
+            "shelter": "sheltered",
+            "label": "测试门廊隔板",
+            "capacity": 2,
+        }
+        try:
+            for idx in (1, 2):
+                code, body = mutate_v04_neighborhood_view(
+                    self.day_root,
+                    {
+                        "action": "hang_or_collect_cloth",
+                        "operation": "wet",
+                        "item_id": f"fixture_cloth_{idx}",
+                        "target_support": fixture_id,
+                    },
+                    actor_side="subject",
+                    now_iso=self.t0,
+                )
+                self.assertEqual(code, 200, body)
+            code, third = mutate_v04_neighborhood_view(
+                self.day_root,
+                {
+                    "action": "hang_or_collect_cloth",
+                    "operation": "wet",
+                    "item_id": "fixture_cloth_3",
+                    "target_support": fixture_id,
+                },
+                actor_side="subject",
+                now_iso=self.t0,
+            )
+            self.assertEqual(code, 409, third)
+            self.assertEqual(third["reason_code"], "SUPPORT_AT_CAPACITY")
+            self.assertEqual(third["capacity"], 2)
+            self.assertEqual(third["occupancy"], 2)
+
+            # 未声明 capacity 的既有支撑位保持原行为：yard_line 可接第三件。
+            for idx in (3, 4):
+                code, body = mutate_v04_neighborhood_view(
+                    self.day_root,
+                    {
+                        "action": "hang_or_collect_cloth",
+                        "operation": "wet",
+                        "item_id": f"fixture_cloth_{idx}",
+                        "target_support": "yard_line",
+                    },
+                    actor_side="subject",
+                    now_iso=self.t0,
+                )
+                self.assertEqual(code, 200, body)
+
+            _, view = read_v04_neighborhood_view(
+                self.day_root, has_subject_capability=True, now_iso=self.t0
+            )
+            supports = {
+                row["support_id"]: row for row in view["data"]["courtyard"]["drying_supports"]
+            }
+            self.assertEqual(supports[fixture_id]["capacity"], 2)
+            self.assertEqual(supports[fixture_id]["occupancy"], 2)
+            self.assertTrue(supports[fixture_id]["is_full"])
+            self.assertFalse(supports[fixture_id]["over_capacity"])
+            self.assertIsNone(supports["yard_line"]["capacity"])
+            self.assertEqual(supports["yard_line"]["occupancy"], 2)
+
+            # 挪走一位即释放 fixture 槽位，第三件此时才能放进来。
+            code, moved = mutate_v04_neighborhood_view(
+                self.day_root,
+                {
+                    "action": "hang_or_collect_cloth",
+                    "operation": "move",
+                    "item_id": "fixture_cloth_1",
+                    "target_support": "home_rack",
+                },
+                actor_side="subject",
+                now_iso=self.t0,
+            )
+            self.assertEqual(code, 200, moved)
+            code, accepted = mutate_v04_neighborhood_view(
+                self.day_root,
+                {
+                    "action": "hang_or_collect_cloth",
+                    "operation": "move",
+                    "item_id": "fixture_cloth_3",
+                    "target_support": fixture_id,
+                },
+                actor_side="subject",
+                now_iso=self.t0,
+            )
+            self.assertEqual(code, 200, accepted)
+            state, exists = engine.load_state_readonly(self.day_root)
+            self.assertTrue(exists)
+            self.assertEqual(state["drying_items"]["fixture_cloth_3"]["support_id"], fixture_id)
+            self.assertEqual(
+                engine.support_occupancy(state, fixture_id),
+                2,
+            )
+        finally:
+            engine.CLOTH_SUPPORTS.pop(fixture_id, None)
+
+    def test_30_legacy_over_capacity_is_reported_not_silently_clamped_or_rewritten(self) -> None:
+        """老存档若已超容量：读投影如实报 over_capacity，不自动驱逐，也不因读取而改写。"""
+        for item_id in ("legacy_cloth_a", "legacy_cloth_b"):
+            code, body = mutate_v04_neighborhood_view(
+                self.day_root,
+                {
+                    "action": "hang_or_collect_cloth",
+                    "operation": "wet",
+                    "item_id": item_id,
+                    "target_support": "home_rack",
+                },
+                actor_side="subject",
+                now_iso=self.t0,
+            )
+            self.assertEqual(code, 200, body)
+        state, exists = engine.load_state_readonly(self.day_root)
+        self.assertTrue(exists)
+        for item_id in ("legacy_cloth_a", "legacy_cloth_b"):
+            state["drying_items"][item_id]["support_id"] = "porch_hook"
+        engine.save_state_atomic(self.day_root, state)
+        path = engine.state_file_path(self.day_root)
+        bytes_before = path.read_bytes()
+
+        code, view = read_v04_neighborhood_view(
+            self.day_root, has_subject_capability=True, now_iso=self.t0
+        )
+        self.assertEqual(code, 200)
+        supports = {
+            row["support_id"]: row for row in view["data"]["courtyard"]["drying_supports"]
+        }
+        hook = supports["porch_hook"]
+        self.assertEqual(hook["capacity"], 1)
+        self.assertEqual(hook["occupancy"], 2)
+        self.assertEqual(hook["remaining_slots"], 0)
+        self.assertTrue(hook["is_full"])
+        self.assertTrue(hook["over_capacity"])
+        self.assertEqual(path.read_bytes(), bytes_before)
+
+        # 新放置仍被容量拒绝；既有两位不被自动驱逐或改写。
+        code, rejected = mutate_v04_neighborhood_view(
+            self.day_root,
+            {
+                "action": "hang_or_collect_cloth",
+                "operation": "wet",
+                "item_id": "legacy_cloth_c",
+                "target_support": "porch_hook",
+            },
+            actor_side="subject",
+            now_iso=self.t0,
+        )
+        self.assertEqual(code, 409, rejected)
+        self.assertEqual(rejected["reason_code"], "SUPPORT_AT_CAPACITY")
+        state, _ = engine.load_state_readonly(self.day_root)
+        self.assertEqual(state["drying_items"]["legacy_cloth_a"]["support_id"], "porch_hook")
+        self.assertEqual(state["drying_items"]["legacy_cloth_b"]["support_id"], "porch_hook")
+        self.assertNotIn("legacy_cloth_c", state["drying_items"])
 
 
 if __name__ == "__main__":

@@ -192,10 +192,23 @@ class TestW56VenueBinding(_TmpCase):
 
 
 class TestW56KitchenAndCourtesy(_TmpCase):
-    def _eat_transition(self, root: Path, state: dict[str, Any], tok: str) -> dict[str, Any]:
-        prev = {"local_date": D1, "kind": "eating", "primitive": "eating", "started_hm": tok,
-                "title_cn": "晚饭", "effect": {}}
-        cur = {"kind": "free_home", "primitive": "free_home", "started_hm": "19:30", "title_cn": "自在生活"}
+    def _attended_eat_marker(self, root: Path) -> dict[str, Any]:
+        """Run the official clock so the marker's attendance is written by the engine."""
+        dl.apply_daily_living_action(
+            root, {"action": "start_meal", "meal_slot": "dinner"},
+            actor_side="subject", now_iso=f"{D1}T18:00:00+08:00",
+        )
+        for hm in ("18:00", "18:10", "18:20", "18:30", "18:39"):
+            dl.tick_daily_living_routine(root, f"{D1}T{hm}:00+08:00", release_autonomy=False)
+        doc = json.loads(dl.daily_living_state_path(root).read_text(encoding="utf-8"))
+        marker = dict(doc["last_tick_marker"])
+        self.assertEqual(marker["ticked_at"], f"{D1}T18:39:00+08:00")
+        self.assertFalse(bool(marker.get("interrupted")))
+        return marker
+
+    def _eat_transition(self, root: Path, state: dict[str, Any]) -> dict[str, Any]:
+        prev = self._attended_eat_marker(root)
+        cur = {"kind": "free_home", "primitive": "free_home", "started_hm": "18:40", "title_cn": "自在生活"}
         return dl.settle_slot_transition_effects(
             root, state, prev, {"local_date": D1, "current_activity": cur}, _dt(T_EVE),
         )
@@ -204,19 +217,19 @@ class TestW56KitchenAndCourtesy(_TmpCase):
         root = self.root("meal")
         absent = self.root("meal_absent")
         st_absent: dict[str, Any] = {}
-        self._eat_transition(absent, st_absent, "18:00")
+        self._eat_transition(absent, st_absent)
         self.assertNotIn("improvised_dish_counts", st_absent)
 
         _ensure_kitchen(root)
         state: dict[str, Any] = {}
-        out = self._eat_transition(root, state, "18:00")
+        out = self._eat_transition(root, state)
         self.assertTrue(any(e.startswith("meal_improvised:") for e in out["settled_events"]), out)
         counts = state["improvised_dish_counts"]
         dish = next(iter(counts))
         self.assertEqual(counts[dish], 1)
         traces = [t["summary_cn"] for t in state.get("settled_traces") or []]
         self.assertTrue(any(dish in t for t in traces))
-        replay = self._eat_transition(root, state, "18:00")
+        replay = self._eat_transition(root, state)
         self.assertFalse(any(e.startswith("meal_improvised:") for e in replay["settled_events"]))
 
         self.assertTrue(dl._promote_improvised_dish_to_home_recipes(root, dish, now_iso=T_EVE))
@@ -228,7 +241,7 @@ class TestW56KitchenAndCourtesy(_TmpCase):
         twin = self.root("meal_twin")
         _ensure_kitchen(twin)
         twin_state: dict[str, Any] = {"improvised_dish_counts": {dish: 1}}
-        twin_out = self._eat_transition(twin, twin_state, "18:00")
+        twin_out = self._eat_transition(twin, twin_state)
         if dish in twin_state["improvised_dish_counts"] and twin_state["improvised_dish_counts"][dish] >= 2:
             self.assertTrue(any(e.startswith("home_recipe_promoted:") for e in twin_out["settled_events"]))
             self.assertIn(dish, twin_state["promoted_home_recipes"])
@@ -236,27 +249,31 @@ class TestW56KitchenAndCourtesy(_TmpCase):
     def test_return_home_stale_discovery_is_gentle_and_acknowledged(self) -> None:
         root = self.root("stale")
         _ensure_kitchen(root)
+        dl.apply_daily_living_action(
+            root, {"action": "go_errand_outing"},
+            actor_side="subject", now_iso=f"{D1}T15:00:00+08:00",
+        )
+        for hm in ("15:00", "15:10", "15:20", "15:30", "15:40", "15:50"):
+            dl.tick_daily_living_routine(root, f"{D1}T{hm}:00+08:00", release_autonomy=False)
         st = matter._read_state_zero_write(root)
         obj = st["matter_objects"]["tofu_w56"]
         obj["impression_stale"] = True
         matter._atomic_write_state(root, st)
-        state: dict[str, Any] = {}
-        prev = {"local_date": D1, "kind": "errand_outing", "primitive": "casual_away", "started_hm": "15:00",
-                "title_cn": "出门散步", "away_from_home": True, "effect": {}}
-        cur = {"kind": "free_home", "primitive": "free_home", "started_hm": "16:00", "title_cn": "自在生活"}
-        out = dl.settle_slot_transition_effects(
-            root, state, prev, {"local_date": D1, "current_activity": cur}, _dt("2026-11-23T16:05:00+08:00"),
-        )
+        out = dl.tick_daily_living_routine(root, f"{D1}T16:05:00+08:00", release_autonomy=False)
+        self.assertIsNotNone(out)
         self.assertTrue(any(e.startswith("stale_discovery:") for e in out["settled_events"]), out)
+        state = json.loads(dl.daily_living_state_path(root).read_text(encoding="utf-8"))
         stale_traces = [t for t in state["settled_traces"] if str(t["slot_key"]).startswith("stale:")]
         self.assertEqual(len(stale_traces), 1)
         self.assertIn("嫩豆腐", stale_traces[0]["summary_cn"])
         self.assertIn("好像不在原来的位置", stale_traces[0]["summary_cn"])
         self.assertNotIn("伴侣", stale_traces[0]["summary_cn"])
-        again = dl.settle_slot_transition_effects(
-            root, state, prev, {"local_date": D1, "current_activity": cur}, _dt("2026-11-23T16:10:00+08:00"),
+        again = dl.tick_daily_living_routine(root, f"{D1}T16:10:00+08:00", release_autonomy=False)
+        self.assertFalse(any(e.startswith("stale_discovery:") for e in (again or {}).get("settled_events", [])))
+        state_again = json.loads(dl.daily_living_state_path(root).read_text(encoding="utf-8"))
+        self.assertEqual(
+            len([t for t in state_again["settled_traces"] if str(t["slot_key"]).startswith("stale:")]), 1,
         )
-        self.assertFalse(any(e.startswith("stale_discovery:") for e in again["settled_events"]))
 
     def test_rainy_eatery_meal_redeems_ginger_soup_with_zero_coin(self) -> None:
         root = self.root("ginger")

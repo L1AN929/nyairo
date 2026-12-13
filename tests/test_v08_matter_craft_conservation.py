@@ -88,7 +88,12 @@ class MatterCraftConservationTest(unittest.TestCase):
         return engine._read_state_zero_write(self.root)["matter_objects"][object_id]
 
     def _act(self, payload: dict, *, now: str = T0) -> dict:
-        receipt = engine.compose_open_act(self.root, payload, now_iso=now)
+        def source(artifact_id, version_id, subject_view):
+            excerpts = {"art-sea-wind": "第三稿开头：海边的风把纸吹得直响", "art-secret": "只给自己看的第三稿结尾"}
+            return {"ok": artifact_id in excerpts and version_id == "v3", "view": "subject",
+                    "artifact_id": artifact_id, "version_id": version_id, "version_number": 3,
+                    "excerpt": excerpts.get(artifact_id, "")}
+        receipt = engine.compose_open_act(self.root, payload, now_iso=now, work_source_resolver=source)
         self.assertEqual(receipt["llm_calls"], 0)
         return receipt
 
@@ -309,6 +314,7 @@ class MatterCraftConservationTest(unittest.TestCase):
         shared = self._obj("card_01", actor_side="partner", now=_at(130))
         self.assertEqual(set(shared["transcribed_source"]), {
             "artifact_id", "version_id", "snapshot_excerpt_cn", "transcribed_at",
+            "source_verified", "source_version_number",
         })
         self.assertEqual(shared["transcribed_source"]["snapshot_excerpt_cn"], excerpt)
         self.assertNotIn("draft_body", shared)

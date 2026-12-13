@@ -9,6 +9,12 @@ there, and -- when the instance enables it -- the World's own current ambient fa
 the honest list of what could *not* be read.  It replaces the old situation
 context, where a place was only an id and the model had to guess that ``place:home`` was a room.
 
+Ch.41 §一/§二: ``surface`` is the seam's own observation of the furniture surfaces at the place
+she is standing in (exposure + what state the surface is in right now, e.g. a bench that is really
+wet because it has been raining on it).  It is the same kind of thing as ``ambient`` -- a scene
+fact, not an offer, not a recommendation and not a grant -- and it is present only while she is
+really there: the seam puts nothing in when she is elsewhere.
+
 Where the data comes from (and what it never does)
 --------------------------------------------------
 * Preferred source: the World seam's own contract ``provider.daily_life_context(limit=8)``
@@ -60,6 +66,10 @@ MAX_READING_CHARS = 400
 #: v0.6 ambient background: the World's own per-day cap is 3; this view never enlarges it.
 MAX_AMBIENT_EVENTS = 3
 MAX_AMBIENT_SUMMARY_CHARS = 240
+#: v0.8 free-form world intent: how many really-observed object/area refs one prompt may
+#: carry as the legal target set.  Rows come from the World owner's subject view and are
+#: bounded again here so a caller cannot enlarge the prompt.
+MAX_MATTER_REFS = 24
 
 REASON_NOT_WIRED = "WORLD_OBSERVATION_NOT_WIRED"
 REASON_CONTRACT_FAILED = "DAILY_LIFE_CONTEXT_FAILED"
@@ -180,6 +190,9 @@ def _bounded_contract(raw: Any, *, limit: int, observed_at: Optional[str]) -> di
     ambient = _bound_ambient(raw.get("ambient"))
     if ambient:
         out["ambient"] = ambient
+    surface = _bound_surface(raw.get("surface"))
+    if surface:
+        out["surface"] = surface
     raw_labels = raw.get("candidate_labels")
     if isinstance(raw_labels, Mapping):
         cand_labels = {
@@ -231,6 +244,42 @@ def _bound_ambient(raw: Any) -> dict[str, Any]:
         out["events"] = events
     if status == STATUS_UNAVAILABLE:
         out["reason_code"] = _text(raw.get("reason_code") or "", 60) or None
+    return out
+
+
+def _bound_surface(raw: Any) -> dict[str, Any]:
+    """Ch.41 §一/§二: 她脚下这个地点露天的家具表面，此刻是什么状态（场景事实，不是建议）。
+
+    The seam already decided *whether* this is knowable (it only puts the block in when she is
+    really standing there and the same World has a weather record).  This only keeps the
+    observable bands, the object it belongs to and the one-line note, capped hard.
+    """
+
+    if not isinstance(raw, Mapping):
+        return {}
+    out: dict[str, Any] = {}
+    for key, limit in (("place_id", MAX_REF_CHARS), ("weather", 24), ("weather_since", 40),
+                       ("observed_at", 40)):
+        text = _text(raw.get(key), limit)
+        if text:
+            out[key] = text
+    seats: list[dict[str, Any]] = []
+    for item in list(raw.get("seats") or [])[:MAX_ENTRIES]:
+        if not isinstance(item, Mapping):
+            continue
+        object_id = _ref(item.get("object_id"))
+        if not object_id:
+            continue
+        entry: dict[str, Any] = {"object_id": object_id}
+        for key, limit in (("name", MAX_NAME_CHARS), ("exposure", 24),
+                           ("surface_band", 24), ("sitting_affordance", 32),
+                           ("note", MAX_TEXT_CHARS)):
+            text = _text(item.get(key), limit)
+            if text:
+                entry[key] = text
+        seats.append(entry)
+    if seats:
+        out["seats"] = seats
     return out
 
 
@@ -580,6 +629,40 @@ def _fallback_from_observation(provider: Any, *, limit: int,
     }
 
 
+def bound_matter_refs(raw: Any, *, limit: int = MAX_MATTER_REFS) -> list[dict[str, str]]:
+    """The bounded observed object/area refs a free-form draft may name.
+
+    Input is the cycle's own list built from the World owner's subject view.  This only
+    keeps the identity fields, drops an empty/garbage row, de-duplicates by ref and caps the
+    count; it never broadens what was observed and never invents a ref.
+    """
+
+    try:
+        bound = max(1, int(limit))
+    except (TypeError, ValueError):
+        bound = MAX_MATTER_REFS
+    rows: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in list(raw or ()):
+        if not isinstance(item, Mapping):
+            continue
+        ref = _ref(item.get("ref") or item.get("object_id") or item.get("zone_id"))
+        if not ref or ref in seen:
+            continue
+        seen.add(ref)
+        entry: dict[str, str] = {"ref": ref}
+        label = _text(item.get("label") or item.get("label_cn"), MAX_NAME_CHARS)
+        if label:
+            entry["label"] = label
+        kind = _text(item.get("kind"), 16)
+        if kind:
+            entry["kind"] = kind
+        rows.append(entry)
+        if len(rows) >= bound:
+            break
+    return rows
+
+
 def bound_for_prompt(context: Any, *, limit: int = MAX_ENTRIES) -> dict[str, Any]:
     """Re-bound an already-built view for a prompt (idempotent, safe on ``None``/garbage)."""
 
@@ -599,6 +682,14 @@ def bound_for_prompt(context: Any, *, limit: int = MAX_ENTRIES) -> dict[str, Any
     ambient = _bound_ambient(context.get("ambient"))
     if ambient:
         out["ambient"] = ambient
+    surface = _bound_surface(context.get("surface"))
+    if surface:
+        out["surface"] = surface
+    # v0.8 free-form world intent: the exact observed refs a self-proposed action may
+    # name this round.  Only the identity rows travel; the owner still validates.
+    matter_refs = bound_matter_refs(context.get("matter_refs"), limit=limit)
+    if matter_refs:
+        out["matter_refs"] = matter_refs
     if context.get("reason_code"):
         out["reason_code"] = _text(context.get("reason_code"), 60)
     return {key: value for key, value in out.items() if value not in ("", [], {})}
@@ -608,6 +699,7 @@ __all__ = [
     "CONTRACT_FUNCTION",
     "MAX_AMBIENT_EVENTS",
     "MAX_ENTRIES",
+    "MAX_MATTER_REFS",
     "REASON_CONTRACT_FAILED",
     "REASON_CONTRACT_SHAPE",
     "REASON_NO_OBSERVATION",
@@ -619,6 +711,7 @@ __all__ = [
     "STATUS_PARTIAL",
     "STATUS_UNAVAILABLE",
     "bound_for_prompt",
+    "bound_matter_refs",
     "contract_available",
     "empty_context",
     "read_live_context",

@@ -97,6 +97,9 @@ class _FinitePhase:
     start_hour: int
     end_hour: int
     summary: str
+    #: 作者声明的可听投影：False=不可听、True=summary 即听觉描述、
+    #: str=明确听觉描述、None=未声明（读端不得把全文当隔墙可听）。
+    audible: Any = None
 
 
 @dataclass(frozen=True)
@@ -119,6 +122,8 @@ class _Template:
     end_hour: int
     category: str = CATEGORY_DAILY
     finite: Optional[_FiniteSpec] = None
+    #: 同上：作者声明的可听投影；None 表示未声明。
+    audible: Any = None
 
 
 #: 默认世界（汐见市）的有效模板目录：24 条，日常/会变/跨天各 8 条。
@@ -130,32 +135,65 @@ class _Template:
 #: 世界包环境叙述，不授予动作许可。
 _TEMPLATES = (
     # -- 日常小事（8 条，含既有两条） -------------------------------------
-    _Template("school_notice", "school", "今天公告栏贴了文化祭筹备通知", 0, 24),
-    _Template("home_window_sound", "home", "窗外风声清缓，远处偶有街巷轻响", 0, 24),
+    _Template(
+        "school_notice", "school", "今天公告栏贴了文化祭筹备通知", 0, 24, audible=False
+    ),
+    _Template(
+        "home_window_sound",
+        "home",
+        "窗外风声清缓，远处偶有街巷轻响",
+        0,
+        24,
+        audible=True,
+    ),
     _Template(
         "convenience_store_morning_delivery",
         "convenience_store",
         "早班的送货车停在便利店后门",
         6,
         10,
+        audible="便利店后门传来送货车停靠和卸货的声响",
     ),
-    _Template("school_gate_sweeping", "school", "校门口有人在扫落叶", 7, 9),
+    _Template(
+        "school_gate_sweeping",
+        "school",
+        "校门口有人在扫落叶",
+        7,
+        9,
+        audible="校门口传来扫帚扫过落叶的沙沙声",
+    ),
     _Template(
         "home_goods_store_display",
         "home_goods_store",
         "家居店把新到的坐垫摆到门口",
         9,
         19,
+        audible=False,
     ),
-    _Template("park_free_paper", "park", "长椅上放着一份被翻过的免费传单", 7, 19),
+    _Template(
+        "park_free_paper",
+        "park",
+        "长椅上放着一份被翻过的免费传单",
+        7,
+        19,
+        audible=False,
+    ),
     _Template(
         "nearby_street_school_children",
         "nearby_street",
         "放学时段有几个学生从街口经过",
         15,
         17,
+        audible="放学时段街口传来几个学生说笑着经过的声音",
     ),
-    _Template("home_morning_light", "home", "早晨的光从窗帘缝里照进来", 6, 9),
+    _Template(
+        "home_morning_light",
+        "home",
+        "早晨的光从窗帘缝里照进来",
+        6,
+        9,
+        audible=False,
+    ),
     # -- 会变（8 条，含既有三条；全部为时间窗事实） ------------------------
     _Template(
         "park_maintenance",
@@ -164,6 +202,7 @@ _TEMPLATES = (
         8,
         18,
         category=CATEGORY_CHANGING,
+        audible="草坪那边传来维护作业的声响",
     ),
     _Template(
         "convenience_store_promotion",
@@ -172,6 +211,7 @@ _TEMPLATES = (
         18,
         22,
         category=CATEGORY_CHANGING,
+        audible=False,
     ),
     _Template(
         "street_construction",
@@ -180,6 +220,7 @@ _TEMPLATES = (
         6,
         20,
         category=CATEGORY_CHANGING,
+        audible="路边传来修排水管的敲击声",
     ),
     _Template(
         "school_afternoon_practice",
@@ -188,6 +229,7 @@ _TEMPLATES = (
         15,
         18,
         category=CATEGORY_CHANGING,
+        audible=True,
     ),
     _Template(
         "convenience_store_evening_queue",
@@ -196,6 +238,7 @@ _TEMPLATES = (
         17,
         20,
         category=CATEGORY_CHANGING,
+        audible=False,
     ),
     _Template(
         "park_sunset_shadows",
@@ -204,6 +247,7 @@ _TEMPLATES = (
         16,
         19,
         category=CATEGORY_CHANGING,
+        audible=False,
     ),
     _Template(
         "home_goods_store_closing",
@@ -212,6 +256,7 @@ _TEMPLATES = (
         17,
         19,
         category=CATEGORY_CHANGING,
+        audible="家居店门口传来搬动样品的声响",
     ),
     _Template(
         "nearby_street_evening_lights",
@@ -220,6 +265,7 @@ _TEMPLATES = (
         18,
         22,
         category=CATEGORY_CHANGING,
+        audible=False,
     ),
     # -- 有限跨天（8 条；固定世界日期 2026-10-24～2026-11-01，每天恰有两条
     #    处于阶段中；期限后消失，之后 +8/+16/远未来都不再复活） ----------------
@@ -237,10 +283,18 @@ _TEMPLATES = (
             end_reason="施工结束，围挡撤除",
             phases=(
                 _FinitePhase(
-                    date(2026, 10, 24), 7, 24, "街口贴出排水管施工的预告，写着明天开始"
+                    date(2026, 10, 24),
+                    7,
+                    24,
+                    "街口贴出排水管施工的预告，写着明天开始",
+                    audible=False,
                 ),
                 _FinitePhase(
-                    date(2026, 10, 25), 6, 18, "排水管施工开始了，半条路面围了起来"
+                    date(2026, 10, 25),
+                    6,
+                    18,
+                    "排水管施工开始了，半条路面围了起来",
+                    audible="街口传来排水管施工的敲击声",
                 ),
             ),
         ),
@@ -259,10 +313,18 @@ _TEMPLATES = (
             end_reason="轮休养护期满，围栏撤走",
             phases=(
                 _FinitePhase(
-                    date(2026, 10, 25), 8, 20, "公园草坪边立起牌子，说这周要轮休养护"
+                    date(2026, 10, 25),
+                    8,
+                    20,
+                    "公园草坪边立起牌子，说这周要轮休养护",
+                    audible=False,
                 ),
                 _FinitePhase(
-                    date(2026, 10, 26), 8, 18, "草坪的一半被围起来养护，另一半还能走"
+                    date(2026, 10, 26),
+                    8,
+                    18,
+                    "草坪的一半被围起来养护，另一半还能走",
+                    audible=False,
                 ),
             ),
         ),
@@ -281,10 +343,18 @@ _TEMPLATES = (
             end_reason="筹备布置结束，场地恢复上课",
             phases=(
                 _FinitePhase(
-                    date(2026, 10, 26), 9, 17, "公告栏贴出文化祭筹备安排，周五开始布置"
+                    date(2026, 10, 26),
+                    9,
+                    17,
+                    "公告栏贴出文化祭筹备安排，周五开始布置",
+                    audible=False,
                 ),
                 _FinitePhase(
-                    date(2026, 10, 27), 9, 16, "几间教室开始搬桌椅，准备文化祭布置"
+                    date(2026, 10, 27),
+                    9,
+                    16,
+                    "几间教室开始搬桌椅，准备文化祭布置",
+                    audible="几间教室里传来搬动桌椅的声响",
                 ),
             ),
         ),
@@ -303,10 +373,18 @@ _TEMPLATES = (
             end_reason="人行道维修结束，窄道撤除",
             phases=(
                 _FinitePhase(
-                    date(2026, 10, 27), 8, 20, "便利店门前的人行道画了维修标记"
+                    date(2026, 10, 27),
+                    8,
+                    20,
+                    "便利店门前的人行道画了维修标记",
+                    audible=False,
                 ),
                 _FinitePhase(
-                    date(2026, 10, 28), 7, 17, "人行道维修开始，门口留出一条窄道"
+                    date(2026, 10, 28),
+                    7,
+                    17,
+                    "人行道维修开始，门口留出一条窄道",
+                    audible="便利店门前传来路面维修的敲击声",
                 ),
             ),
         ),
@@ -325,10 +403,18 @@ _TEMPLATES = (
             end_reason="新货上架完毕，纸箱清走",
             phases=(
                 _FinitePhase(
-                    date(2026, 10, 28), 10, 19, "家居店说新一批货明天到，今天先清出货架"
+                    date(2026, 10, 28),
+                    10,
+                    19,
+                    "家居店说新一批货明天到，今天先清出货架",
+                    audible=False,
                 ),
                 _FinitePhase(
-                    date(2026, 10, 29), 10, 18, "新货到了，店员在拆箱上架"
+                    date(2026, 10, 29),
+                    10,
+                    18,
+                    "新货到了，店员在拆箱上架",
+                    audible="家居店里传来拆箱和搬动货品的声响",
                 ),
             ),
         ),
@@ -447,6 +533,19 @@ def _bounded_summary(value: Any) -> str:
     result = value.strip()
     if not result or len(result) > MAX_SUMMARY_LENGTH:
         raise AmbientWorldEventError("event summary is outside its bound")
+    return result
+
+
+def _bounded_audible(value: Any) -> Any:
+    """Author-declared audible projection: bool or bounded explicit text."""
+
+    if value is None or isinstance(value, bool):
+        return value
+    if not isinstance(value, str):
+        raise AmbientWorldEventError("event audible projection is invalid")
+    result = value.strip()
+    if not result or len(result) > MAX_SUMMARY_LENGTH:
+        raise AmbientWorldEventError("event audible projection is outside its bound")
     return result
 
 
@@ -609,12 +708,12 @@ def _finite_from_mapping(raw: Any) -> _FiniteSpec:
     phases: list[_FinitePhase] = []
     previous: Optional[date] = None
     for item in phases_raw:
-        if not isinstance(item, Mapping) or set(item) != {
-            "local_date",
-            "start_hour",
-            "end_hour",
-            "summary",
-        }:
+        required = {"local_date", "start_hour", "end_hour", "summary"}
+        if (
+            not isinstance(item, Mapping)
+            or not required.issubset(item)
+            or set(item) - required - {"audible"}
+        ):
             raise AmbientWorldEventError("finite event phase has an invalid schema")
         try:
             local_date = date.fromisoformat(item["local_date"])
@@ -641,6 +740,7 @@ def _finite_from_mapping(raw: Any) -> _FiniteSpec:
                 start_hour=start_hour,
                 end_hour=end_hour,
                 summary=_bounded_summary(item["summary"]),
+                audible=_bounded_audible(item.get("audible")),
             )
         )
     return _FiniteSpec(
@@ -696,6 +796,7 @@ def _template_from_mapping(item: Mapping[str, Any]) -> _Template:
         end_hour=end_hour,
         category=category,
         finite=finite,
+        audible=_bounded_audible(item.get("audible")),
     )
 
 
@@ -705,6 +806,111 @@ def _active_templates(
     """活动世界的环境事件模板（未配置世界包时即汐见市 _TEMPLATES）。"""
     world = wrd.active_world(environment)
     return tuple(_template_from_mapping(item) for item in world.ambient_templates)
+
+
+#: 支持作者可听声明的世界包格式。旧 v1 包继续按既有读法保读，不强制升级。
+AUDIBLE_DECLARATION_SCHEMA = "worldgen.ambient.v2"
+
+
+def audible_declaration_capable(
+    environment: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Whether the active world package opted into explicit audible declarations."""
+
+    try:
+        world = wrd.active_world(environment)
+    except Exception:
+        return False
+    return getattr(world, "ambient_schema_version", None) == AUDIBLE_DECLARATION_SCHEMA
+
+
+def declared_audible_projection(
+    event: Mapping[str, Any],
+    *,
+    environment: Optional[Mapping[str, str]] = None,
+) -> Optional[dict[str, Any]]:
+    """Author-declared audible projection for one materialized ambient event.
+
+    ``None`` means the author made no declaration; readers must not treat the
+    whole summary as through-wall audible in that case.  Otherwise returns
+    ``{"audible": False}`` for an explicitly silent fact, or
+    ``{"audible": True, "summary": "<text>"}`` for an audible one.  This is a
+    structured lookup by ``event_type`` / phase date -- never a guess from the
+    free-text summary.
+    """
+
+    event_type = str(event.get("event_type") or "").strip()
+    if not event_type:
+        return None
+    try:
+        templates = _active_templates(environment)
+    except Exception:
+        return None
+    for template in templates:
+        if template.event_type != event_type:
+            continue
+        declared = template.audible
+        if template.finite is not None:
+            day_text = str(event.get("local_date") or "").strip()
+            for phase in template.finite.phases:
+                if phase.local_date.isoformat() != day_text:
+                    continue
+                declared = phase.audible if phase.audible is not None else template.audible
+                break
+            else:
+                return None
+        if declared is None:
+            return None
+        if declared is False:
+            return {"audible": False}
+        if declared is True:
+            summary = event.get("payload")
+            text = (
+                _bounded_summary(summary.get("summary"))
+                if isinstance(summary, Mapping)
+                else ""
+            )
+            return {"audible": True, "summary": text}
+        return {"audible": True, "summary": _bounded_summary(declared)}
+    return None
+
+
+#: Where a followable sound's text came from.  A caller may treat this as a *reason* to
+#: walk toward the place, never as an action grant.
+FOLLOWABLE_SOUND_SOURCE = "world_ambient_events.followable_sound_source"
+
+
+def followable_sound_source(
+    event: Mapping[str, Any],
+    *,
+    environment: Optional[Mapping[str, str]] = None,
+) -> Optional[dict[str, Any]]:
+    """The bounded, author-declared audible fact one ambient event really contributes.
+
+    This is the read-only projection for callers that may treat a sound as a *reason* to
+    walk toward the place that produced it.  It returns ``None`` when the author made no
+    ``audible`` declaration -- the v2 "邻处传来无法分辨内容的环境声" fallback is the lack
+    of a specific source, not a followable one -- when the event is explicitly silent, or
+    when the declared text is empty.  Audibility is never guessed from the summary, and
+    nothing here writes, ranks, scores or authorizes an action.
+    """
+
+    declared = declared_audible_projection(event, environment=environment)
+    if not isinstance(declared, Mapping) or declared.get("audible") is not True:
+        return None
+    text = str(declared.get("summary") or "").strip()
+    if not text:
+        return None
+    return {
+        "event_id": str(event.get("event_id") or "").strip() or None,
+        "event_type": str(event.get("event_type") or "").strip() or None,
+        "location_id": str(event.get("location_id") or "").strip() or None,
+        "summary": _bounded_summary(text),
+        "valid_from": str(event.get("valid_from") or "").strip() or None,
+        "valid_until": str(event.get("valid_until") or "").strip() or None,
+        "source": FOLLOWABLE_SOUND_SOURCE,
+        "action_grant": False,
+    }
 
 
 _RAIN_SOUND_TOKENS: tuple[str, ...] = (
@@ -877,6 +1083,7 @@ def _apply_weather_to_templates(
                     end_hour=template.end_hour,
                     category=template.category,
                     finite=template.finite,
+                    audible=template.audible,
                 )
             )
             continue
@@ -1070,12 +1277,14 @@ def ambient_template_catalog(
                 "starts_on": finite.starts_on.isoformat() if finite else None,
                 "ends_on": finite.ends_on.isoformat() if finite else None,
                 "end_reason": finite.end_reason if finite else None,
+                "audible": template.audible,
                 "phases": [
                     {
                         "local_date": phase.local_date.isoformat(),
                         "start_hour": phase.start_hour,
                         "end_hour": phase.end_hour,
                         "summary": phase.summary,
+                        "audible": phase.audible,
                     }
                     for phase in (finite.phases if finite else ())
                 ],
@@ -1094,6 +1303,7 @@ def ambient_template_catalog(
 
 __all__ = [
     "AmbientWorldEventError",
+    "AUDIBLE_DECLARATION_SCHEMA",
     "CATEGORY_CHANGING",
     "CATEGORY_CROSS_DAY",
     "CATEGORY_DAILY",
@@ -1106,7 +1316,11 @@ __all__ = [
     "WORLD_TIMEZONE",
     "active_ambient_events",
     "align_local_time",
+    "audible_declaration_capable",
     "ambient_template_catalog",
+    "declared_audible_projection",
     "feature_enabled",
+    "followable_sound_source",
+    "FOLLOWABLE_SOUND_SOURCE",
     "materialize_ambient_events",
 ]

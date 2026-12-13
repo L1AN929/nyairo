@@ -211,7 +211,7 @@ class TestV02AgencyDepthEngineAndView(unittest.TestCase):
             )
             self.assertEqual(code, 200)
 
-    def test_06_exposure_satiation_lowers_weight_without_erasing_supported_status(self) -> None:
+    def test_06_exposure_satiation_lowers_weight_without_inventing_result_evidence(self) -> None:
         self.record_earlier_choices("绘画题材", "雨夜街角", "晴日海岸")
         for hr in ("09", "12"):
             ad_view.mutate_v02_agency_depth_view(
@@ -250,7 +250,7 @@ class TestV02AgencyDepthEngineAndView(unittest.TestCase):
         )
         self.assertEqual(code, 200)
         pref = doc["preferences"][0]
-        self.assertEqual(pref["status"], "SUPPORTED")
+        self.assertEqual(pref["status"], "TENTATIVE")  # No independent outcome recorded.
         self.assertTrue(pref["saturated"])
         self.assertEqual(pref["satiation_state"], "saturated")
         self.assertGreaterEqual(pref["satiation_score"], 0.70)
@@ -330,7 +330,7 @@ class TestV02AgencyDepthEngineAndView(unittest.TestCase):
         )
         self.assertEqual(code, 200)
         pref = redisc["preferences"][0]
-        self.assertEqual(pref["status"], "SUPPORTED")
+        self.assertEqual(pref["status"], "TENTATIVE")  # No independent outcome recorded.
         self.assertEqual(pref["satiation_state"], "rediscovered")
         self.assertFalse(pref["saturated"])
         self.assertEqual(pref["candidate_weight_multiplier"], 1.1)

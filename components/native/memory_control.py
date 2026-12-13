@@ -426,25 +426,41 @@ class MemoryControlLedger:
                 c.close()
             e = readonly(self.evidence)
             try:
+                replacement_to_root: dict[str, str] = {}
+                active_by_root: dict[str, dict[str, Any]] = {}
+                root_siblings: dict[str, set[str]] = {}
                 for row in rows:
-                    event = self._event(e, row['target_event'])
+                    target_id = str(row['target_event'])
+                    event = self._event(e, target_id)
                     siblings = e.execute('SELECT event_id,turn_id FROM evidence_events '
                                          'WHERE conversation_id=? AND turn_id=?',
                                          (self.conversation, event['turn_id'])).fetchall()
-                    out.blocked_events.update(str(s['event_id']) for s in siblings)
+                    sib_ids = {str(s['event_id']) for s in siblings}
+                    out.blocked_events.update(sib_ids)
                     out.blocked_turns.add(str(event['turn_id']))
                     out.controls += 1
+                    root = replacement_to_root.get(target_id, target_id)
+                    chain_sibs = root_siblings.setdefault(root, set())
+                    chain_sibs.update(sib_ids)
                     if row['kind'] == 'CORRECT':
                         replacement = self._event(e, row['replacement_event'])
                         command = replacement['content'].split(maxsplit=3)
                         if len(command) == 4 and command[:2] == ['/memory', 'correct'] and command[2] == row['target_event']:
                             replacement['content'] = command[3]
-                        out.corrected_events[replacement['event_id']] = replacement['content']
-                        for sibling in siblings:
-                            out.replacements[str(sibling['event_id'])] = replacement
+                        old_rep = active_by_root.get(root)
+                        if old_rep is not None and str(old_rep['event_id']) != str(replacement['event_id']):
+                            old_rep_id = str(old_rep['event_id'])
+                            out.blocked_events.add(old_rep_id)
+                            chain_sibs.add(old_rep_id)
+                        replacement_to_root[str(replacement['event_id'])] = root
+                        active_by_root.pop(root, None)
+                        active_by_root[root] = replacement
                     else:
-                        for sibling in siblings:
-                            out.replacements.pop(str(sibling['event_id']), None)
+                        old_rep = active_by_root.pop(root, None)
+                        if old_rep is not None:
+                            old_rep_id = str(old_rep['event_id'])
+                            out.blocked_events.add(old_rep_id)
+                            chain_sibs.add(old_rep_id)
                 # Retained deletions are merged after the control rows: they survive an older
                 # control file and cover their whole turn even if the evidence file was restored.
                 epochs = [rows[-1]['created_at']] if rows else []
@@ -457,6 +473,18 @@ class MemoryControlLedger:
                         str(item) for item in authority_projection.blocked_source_refs)
                     if authority_projection.latest_created_at:
                         epochs.append(authority_projection.latest_created_at)
+                for root, replacement in active_by_root.items():
+                    rep_id = str(replacement['event_id'])
+                    rep_turn = str(replacement.get('turn_id') or '')
+                    chain_sibs = root_siblings.get(root, set())
+                    if rep_id in out.blocked_events or (rep_turn and rep_turn in out.blocked_turns):
+                        continue
+                    if authority_projection is not None and root in authority_projection.blocked_events:
+                        out.blocked_events.add(rep_id)
+                        continue
+                    out.corrected_events[rep_id] = replacement['content']
+                    for sid in chain_sibs:
+                        out.replacements[sid] = replacement
                 # Historical output may repeat a forgotten fact. Once a control exists,
                 # project from a fresh conversation epoch; raw stored records stay intact.
                 out.history_after = max(epochs) if epochs else None

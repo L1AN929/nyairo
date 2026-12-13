@@ -403,7 +403,7 @@ class MicrozoneCandidateHookTest(unittest.TestCase):
         with mock.patch.object(
             bridge, "_microzone_ecology_module", lambda: object()
         ), mock.patch.object(
-            bridge, "_read_microzone_view_zero_write", lambda inst_root: dict(view)
+            bridge, "_read_microzone_view_zero_write", lambda inst_root, **_kw: dict(view)
         ):
             return bridge.collect_v02_v03_loop_candidates(
                 root, now_iso="2026-11-16T14:00:00+08:00"

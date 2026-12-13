@@ -86,6 +86,22 @@ BEDSIDE_MODES: tuple[str, ...] = ("off", DEVICE_CHANNEL_LAN_BEDSIDE)
 #: The only stance-mode word that means "there is a bracket at all".
 STANCE_MODE_OFF = "off"
 
+# ---------------------------------------------------------------------------------------------
+# Spatial continuity of the anchored shared scene
+# ---------------------------------------------------------------------------------------------
+#: Pure v0.3 instances have no neighborhood world.  They keep the original "same desk"
+#: semantics untouched; a missing world is *not* evidence that she left.
+SPATIAL_SCHEMA = "life.v03.copresence.spatial.v1"
+NEIGHBORHOOD_STATE_REL = ("world", "v04_neighborhood_state.json")
+#: The same home-ground ids ``lived_context_bridge`` uses: these stay inside the
+#: anchored scene; anything else is a real absence.
+HOME_GROUND_PLACE_IDS: frozenset[str] = frozenset({"", "home", "porch", "yard"})
+
+COPRESENCE_LOCALE_APART = "apart"
+COPRESENCE_LOCALE_SHARED = "at_shared_scene"
+COPRESENCE_LOCALE_REMOTE = "remote_contact"
+COPRESENCE_LOCALE_REUNION_PENDING = "reunion_unconfirmed"
+
 #: Re-entrancy guard.  ``threading.local`` keeps one in-flight set per thread; the
 #: explicit ``_syncing`` set is the belt to the file-lock braces.
 _SYNC_STATE = threading.local()
@@ -211,6 +227,280 @@ def life_state_path(day_root: Path | str) -> Path:
     return resolve_life_state_root(day_root) / LIFE_FILENAME
 
 
+def _parse_iso_dt(value: Any) -> Optional[datetime]:
+    """Tolerant ISO parser; an unparseable / empty value is simply unknown."""
+
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return None
+
+
+def _v04_place_label(places: Any, place_id: Any) -> Optional[str]:
+    """Short place name from ``places[pid].name`` (tail after ``·``), id as fallback."""
+
+    if not place_id:
+        return None
+    row = places.get(place_id) if isinstance(places, Mapping) else None
+    name = str(row.get("name") or "").strip() if isinstance(row, Mapping) else ""
+    if not name:
+        return str(place_id)
+    tail = name.split("·")[-1].strip() or name
+    return tail[:18]
+
+
+def read_subject_spatial_continuity_readonly(day_root: Path | str) -> dict[str, Any]:
+    """Read the real v0.4 journey anchor only.  Zero writes, no owner import.
+
+    The character's physical presence is *not* part of the three co-presence
+    owners; it lives in the neighborhood journey.  This helper is a pure read so
+    the ordinary co-presence view can stop claiming a desk that she has physically
+    left, without turning the journey into a co-presence writer.
+
+    ``character_locale`` is one of ``home_ground`` / ``away`` / ``in_transit`` /
+    ``unknown``.  A missing (or unreadable) neighborhood world yields ``unknown``
+    with ``state_available=False``: pure v0.3 instances keep their old semantics.
+    There is no user-location owner, so ``user_presence`` is always ``unknown``.
+    """
+
+    base: dict[str, Any] = {
+        "schema": SPATIAL_SCHEMA,
+        "read_only": True,
+        "zero_write": True,
+        "state_available": False,
+        "source": None,
+        "journey_state": None,
+        "current_place_id": None,
+        "origin_place_id": None,
+        "target_place_id": None,
+        "place_label": None,
+        "target_place_label": None,
+        "character_locale": "unknown",
+        "at_home_ground": None,
+        "settled_at": None,
+        "departed_at": None,
+        "home_ground_place_ids": sorted(p for p in HOME_GROUND_PLACE_IDS if p),
+        "user_location_owner": False,
+        "user_presence": "unknown",
+        "reason_code": "NEIGHBORHOOD_WORLD_ABSENT",
+    }
+
+    path = Path(day_root).joinpath(*NEIGHBORHOOD_STATE_REL)
+    try:
+        if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+            return base
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        base["reason_code"] = "NEIGHBORHOOD_WORLD_UNREADABLE"
+        return base
+    if not isinstance(doc, Mapping):
+        base["reason_code"] = "NEIGHBORHOOD_WORLD_UNREADABLE"
+        return base
+
+    journey = doc.get("journey")
+    if not isinstance(journey, Mapping):
+        base["reason_code"] = "JOURNEY_SECTION_MISSING"
+        return base
+    places = doc.get("places") if isinstance(doc.get("places"), Mapping) else {}
+
+    state = str(journey.get("state") or "").strip().lower()
+    pid = str(journey.get("current_place_id") or "").strip()
+    origin = str(journey.get("origin_place_id") or "").strip() or None
+    target = str(journey.get("target_place_id") or "").strip() or None
+
+    if state == "in_transit":
+        character_locale = "in_transit"
+        at_home: Optional[bool] = None
+    elif pid and pid in HOME_GROUND_PLACE_IDS:
+        character_locale = "home_ground"
+        at_home = True
+    elif pid:
+        character_locale = "away"
+        at_home = False
+    elif state == "paused_at_node":
+        # Paused mid-segment without an anchor: still out on the street.
+        character_locale = "in_transit"
+        at_home = None
+    else:
+        character_locale = "unknown"
+        at_home = None
+
+    settled = str(journey.get("arrived_at") or "").strip() or None
+    base.update(
+        {
+            "state_available": True,
+            "source": "world/v04_neighborhood_state.json",
+            "journey_state": state or None,
+            "current_place_id": pid or None,
+            "origin_place_id": origin,
+            "target_place_id": target,
+            "place_label": _v04_place_label(places, pid),
+            "target_place_label": _v04_place_label(places, target),
+            "character_locale": character_locale,
+            "at_home_ground": at_home,
+            "settled_at": settled if character_locale == "home_ground" else None,
+            "departed_at": str(journey.get("started_at") or "").strip() or None,
+            "reason_code": None,
+        }
+    )
+    return base
+
+
+def _session_predates_return(
+    session_started_at: Optional[str], settled_at: Optional[str]
+) -> bool:
+    """True when the still-open session was opened before she got back home.
+
+    A bracket opened before the outing cannot prove the two of them are sitting
+    together again; only a session started at/after the real return can.
+    """
+
+    if not settled_at:
+        return False
+    if not session_started_at:
+        return True  # a trip happened and we cannot date the session: fail closed
+    start_dt = _parse_iso_dt(session_started_at)
+    settled_dt = _parse_iso_dt(settled_at)
+    if start_dt is None or settled_dt is None:
+        return True
+    return start_dt < settled_dt
+
+
+def _fresh_home_acceptance_confirms_return(
+    accepted_at: Optional[str],
+    accepted_locale: Optional[str],
+    accepted_session_id: Optional[str],
+    session_id: Optional[str],
+    returned_at: Optional[str],
+) -> bool:
+    """True only for a real owner acceptance made at home *after* the return.
+
+    ``respond_copresence accept`` records ``accepted_locale`` from the real v0.4
+    journey anchor at that moment.  An agreement reached online while she is in
+    transit / away is a genuine online consent, but it must never be filled in as
+    a home reunion by itself.  Dropping or declining the proposal writes no
+    acceptance fact at all, so it cannot confirm either.
+    """
+
+    if accepted_locale != "home_ground":
+        return False
+    if not accepted_at or not returned_at:
+        return False
+    if accepted_session_id != session_id:
+        return False
+    accepted_dt = _parse_iso_dt(accepted_at)
+    returned_dt = _parse_iso_dt(returned_at)
+    if accepted_dt is None or returned_dt is None:
+        return False
+    return accepted_dt >= returned_dt
+
+
+def _resolve_spatial_copresence_locale(
+    spatial: Mapping[str, Any],
+    *,
+    active: bool,
+    session_started_at: Optional[str],
+    accepted_at: Optional[str] = None,
+    accepted_locale: Optional[str] = None,
+    accepted_session_id: Optional[str] = None,
+    session_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Turn the real journey anchor into the ordinary co-presence locale.
+
+    * ``at_shared_scene`` -- physically home at the anchored desk (or a legacy
+      instance with no neighborhood world: original semantics);
+    * ``remote_contact`` -- she is genuinely out; the relationship/online contact
+      stays, but the ordinary view must not claim the same desk;
+    * ``reunion_unconfirmed`` -- she is home again, but the old session predates
+      the return and cannot assert they re-seated;
+    * ``apart`` -- no co-presence session at all.
+    """
+
+    resolved: dict[str, Any] = {
+        "copresence_locale": COPRESENCE_LOCALE_APART,
+        "physical_copresence": False,
+        "in_room": False,
+        "reunion_confirmed": False,
+        "reunion_confirmed_at": None,
+        "reunion_confirmation": None,
+        "session_started_at": session_started_at,
+        "returned_at": None,
+        "reason_code": None,
+    }
+    if not active:
+        return resolved
+
+    character_locale = str(spatial.get("character_locale") or "unknown")
+    if character_locale in ("unknown", "legacy_unknown"):
+        # No neighborhood world (or it is unreadable): pure v0.3 instance.
+        resolved.update(
+            {
+                "copresence_locale": COPRESENCE_LOCALE_SHARED,
+                "physical_copresence": True,
+                "in_room": True,
+                "reunion_confirmed": True,
+                "reason_code": "LEGACY_ANCHORED_SCENE",
+            }
+        )
+        return resolved
+
+    if character_locale in ("in_transit", "away"):
+        resolved.update(
+            {
+                "copresence_locale": COPRESENCE_LOCALE_REMOTE,
+                "reason_code": (
+                    "CHARACTER_IN_TRANSIT_REMOTE_CONTACT"
+                    if character_locale == "in_transit"
+                    else "CHARACTER_AWAY_REMOTE_CONTACT"
+                ),
+            }
+        )
+        return resolved
+
+    # home_ground
+    returned_at = spatial.get("settled_at")
+    resolved["returned_at"] = returned_at
+    if _session_predates_return(session_started_at, returned_at):
+        if _fresh_home_acceptance_confirms_return(
+            accepted_at,
+            accepted_locale,
+            accepted_session_id,
+            session_id,
+            returned_at,
+        ):
+            resolved.update(
+                {
+                    "copresence_locale": COPRESENCE_LOCALE_SHARED,
+                    "physical_copresence": True,
+                    "in_room": True,
+                    "reunion_confirmed": True,
+                    "reunion_confirmed_at": accepted_at,
+                    "reunion_confirmation": "fresh_home_acceptance",
+                    "reason_code": "REUNION_CONFIRMED_BY_FRESH_ACCEPT",
+                }
+            )
+            return resolved
+        resolved.update(
+            {
+                "copresence_locale": COPRESENCE_LOCALE_REUNION_PENDING,
+                "reason_code": "SESSION_PREDATES_RETURN",
+            }
+        )
+        return resolved
+    resolved.update(
+        {
+            "copresence_locale": COPRESENCE_LOCALE_SHARED,
+            "physical_copresence": True,
+            "in_room": True,
+            "reunion_confirmed": True,
+            "reunion_confirmation": "session_started_after_return",
+        }
+    )
+    return resolved
+
+
 def _read_stance_slice(root: Path) -> dict[str, Any]:
     doc = _read_json_mapping(stance_state_path(root))
     empty = {
@@ -222,6 +512,10 @@ def _read_stance_slice(root: Path) -> dict[str, Any]:
         "zone": None,
         "state_available": False,
         "reason_code": "STANCE_STATE_ABSENT",
+        "started_at": None,
+        "accepted_at": None,
+        "accepted_locale": None,
+        "accepted_session_id": None,
     }
     if doc is None:
         return empty
@@ -246,6 +540,13 @@ def _read_stance_slice(root: Path) -> dict[str, Any]:
         "zone": place_id,
         "state_available": True,
         "reason_code": None,
+        "started_at": cp.get("started_at") if active else None,
+        # Real owner acceptance fact (``respond_copresence accept``).  These are
+        # what let a fresh home invitation confirm the old bracket again without
+        # rewriting ``started_at``.
+        "accepted_at": cp.get("accepted_at") if active else None,
+        "accepted_locale": cp.get("accepted_locale") if active else None,
+        "accepted_session_id": cp.get("accepted_session_id") if active else None,
     }
 
 
@@ -261,6 +562,7 @@ def _read_embodied_slice(root: Path, *, now_iso: Optional[str] = None) -> dict[s
         "state_available": False,
         "reason_code": "EMBODIED_STATE_ABSENT",
         "expired_by_clock": False,
+        "copresence_started_at": None,
     }
     if doc is None:
         return empty
@@ -288,6 +590,9 @@ def _read_embodied_slice(root: Path, *, now_iso: Optional[str] = None) -> dict[s
     active = presence != "absent" and not expired
     cps = contact.get("copresence_session")
     session_id = cps.get("session_id") if isinstance(cps, Mapping) else None
+    cps_started_at = (
+        cps.get("started_at") if isinstance(cps, Mapping) else None
+    )
     return {
         "active": active,
         "mode": "attached" if active else STANCE_MODE_OFF,
@@ -298,6 +603,7 @@ def _read_embodied_slice(root: Path, *, now_iso: Optional[str] = None) -> dict[s
         "state_available": True,
         "reason_code": None,
         "expired_by_clock": expired,
+        "copresence_started_at": cps_started_at if active else None,
     }
 
 
@@ -405,6 +711,33 @@ def read_unified_copresence_readonly(
             mode = candidate
             break
 
+    # Spatial continuity: the three owners say "the bracket is open"; the real
+    # journey anchor says whether the two of them are still physically at the
+    # anchored scene.  Read-only, and only consulted when a bracket is active.
+    spatial = read_subject_spatial_continuity_readonly(root)
+    session_started_at = (
+        stores[SURFACE_STANCE].get("started_at")
+        or stores[SURFACE_EMBODIED].get("copresence_started_at")
+    )
+    spatial_locale = _resolve_spatial_copresence_locale(
+        spatial,
+        active=bool(sources),
+        session_started_at=session_started_at,
+        accepted_at=stores[SURFACE_STANCE].get("accepted_at"),
+        accepted_locale=stores[SURFACE_STANCE].get("accepted_locale"),
+        accepted_session_id=stores[SURFACE_STANCE].get("accepted_session_id"),
+        session_id=stores[SURFACE_STANCE].get("session_id"),
+    )
+    anchored_scene_place_id = place_id
+    if spatial_locale["copresence_locale"] == COPRESENCE_LOCALE_REMOTE:
+        # The relationship / online contact is still live, but the ordinary
+        # co-presence view must not claim the desk or "beside_at_desk".
+        presence = "remote_contact"
+        place_id = spatial.get("current_place_id") or None
+    elif spatial_locale["copresence_locale"] == COPRESENCE_LOCALE_REUNION_PENDING:
+        presence = "reunion_unconfirmed"
+        place_id = None
+
     return {
         "schema": UNIFIED_SCHEMA,
         "read_only": True,
@@ -421,12 +754,99 @@ def read_unified_copresence_readonly(
                 "life_protocol_only" if SURFACE_LIFE in sources else "apart"
             )
         ),
+        "copresence_locale": spatial_locale["copresence_locale"],
+        "physical_copresence": bool(spatial_locale["physical_copresence"]),
+        "in_room": bool(spatial_locale["in_room"]),
+        "reunion_confirmed": bool(spatial_locale["reunion_confirmed"]),
+        "reunion_confirmed_at": spatial_locale.get("reunion_confirmed_at"),
+        "reunion_confirmation": spatial_locale.get("reunion_confirmation"),
+        "reunion_reason_code": spatial_locale.get("reason_code"),
+        "character_place_id": spatial.get("current_place_id"),
+        "character_place_label": (
+            spatial.get("place_label") or spatial.get("target_place_label")
+        ),
+        "anchored_scene_place_id": anchored_scene_place_id,
+        "spatial_continuity": spatial,
         "source_surfaces": sources,
         "source_count": len(sources),
         "consistent": len(sources) <= 1 or canonical_session is not None,
         "stores": copy.deepcopy(stores),
         "canonical_prefix": CANONICAL_COPRESENCE_PREFIX,
         "legacy_prefixes_accepted": list(LEGACY_COPRESENCE_PREFIXES),
+    }
+
+
+def describe_quiet_company_presentation(
+    *,
+    name: str,
+    mode: str,
+    unified: Mapping[str, Any],
+) -> Optional[dict[str, Any]]:
+    """User-facing quiet-company wording for a *remote* / *unconfirmed* scene.
+
+    Returns ``None`` when the ordinary physical wording still applies
+    (``at_shared_scene`` / ``apart``), so callers keep their existing four-mode
+    descriptions unchanged.  The remote wording keeps the relationship and the
+    online channel explicit while refusing to say the two are still at the same
+    desk; it never claims the user is beside her, and never invents a companion.
+    """
+
+    locale = str(unified.get("copresence_locale") or COPRESENCE_LOCALE_APART)
+    if locale not in (COPRESENCE_LOCALE_REMOTE, COPRESENCE_LOCALE_REUNION_PENDING):
+        return None
+
+    spatial = unified.get("spatial_continuity")
+    spatial = spatial if isinstance(spatial, Mapping) else {}
+    journey_state = str(spatial.get("journey_state") or "")
+    place_label = unified.get("character_place_label") or spatial.get("place_label")
+    target_label = spatial.get("target_place_label") or place_label
+
+    if locale == COPRESENCE_LOCALE_REMOTE:
+        if journey_state == "in_transit":
+            where = (
+                f"正往{target_label}去、路上还没到"
+                if target_label
+                else "还在路上"
+            )
+        elif place_label:
+            where = f"人已经在{place_label}"
+        else:
+            where = "人在外面"
+        if mode == "focused_do_not_disturb":
+            line = (
+                f"{name}挂着专注勿扰的木牌继续手头的事，不过{where}；"
+                f"除非紧急，先不打扰。"
+            )
+        elif mode == "break_chat":
+            line = (
+                f"{name}出门了，{where}，愿意的话可以线上聊几句；"
+                f"桌边那种面对面闲聊这会儿没有。"
+            )
+        else:
+            line = (
+                f"{name}还在安静做自己的事，不过{where}；"
+                f"你们仍可线上联系，但这会儿不是同桌共处。"
+            )
+        return {
+            "copresence_locale": locale,
+            "status_line": line,
+            "physical_copresence": False,
+            "in_room": False,
+            "reunion_confirmed": True,
+            "reason_code": unified.get("reunion_reason_code"),
+        }
+
+    line = (
+        f"{name}已经回到家里，但先前那场共处是在出门前开的，"
+        f"不能据此说你们又坐回了同一张桌；想再坐到一起，需要一次新的确认。"
+    )
+    return {
+        "copresence_locale": locale,
+        "status_line": line,
+        "physical_copresence": False,
+        "in_room": False,
+        "reunion_confirmed": False,
+        "reason_code": unified.get("reunion_reason_code"),
     }
 
 
@@ -914,7 +1334,10 @@ def arbitrate_multidevice_presence_readonly(
         else (
             explicit_map[DEVICE_CHANNEL_DESKTOP]
             if DEVICE_CHANNEL_DESKTOP in explicit_map
-            else bool(unified.get("active"))
+            else (
+                bool(unified.get("active"))
+                and bool(unified.get("in_room", True))
+            )
         )
     )
     bedside_on = (
@@ -932,7 +1355,10 @@ def arbitrate_multidevice_presence_readonly(
         else (
             explicit_map[DEVICE_CHANNEL_REMOTE_PHONE]
             if DEVICE_CHANNEL_REMOTE_PHONE in explicit_map
-            else False
+            else (
+                unified.get("copresence_locale")
+                == COPRESENCE_LOCALE_REMOTE
+            )
         )
     )
 
@@ -1030,8 +1456,15 @@ __all__ = [
     "DEVICE_CHANNEL_DESKTOP",
     "DEVICE_CHANNEL_LAN_BEDSIDE",
     "DEVICE_CHANNEL_REMOTE_PHONE",
+    "COPRESENCE_LOCALE_APART",
+    "COPRESENCE_LOCALE_REMOTE",
+    "COPRESENCE_LOCALE_REUNION_PENDING",
+    "COPRESENCE_LOCALE_SHARED",
+    "HOME_GROUND_PLACE_IDS",
     "LEGACY_COPRESENCE_PREFIXES",
+    "NEIGHBORHOOD_STATE_REL",
     "SOURCE_SURFACES",
+    "SPATIAL_SCHEMA",
     "SURFACE_EMBODIED",
     "SURFACE_LIFE",
     "SURFACE_STANCE",
@@ -1041,8 +1474,10 @@ __all__ = [
     "bedside_state_path",
     "canonical_copresence_id",
     "copresence_id_aliases",
+    "describe_quiet_company_presentation",
     "embodied_state_path",
     "life_state_path",
+    "read_subject_spatial_continuity_readonly",
     "read_unified_copresence_readonly",
     "resolve_life_state_root",
     "set_bedside_window_mode",

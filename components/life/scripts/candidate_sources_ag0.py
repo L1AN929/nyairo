@@ -3556,6 +3556,25 @@ class CandidateReadService:
         cand = self.materializer._candidates_by_id.get(candidate_id)
         return cand.to_dict() if cand is not None else None
 
+    def get_candidate_description(self, candidate_id: str) -> Optional[str]:
+        """Optional bounded source description for an existing open candidate.
+
+        Read the source's current projection without refreshing or granting access.
+        Adapters without this optional read keep the existing enum/ref fallback.
+        """
+        cand = self.materializer._candidates_by_id.get(candidate_id)
+        if cand is None or cand.availability_status != CANDIDATE_STATUS_OPEN:
+            return None
+        adapter = self.materializer.registry.get_adapter(cand.source_kind)
+        describe = getattr(adapter, "describe_candidate", None)
+        if not callable(describe):
+            return None
+        try:
+            text = describe(cand)
+        except Exception:
+            return None
+        return " ".join(text.split())[:160] if isinstance(text, str) and text.strip() else None
+
     def list_open_candidates(self, *, observed_at: Optional[str] = None) -> list[dict[str, Any]]:
         if observed_at is not None:
             self.materializer.refresh_existing_candidates(observed_at=observed_at)

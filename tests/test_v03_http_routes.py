@@ -43,7 +43,7 @@ CAP_TOKEN = "v03-http-cap-token-20261112"
 
 FROZEN_ANCHORS = {
     "components/life/scripts/autonomous_life_assembly.py":
-        "f14fe6291e1a604520318ebf69acedb583dfc876bfde42f538d6f91017f37434",
+        "d97c7d0bc6ba34183916d01326a6e1ad8771b264abfe25c8f01ceaaa5d0c7419",
     "components/life/scripts/life_sharing_service.py":
         "0becf7df4d9b34881817ff6f1defdcc15929eacbd6183d4c8a38c5a048d46038",
 }

@@ -87,7 +87,7 @@ MATTER_PROFILE_KEYS = frozenset(
 OBJECT_REQUIRED_KEYS = frozenset(
     {"object_id", "name", "kind", "location_id", "note"}
 )
-OBJECT_OPTIONAL_KEYS = frozenset({"affordance_traits", "matter_profile", "sale_spec"})
+OBJECT_OPTIONAL_KEYS = frozenset({"affordance_traits", "matter_profile", "sale_spec", "use_profile"})
 CANONICAL_SALE_CATEGORIES = ("food", "ingredient", "drink", "reading", "daily", "furnish")
 CANONICAL_PRICE_TIERS = ("budget", "standard", "hearty")
 SALE_SPEC_KEYS = frozenset({"category", "price_tier", "price"})
@@ -723,6 +723,23 @@ def _validate_iana_timezone(value: Any, field: str) -> str:
     return timezone_name
 
 
+def _validate_audible_projection(raw: Any, where: str) -> Any:
+    """Validate an author-declared audible projection for one ambient template/phase.
+
+    ``False`` means the fact is not audible at all; ``True`` means the existing
+    ``summary`` is already the audible description; a non-empty string is the
+    explicit audible description.  The field is optional (``None`` = undeclared).
+    The reader never guesses audibility from free text.
+    """
+
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        return raw
+    text = _require_text(raw, where, maximum=240)
+    return text
+
+
 def _validate_ambient_v1(doc: dict[str, Any]) -> dict[str, Any]:
     templates_raw = doc.get("templates")
     if not isinstance(templates_raw, list) or not templates_raw:
@@ -785,12 +802,12 @@ def _validate_finite_spec(raw: Any, where: str) -> dict[str, Any]:
     previous = None
     for index, phase in enumerate(phases_raw):
         phase_where = f"{where}.finite.phases[{index}]"
-        if not isinstance(phase, dict) or set(phase) != {
-            "local_date",
-            "start_hour",
-            "end_hour",
-            "summary",
-        }:
+        required = {"local_date", "start_hour", "end_hour", "summary"}
+        if (
+            not isinstance(phase, dict)
+            or not required.issubset(phase)
+            or set(phase) - required - {"audible"}
+        ):
             raise WorldPackageError(
                 f"{phase_where} 必须包含 local_date/start_hour/end_hour/summary"
             )
@@ -813,16 +830,20 @@ def _validate_finite_spec(raw: Any, where: str) -> dict[str, Any]:
         )
         if start == end:
             raise WorldPackageError(f"{phase_where} 的事件窗口为空")
-        phases.append(
-            {
-                "local_date": local_date.isoformat(),
-                "start_hour": start,
-                "end_hour": end,
-                "summary": _require_text(
-                    phase["summary"], f"{phase_where}.summary", maximum=240
-                ),
-            }
+        normalized_phase = {
+            "local_date": local_date.isoformat(),
+            "start_hour": start,
+            "end_hour": end,
+            "summary": _require_text(
+                phase["summary"], f"{phase_where}.summary", maximum=240
+            ),
+        }
+        audible = _validate_audible_projection(
+            phase.get("audible"), f"{phase_where}.audible"
         )
+        if audible is not None:
+            normalized_phase["audible"] = audible
+        phases.append(normalized_phase)
     return {
         "identity": identity,
         "starts_on": starts_on.isoformat(),
@@ -852,14 +873,15 @@ def _validate_ambient_v2(doc: dict[str, Any]) -> dict[str, Any]:
             raise WorldPackageError(f"{where} 必须是 JSON 对象")
         kind = template.get("kind")
         if kind == "single_day":
-            if set(template) != {
+            required = {
                 "kind",
                 "event_type",
                 "location_id",
                 "summary",
                 "start_hour",
                 "end_hour",
-            }:
+            }
+            if not required.issubset(template) or set(template) - required - {"audible"}:
                 raise WorldPackageError(
                     f"{where} single_day 必须包含 kind/event_type/location_id/summary/start_hour/end_hour"
                 )
@@ -886,14 +908,14 @@ def _validate_ambient_v2(doc: dict[str, Any]) -> dict[str, Any]:
                 "start_hour": start,
                 "end_hour": end,
             }
+            audible = _validate_audible_projection(
+                template.get("audible"), f"{where}.audible"
+            )
+            if audible is not None:
+                normalized["audible"] = audible
         elif kind == "finite":
-            if set(template) != {
-                "kind",
-                "event_type",
-                "location_id",
-                "summary",
-                "finite",
-            }:
+            required = {"kind", "event_type", "location_id", "summary", "finite"}
+            if not required.issubset(template) or set(template) - required - {"audible"}:
                 raise WorldPackageError(
                     f"{where} finite 必须包含 kind/event_type/location_id/summary/finite"
                 )
@@ -917,6 +939,11 @@ def _validate_ambient_v2(doc: dict[str, Any]) -> dict[str, Any]:
                 ),
                 "finite": finite,
             }
+            audible = _validate_audible_projection(
+                template.get("audible"), f"{where}.audible"
+            )
+            if audible is not None:
+                normalized["audible"] = audible
         else:
             raise WorldPackageError(
                 f"{where}.kind 必须是 single_day 或 finite（v2 显式类型）"
@@ -975,6 +1002,15 @@ def normalize_affordance_traits(raw: Any, where: str) -> list[str]:
             raise WorldPackageError(f"{where}[{index}] 重复的交互属性标签: {trait!r}")
         normalized.append(trait)
     return normalized
+
+
+def normalize_object_use_profile(raw: Any, where: str) -> dict[str, Any]:
+    """Authored capability rules share the live engine's validator; no state."""
+    from components.world.scripts.v08_general_object_use import normalize_use_profile, GeneralUseValidationError
+    try:
+        return normalize_use_profile(raw)
+    except GeneralUseValidationError as exc:
+        raise WorldPackageError(f"{where} 的用途配置无效：{exc}") from exc
 
 
 def normalize_matter_profile(raw: Any, where: str) -> dict[str, Any]:
@@ -1088,6 +1124,41 @@ def normalize_sale_spec(raw: Any, where: str) -> dict[str, Any]:
     return normalized
 
 
+def _return_box_fields(obj: dict[str, Any], where: str) -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    if "portable" in obj:
+        if type(obj["portable"]) is not bool:
+            raise WorldPackageError(f"{where}.portable 必须是布尔值")
+        fields["portable"] = obj["portable"]
+    for key in ("capacity", "capacity_slots"):
+        if key in obj:
+            fields[key] = _require_int(obj[key], f"{where}.{key}", minimum=0, maximum=64)
+    if "capacity" in fields and fields.get("capacity_slots", fields["capacity"]) != fields["capacity"]:
+        raise WorldPackageError(f"{where} 的容量声明不一致")
+    if "return_handoff" not in obj:
+        return fields
+    rule = obj["return_handoff"]
+    if not isinstance(rule, dict):
+        raise WorldPackageError(f"{where}.return_handoff 必须是对象")
+    normalized: dict[str, Any] = {}
+    for key, value in rule.items():
+        field = f"{where}.return_handoff.{key}"
+        if key in ("recipient_id", "source_ring", "location_id"):
+            normalized[key] = validate_id(value, field, maximum=96)
+        elif key == "recipient_name_cn":
+            normalized[key] = _require_text(value, field, maximum=80)
+        elif key in ("accepts_rings", "v04_place_aliases"):
+            if not isinstance(value, list) or len(value) > 64:
+                raise WorldPackageError(f"{field} 必须是最多 64 项的列表")
+            normalized[key] = [validate_id(item, field, maximum=96) for item in value]
+        elif key in ("after_hours_only", "accessible_when_closed") and type(value) is bool:
+            normalized[key] = value
+        else:
+            raise WorldPackageError(f"{field} 字段或类型无效")
+    fields["return_handoff"] = normalized
+    return fields
+
+
 def validate_objects_doc(doc: Any) -> dict[str, Any]:
     if not isinstance(doc, dict) or doc.get("schema_version") != OBJECTS_SCHEMA:
         raise WorldPackageError(f"objects.json schema_version 必须是 {OBJECTS_SCHEMA}")
@@ -1101,6 +1172,8 @@ def validate_objects_doc(doc: Any) -> dict[str, Any]:
     for index, obj in enumerate(objects_raw):
         where = f"objects.objects[{index}]"
         allowed_keys = OBJECT_REQUIRED_KEYS | OBJECT_OPTIONAL_KEYS
+        if isinstance(obj, dict) and obj.get("kind") == "return_box":
+            allowed_keys = allowed_keys | {"portable", "capacity", "capacity_slots", "return_handoff"}
         if (
             not isinstance(obj, dict)
             or not OBJECT_REQUIRED_KEYS.issubset(obj)
@@ -1108,7 +1181,7 @@ def validate_objects_doc(doc: Any) -> dict[str, Any]:
         ):
             raise WorldPackageError(
                 f"{where} 必须包含 object_id/name/kind/location_id/note，"
-                "可选 affordance_traits/matter_profile/sale_spec"
+                f"可选 {', '.join(sorted(allowed_keys - OBJECT_REQUIRED_KEYS))}"
             )
         object_id = validate_id(obj["object_id"], f"{where}.object_id", maximum=96)
         if object_id in ids:
@@ -1122,6 +1195,8 @@ def validate_objects_doc(doc: Any) -> dict[str, Any]:
             "note": _require_text(obj["note"], f"{where}.note", maximum=200, allow_empty=True),
         }
         # 老包没有该字段时保持原 5 键结构，不硬塞默认值。
+        if "use_profile" in obj:
+            entry["use_profile"] = normalize_object_use_profile(obj["use_profile"], f"{where}.use_profile")
         if "affordance_traits" in obj:
             entry["affordance_traits"] = normalize_affordance_traits(
                 obj["affordance_traits"], f"{where}.affordance_traits"
@@ -1134,6 +1209,8 @@ def validate_objects_doc(doc: Any) -> dict[str, Any]:
             entry["sale_spec"] = normalize_sale_spec(
                 obj["sale_spec"], f"{where}.sale_spec"
             )
+        if entry["kind"] == "return_box":
+            entry.update(_return_box_fields(obj, where))
         objects.append(entry)
     return {"schema_version": OBJECTS_SCHEMA, "objects": objects}
 

@@ -42,6 +42,7 @@ except ImportError:  # pragma: no cover - POSIX
 
 
 __all__ = [
+    "replace_after_transient_reader",
     "atomic_write_json",
     "payload_fingerprint",
     "reconcile_evicted_or_active_op",
@@ -490,6 +491,27 @@ def reconcile_evicted_or_active_op(
 # ---------------------------------------------------------------------------------------------
 # 原子 JSON 落盘
 # ---------------------------------------------------------------------------------------------
+
+
+def replace_after_transient_reader(source: Path | str, target: Path | str) -> None:
+    """Replace one already-written temp file, waiting at most 0.5s for Windows readers.
+
+    This never re-runs a business operation or falls back to delete/copy. POSIX
+    errors, missing files and non-sharing Windows failures propagate immediately.
+    The caller keeps its writer lock and remains responsible for temp cleanup.
+    """
+    deadline = time.monotonic() + 0.5
+    while True:
+        try:
+            os.replace(source, target)
+            return
+        except OSError as error:
+            if os.name != "nt" or getattr(error, "winerror", None) not in (5, 32, 33):
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(0.01, remaining))
 
 
 def atomic_write_json(

@@ -90,6 +90,9 @@ REST_VERB = "REST"
 REST_STATES = ("start", "stop")
 REST_MODES = ("rest", "sleep_like")
 REST_PARAMS = ("mode", "state")
+#: Optional seat binding on a REST command chosen at a real seat.  Both keys or
+#: neither; a generic REST command carries neither and keeps the old contract.
+REST_OPTIONAL_PARAMS = ("seat_place_id", "seat_object_id")
 
 #: Explicit virtual facility use: exactly one declared facility id.
 TOILET_VERB = "TOILET"
@@ -249,11 +252,11 @@ def validate_verb_params(verb: str, params: Any) -> dict[str, Any]:
     if verb != REST_VERB:
         return values
 
-    unknown = sorted(set(values) - set(REST_PARAMS))
+    unknown = sorted(set(values) - set(REST_PARAMS) - set(REST_OPTIONAL_PARAMS))
     if unknown:
         raise ActionIntentError(
             "REST params has unknown fields: %s (admitted: %s)"
-            % (unknown, list(REST_PARAMS))
+            % (unknown, list(REST_PARAMS) + list(REST_OPTIONAL_PARAMS))
         )
     missing = sorted(set(REST_PARAMS) - set(values))
     if missing:
@@ -278,6 +281,13 @@ def validate_verb_params(verb: str, params: Any) -> dict[str, Any]:
             "owner's own contract refuses a mode on a stop"
             % (values["mode"], values["state"])
         )
+    present = [key for key in REST_OPTIONAL_PARAMS if key in values]
+    if present and len(present) != len(REST_OPTIONAL_PARAMS):
+        raise ActionIntentError(
+            "REST seat binding needs both %s (got %s)"
+            % (list(REST_OPTIONAL_PARAMS), present))
+    for key in present:
+        values[key] = _bounded_id(values[key], "REST %s" % key)
     return values
 
 # --------------------------------------------------------------------------

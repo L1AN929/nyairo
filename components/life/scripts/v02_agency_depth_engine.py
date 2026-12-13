@@ -574,7 +574,7 @@ def reconcile_preference_evidence(state: dict[str, Any]) -> None:
     for pref in state.get("preferences") or []:
         if not isinstance(pref, dict):
             continue
-        if pref.get("status") == "SUPPORTED" and not pref.get("choice_evidence_verified"):
+        if pref.get("status") == "SUPPORTED":
             if _supports_long_term_choice(
                 state.get("choice_episodes") or [],
                 str(pref.get("domain") or ""),
@@ -767,6 +767,10 @@ def project_v02_agency_depth(
         raw_state.get("choice_episodes"),
         has_subject_capability=has_subject_capability,
     )
+    if not has_subject_capability:
+        for episode in visible_episodes:
+            if not (episode.get("outcome") or {}).get("shared", False):
+                episode.pop("outcome", None)
     visible_partner_opts = _filter_visible_items(
         raw_state.get("partner_options"),
         has_subject_capability=has_subject_capability,
@@ -939,6 +943,7 @@ def _supports_long_term_choice(episodes: list, domain: str, title: str) -> bool:
     choice_sets = set()
     exercised_alternatives = set()
     observed_cost = False
+    social_contexts = set()
     before_counterexample = False
     for episode in episodes:  # newest first
         if not isinstance(episode, dict) or episode.get("choice_mode") != "spontaneous":
@@ -955,10 +960,17 @@ def _supports_long_term_choice(episodes: list, domain: str, title: str) -> bool:
             if title_key in options:
                 before_counterexample = True
             continue
+        outcome = episode.get("outcome") or {}
+        if outcome.get("assessment") == "negative":
+            before_counterexample = True
+        if (outcome.get("assessment") != "positive"
+                or outcome.get("feedback_stage") != "before_feedback"):
+            continue
         if before_counterexample or when in chosen_times:
             continue
         chosen_times.add(when)
         choice_sets.add(options)
+        social_contexts.add(episode.get("social_context", "unknown"))
         observed_cost |= _has_recorded_cost(episode.get("forgone_cost"))
 
     # A listed alternative alone does not establish that it was ever usable.
@@ -967,6 +979,7 @@ def _supports_long_term_choice(episodes: list, domain: str, title: str) -> bool:
         and len({t.date() for t in chosen_times}) >= 2
         and len(choice_sets) >= 2
         and observed_cost
+        and {"alone", "with_partner"}.issubset(social_contexts)
         and any(options & exercised_alternatives for options in choice_sets)
     )
 
@@ -1001,6 +1014,10 @@ def _handle_record_choice_episode(
     forgone_cost = _optional_clean_str(payload.get("forgone_cost"), "forgone_cost", max_len=200)
     note_cn = _optional_clean_str(payload.get("note_cn"), "note_cn", max_len=240)
     shared = _optional_bool(payload.get("shared"), "shared", default=True)
+
+    social_context = payload.get("social_context", "unknown")
+    if social_context not in ("alone", "with_partner", "unknown"):
+        raise V02ValidationError("INVALID_FIELDS", "Unknown social_context")
 
     effective_opt_count = len(unique_options)
     qualifies_for_promotion = raw_mode == "spontaneous" and effective_opt_count >= 2
@@ -1077,6 +1094,7 @@ def _handle_record_choice_episode(
         "domain": domain,
         "chosen": chosen,
         "options": unique_options,
+        "social_context": social_context,
         "effective_option_count": effective_opt_count,
         "choice_mode": raw_mode,
         "forgone_cost": forgone_cost,
@@ -1104,6 +1122,46 @@ def _handle_record_choice_episode(
                                  choice_evidence_verified=True)
     episode_doc["promoted_preference"] = pref["status"] != previous_status
     episode_doc["resulting_status"] = pref["status"]
+
+
+
+def _handle_record_choice_outcome(state, payload, obs_iso):
+    """Subject report after a recorded choice; never a sensor or verified causal result."""
+    episode_id = _require_clean_str(payload.get("episode_id"), "episode_id", max_len=80)
+    episode = next((e for e in state.get("choice_episodes", [])
+                    if isinstance(e, dict) and e.get("episode_id") == episode_id), None)
+    if episode is None:
+        raise V02NotFoundError("CHOICE_NOT_FOUND", "The retained choice was not found")
+    revision = payload.get("expected_outcome_revision")
+    if not _is_strict_int(revision) or revision < 0:
+        raise V02ValidationError("INVALID_FIELDS", "expected_outcome_revision is required")
+    old = episode.get("outcome") or {}
+    if revision != old.get("revision", 0):
+        raise V02ConflictError("OUTCOME_REVISION_MISMATCH", "The evaluation has changed")
+    if _parse_iso_utc(obs_iso) < _parse_iso_utc(episode["recorded_at"]):
+        raise V02ValidationError("INVALID_FIELDS", "Evaluation cannot precede its choice")
+    assessment = payload.get("assessment")
+    feedback = payload.get("feedback_stage")
+    if assessment not in ("positive", "mixed", "negative", "uncertain"):
+        raise V02ValidationError("INVALID_FIELDS", "Unknown assessment")
+    if feedback not in ("before_feedback", "after_feedback", "unknown"):
+        raise V02ValidationError("INVALID_FIELDS", "Unknown feedback_stage")
+    summary = _require_clean_str(payload.get("summary_cn"), "summary_cn", max_len=300)
+    shared = _optional_bool(payload.get("shared"), "shared", default=False)
+    if shared and not episode.get("shared", False):
+        raise V02ConflictError("CHOICE_NOT_SHARED", "Shareable evaluation requires a shared choice")
+    episode["outcome"] = dict(assessment=assessment, summary_cn=summary,
+        feedback_stage=feedback, shared=shared, revision=revision + 1,
+        recorded_at=obs_iso, reported_by="subject", evidence_kind="self_report")
+    for pref in state.get("preferences", []):
+        if pref.get("domain", "").lower() != episode["domain"].lower():
+            continue
+        supported = _supports_long_term_choice(state["choice_episodes"], pref["domain"], pref["title"])
+        if supported and pref.get("status") == "TENTATIVE":
+            pref.update(status="SUPPORTED", horizon="long_term", choice_evidence_verified=True)
+        elif not supported and pref.get("status") == "SUPPORTED":
+            pref.update(status="TENTATIVE", horizon="recent")
+            pref.pop("choice_evidence_verified", None)
 
 
 def _handle_record_exposure_satiation(
@@ -3443,6 +3501,7 @@ def _handle_propose_commitment_tradeoff(
 
 _KNOWN_MUTATION_ACTIONS: frozenset[str] = frozenset({
     "record_choice_episode",
+    "record_choice_outcome",
     "record_exposure_satiation",
     "offer_low_cost_option",
     "withdraw_partner_option",
@@ -3524,6 +3583,10 @@ def apply_agency_depth_mutation(
             if actor_side != "subject":
                 raise V02PermissionError("FORBIDDEN_ACTOR_SIDE", "Only subject can record choice episodes")
             _handle_record_choice_episode(state, payload, obs_iso)
+        elif action == "record_choice_outcome":
+            if actor_side != "subject":
+                raise V02PermissionError("FORBIDDEN_ACTOR_SIDE", "Only subject can evaluate a choice")
+            _handle_record_choice_outcome(state, payload, obs_iso)
         elif action == "record_exposure_satiation":
             if actor_side != "subject":
                 raise V02PermissionError("FORBIDDEN_ACTOR_SIDE", "Only subject can record exposure satiation")
@@ -3763,6 +3826,11 @@ def summarize_agency_depth_state_for_context(
         "schema": VIEW_SCHEMA,
         "state_exists": projected["state_exists"],
         "supported_preferences": supported_prefs,
+        "recent_choice_outcomes": [
+            {"episode_id": e["episode_id"], "domain": e["domain"], "chosen": e["chosen"],
+             "social_context": e.get("social_context", "unknown"), "outcome": e["outcome"]}
+            for e in projected["choice_episodes"] if e.get("outcome")
+        ][:6],
         "saturated_domains": saturated_domains,
         "satiation_multipliers": satiation_multipliers,
         "active_second_order_rules": active_rules,

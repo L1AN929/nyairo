@@ -539,6 +539,99 @@ class CourtyardDryingLoopTest(_V04LoopTestBase):
         finally:
             harness.close()
 
+    def test_04_hang_candidate_is_not_offered_when_target_support_is_full(self) -> None:
+        """正常日常候选不把已满的支撑位当可用：门廊挂钩容量 1 已占则不出挂出候选。"""
+        self.init_neighborhood(weather="clear")
+        code, body = mutate_v04_neighborhood_view(
+            self.root,
+            {
+                "action": "hang_or_collect_cloth",
+                "operation": "hang",
+                "item_id": "wet_cloth_main",
+                "target_support": "porch_hook",
+            },
+            actor_side="subject",
+            now_iso=T0,
+        )
+        self.assertEqual(code, 200, body)
+        code, body = mutate_v04_neighborhood_view(
+            self.root,
+            {
+                "action": "hang_or_collect_cloth",
+                "operation": "wet",
+                "item_id": "wet_cloth_guest",
+                "name": "客用棉巾",
+                "target_support": "home_rack",
+            },
+            actor_side="subject",
+            now_iso=T0,
+        )
+        self.assertEqual(code, 200, body)
+
+        # 微雨时室内湿布巾本该挂门廊；挂钩已满，候选不出现。
+        self.set_weather("drizzle", now_iso=T0)
+        refs = {
+            d["source_ref"] for d in self.collect(T0)["descriptors"].values()
+        }
+        self.assertNotIn("v04_courtyard_hang:wet_cloth_guest", refs)
+
+        # 把挂钩腾空后，同一候选正常出现，payload 仍是门廊挂钩。
+        code, moved = mutate_v04_neighborhood_view(
+            self.root,
+            {
+                "action": "hang_or_collect_cloth",
+                "operation": "move",
+                "item_id": "wet_cloth_main",
+                "target_support": "home_rack",
+            },
+            actor_side="subject",
+            now_iso=T0,
+        )
+        self.assertEqual(code, 200, moved)
+        freed = self.descriptor(self.collect(T0), "v04_courtyard_hang:wet_cloth_guest")
+        self.assertEqual(freed["v04_payload"]["target_support"], "porch_hook")
+
+    def test_05_rain_rescue_candidate_is_not_offered_when_porch_hook_is_full(self) -> None:
+        """遇雨抢收也只在家里门廊真有位置时出现，不预告一个必被 409 拒绝的动作。"""
+        self.init_neighborhood(weather="clear")
+        for item_id, support in (
+            ("wet_cloth_main", "yard_line"),
+            ("wet_cloth_guest", "porch_hook"),
+        ):
+            code, body = mutate_v04_neighborhood_view(
+                self.root,
+                {
+                    "action": "hang_or_collect_cloth",
+                    "operation": "wet",
+                    "item_id": item_id,
+                    "target_support": support,
+                },
+                actor_side="subject",
+                now_iso=T0,
+            )
+            self.assertEqual(code, 200, body)
+        self.set_weather("rain", now_iso=T0)
+        refs = {
+            d["source_ref"] for d in self.collect(T0)["descriptors"].values()
+        }
+        self.assertNotIn("v04_courtyard_cloth:wet_cloth_main", refs)
+
+        # 门廊腾出一位后，院子里的布巾重新出现真实抢收候选。
+        code, moved = mutate_v04_neighborhood_view(
+            self.root,
+            {
+                "action": "hang_or_collect_cloth",
+                "operation": "move",
+                "item_id": "wet_cloth_guest",
+                "target_support": "home_rack",
+            },
+            actor_side="subject",
+            now_iso=T0,
+        )
+        self.assertEqual(code, 200, moved)
+        rescue = self.descriptor(self.collect(T0), "v04_courtyard_cloth:wet_cloth_main")
+        self.assertEqual(rescue["v04_payload"]["target_support"], "porch_hook")
+
 
 if __name__ == "__main__":
     unittest.main()

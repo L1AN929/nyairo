@@ -59,6 +59,8 @@ PARTNER_ALLOWED_ACTIONS: frozenset[str] = frozenset({
     "partner_bring_item",
     "partner_move_shared_object",
     "partner_propose_use",
+    "partner_use_shared_object",
+    "partner_transfer_resource",
     "preview_placement",
     "adjust_microzone_comfort",
     "negotiate_shared_lamp_move",
@@ -81,6 +83,8 @@ SUBJECT_ALLOWED_ACTIONS: frozenset[str] = PARTNER_ALLOWED_ACTIONS | frozenset({
     "run_personal_routine",
     "retire_personal_routine",
     "compose_open_act",
+    "resume_open_act",
+    "abandon_open_act",
     "request_loan_extension",
     "respond_proposed_use",
     "name_personal_corner",
@@ -95,6 +99,8 @@ SUBJECT_ALLOWED_ACTIONS: frozenset[str] = PARTNER_ALLOWED_ACTIONS | frozenset({
 #: than the generic actor-side refusal used by the older living-trace actions.
 _SUBJECT_ONLY_MATTER_ACTIONS: frozenset[str] = frozenset({
     "compose_open_act",
+    "resume_open_act",
+    "abandon_open_act",
     "request_loan_extension",
     "respond_proposed_use",
     "name_personal_corner",
@@ -105,10 +111,14 @@ _SUBJECT_ONLY_MATTER_ACTIONS: frozenset[str] = frozenset({
 })
 
 _MATTER_ACTIONS: frozenset[str] = frozenset({
+    "partner_transfer_resource",
     "partner_bring_item",
     "partner_move_shared_object",
     "partner_propose_use",
+    "partner_use_shared_object",
     "compose_open_act",
+    "resume_open_act",
+    "abandon_open_act",
     "request_loan_extension",
     "respond_proposed_use",
     "name_personal_corner",
@@ -192,6 +202,7 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "inscribed_text_cn",
         "material_units",
         "assembly_role",
+        "use_profile",
     }),
     "partner_move_shared_object": COMMON_COMMAND_FIELDS | frozenset({
         "object_id",
@@ -201,7 +212,21 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "object_id",
         "proposed_use_cn",
     }),
+    "partner_use_shared_object": COMMON_COMMAND_FIELDS | frozenset({
+        "object_id",
+        "capability_id",
+        "mode",
+        "page",
+        "step_pages",
+        "expected_revision",
+    }),
+    "partner_transfer_resource": COMMON_COMMAND_FIELDS | frozenset({
+        "object_id", "capability_id", "source_object_id", "source_capability_id", "amount", "expected_revision",
+    }),
+    "resume_open_act": COMMON_COMMAND_FIELDS | frozenset({"continuation_id", "expected_continuation_revision", "stop_after_step"}),
+    "abandon_open_act": COMMON_COMMAND_FIELDS | frozenset({"continuation_id", "expected_continuation_revision"}),
     "compose_open_act": COMMON_COMMAND_FIELDS | frozenset({
+        "keep_remaining", "share_progress",
         "intent_cn",
         "steps",
         "stop_after_step",
@@ -209,6 +234,7 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "visibility",
         "soils_surface_id",
         "strenuous_outing",
+        "expected_revision",
         # Compositional micro-action carriage (Round C1/C2 parity): a caller may
         # carry the same bounded posture/association/arrangement vocabulary at
         # the top level as well as inside a step.
@@ -300,7 +326,11 @@ _REQUIRED_FIELDS: dict[str, frozenset[str]] = {
     "partner_bring_item": frozenset({"label_cn", "item_kind", "target_parent_id"}),
     "partner_move_shared_object": frozenset({"object_id", "target_parent_id"}),
     "partner_propose_use": frozenset({"object_id", "proposed_use_cn"}),
+    "partner_use_shared_object": frozenset({"object_id"}),
+    "partner_transfer_resource": frozenset({"object_id", "capability_id", "source_object_id", "source_capability_id", "amount"}),
     "compose_open_act": frozenset({"intent_cn", "steps"}),
+    "resume_open_act": frozenset({"continuation_id", "expected_continuation_revision", "operation_key"}),
+    "abandon_open_act": frozenset({"continuation_id", "expected_continuation_revision", "operation_key"}),
     "respond_proposed_use": frozenset({"object_id", "decision"}),
     "request_loan_extension": frozenset({"object_id"}),
     "name_personal_corner": frozenset({"zone_id"}),
@@ -457,6 +487,25 @@ def _validate_scalar_fields(action: str, payload: Mapping[str, Any]) -> None:
                 _fail("INVALID_FIELDS", "material_units must be an integer 1..24")
         if payload.get("assembly_role") is not None and payload["assembly_role"] not in matter.ASSEMBLY_ROLES:
             _fail("INVALID_FIELDS", "assembly_role must be none, host_frame or insert_part")
+        if payload.get("use_profile") is not None:
+            try:
+                matter._general_use.normalize_use_profile(payload["use_profile"])
+            except matter._general_use.GeneralUseValidationError as exc:
+                err = engine.V08OpenAffordanceError(exc.reason_code, exc.message)
+                err.status_code = exc.status_code
+                raise err from exc
+
+    if action == "partner_use_shared_object":
+        for str_key in ("capability_id", "mode"):
+            if payload.get(str_key) is not None:
+                val = payload[str_key]
+                if not isinstance(val, str) or not val.strip():
+                    _fail("INVALID_FIELDS", f"{str_key} must be a non-empty string")
+        for int_key in ("page", "step_pages", "expected_revision"):
+            if payload.get(int_key) is not None:
+                val = payload[int_key]
+                if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                    _fail("INVALID_FIELDS", f"{int_key} must be a non-negative integer")
 
     if action == "compose_open_act":
         _validate_open_act_steps(payload.get("steps"))
@@ -466,8 +515,16 @@ def _validate_scalar_fields(action: str, payload: Mapping[str, Any]) -> None:
             upper = len(steps) if isinstance(steps, list) else 6
             if isinstance(stop_after, bool) or not isinstance(stop_after, int) or not (1 <= stop_after <= upper):
                 _fail("INVALID_FIELDS", "stop_after_step must be an integer inside the step range")
-        if payload.get("allow_partial") is not None and not isinstance(payload["allow_partial"], bool):
-            _fail("INVALID_FIELDS", "allow_partial must be a JSON boolean")
+        for key in ("allow_partial", "keep_remaining", "share_progress"):
+            if key in payload and not isinstance(payload[key], bool):
+                _fail("INVALID_FIELDS", f"{key} must be a JSON boolean")
+
+    if action in ("resume_open_act", "abandon_open_act"):
+        for key in ("expected_continuation_revision", "stop_after_step"):
+            if key in payload:
+                val = payload[key]
+                if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+                    _fail("INVALID_FIELDS", f"{key} must be a positive integer")
 
     if action == "respond_proposed_use" and payload.get("decision") not in ("adopt", "decline"):
         _fail("INVALID_FIELDS", "decision must be adopt or decline")
@@ -686,10 +743,14 @@ def _compose_envelope(
     data["llm_calls"] = 0
     already = bool(result.get("already_applied") is True) or str(result.get("status") or "") == "already_applied"
     raw_status = str(result.get("status") or "")
+    body_pending = (
+        result.get("fully_settled") is False
+        or str(result.get("body_sync_status") or "") == "pending_retry"
+    )
     if already:
         status = "already_applied"
         command_status = "DUPLICATE"
-    elif "partial" in raw_status:
+    elif "partial" in raw_status or body_pending:
         status = "partial"
         command_status = "APPLIED"
     elif raw_status == "preview":
@@ -698,6 +759,8 @@ def _compose_envelope(
     else:
         status = "applied"
         command_status = "APPLIED"
+    if body_pending:
+        data["honest_settlement_cn"] = "动作已记账，但身体感知同步暂未落盘（已排队待自动重试）。"
     envelope: dict[str, Any] = {
         "ok": True,
         "status": status,
@@ -983,6 +1046,13 @@ def _apply_living_traces_forget_barrier(
 
     mspace = data_block.get("matter_space")
     if isinstance(mspace, dict):
+        mspace["open_act_continuations"] = [row for row in mspace.get("open_act_continuations", [])
+            if isinstance(row, dict) and not fail_closed
+            and not _rlf.is_entity_forget_blocked(row, barrier)
+            and not any(_rlf.is_entity_forget_blocked(ref, barrier)
+                        for ref in [row.get("continuation_id", ""), *row.get("object_refs", [])])]
+        for row in mspace["open_act_continuations"]:
+            row.pop("object_refs", None)
         if fail_closed:
             mspace["objects"] = []
             mspace["recent_acts"] = []
@@ -1097,6 +1167,7 @@ def mutate_v08_living_traces_view(
     *,
     actor_side: str = "partner",
     now_iso: Optional[str] = None,
+    work_source_resolver=None,
 ) -> tuple[int, dict[str, Any]]:
     """Apply one living-traces action behind the whitelist and permission boundary."""
 
@@ -1156,10 +1227,22 @@ def mutate_v08_living_traces_view(
         elif action == "partner_propose_use":
             result = matter.partner_propose_object_use(day_root, body, now_iso=now_iso)
             perspective = "partner"
+        elif action == "partner_use_shared_object":
+            result = matter.partner_use_shared_object(day_root, body, now_iso=now_iso)
+            perspective = "partner"
+        elif action == "partner_transfer_resource":
+            result = matter.partner_transfer_resource(day_root, body, now_iso=now_iso)
+            perspective = "partner"
         elif action == "compose_open_act":
             result = matter.compose_open_act(
-                day_root, body, actor_side=effective_actor, now_iso=now_iso
+                day_root, body, actor_side=effective_actor, now_iso=now_iso,
+                work_source_resolver=work_source_resolver
             )
+            perspective = "subject"
+        elif action in ("resume_open_act", "abandon_open_act"):
+            method = matter.resume_open_act if action == "resume_open_act" else matter.abandon_open_act
+            result = method(day_root, body, actor_side=effective_actor, now_iso=now_iso,
+                **({"work_source_resolver": work_source_resolver} if action == "resume_open_act" else {}))
             perspective = "subject"
         elif action == "preview_placement":
             result = dict(matter.preview_placement_zero_write(

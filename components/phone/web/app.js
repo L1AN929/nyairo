@@ -109,6 +109,27 @@
     album: '/album',
   };
 
+  /* 房间/桌面物件上的实物书签：既有 v02 只读投影，按 object_id 并到世界物件卡上。 */
+  const HONEST_UX_PATH = '/v02/honest-ux';
+
+  /* v04 私人小项目：与 Supply 项目页并列的只读投影；不写、不转换、不复制来源正文。 */
+  const V04_ELASTIC_PLAY_PATH = '/v04/elastic-play';
+  /* v0.4 街区：居民提出的需求、明确回答、交付一个不可变版本与居民自己的决定。 */
+  const V04_NEIGHBORHOOD_PATH = '/v04/neighborhood';
+  const RESIDENT_REQUEST_RESPONSES = ['accept', 'idea_only', 'decline'];
+  const RESIDENT_REQUEST_DECISIONS = ['adopt', 'hold', 'reject'];
+  const RESIDENT_REQUEST_STATUS_TEXT = {
+    open: '在等你回答',
+    idea_offered: '只说了个想法，还没接成约定',
+    accepted: '已经答应，等一个作品版本',
+    delivered: '版本已经交到柜台，等店主看过',
+    held: '店主先放着，没有上陈列',
+    adopted: '店主采纳了这一版',
+    rejected: '店主没有收这一版'
+  };
+  const V04_PROJECT_TITLE_MAX = 120;
+  const V04_PROJECT_EXCERPT_MAX = 400;
+
   /* 主屏「此刻」：只读投影，与服务/监督入口同一源；不是资源读取，走自己的装载函数。 */
   const LIVING_PATH = '/living';
   const LIVING_WINDOW_PATH = '/living/window';
@@ -117,6 +138,22 @@
   /* 一次明确的有界窗口：默认只花 1 次请求、120 秒；上限由服务端强制，界面不放大。 */
   const LIVING_DEFAULT_SECONDS = 120;
   const LIVING_DEFAULT_REQUESTS = 1;
+
+  /* 主屏「到窗的约定」：只读承诺 owner 已保存的投影。
+     只认 owner 当前报的 ACTIVE_WINDOW，不读 next_due_at 推「快到了」，也不补造字段。 */
+  const V09_WORLD_COMMITMENTS_PATH = '/v09/world-commitments';
+  const APPOINTMENT_WINDOW_STATE = 'ACTIVE_WINDOW';
+  const APPOINTMENT_WINDOW_STATE_TEXT = {ACTIVE_WINDOW: '约定的时间窗内（ACTIVE_WINDOW）'};
+
+  /* 主屏「约见提议」：提议只是问题，不是预约。只有角色明确回应后，同一承诺
+     owner 才会产生正式 SCHEDULED_APPOINTMENT；待回应/已接受/已婉拒都如实显示。 */
+  const APPOINTMENT_PROPOSAL_KIND = 'APPOINTMENT_PROPOSAL';
+  const APPOINTMENT_PROPOSAL_STATE_TEXT = {
+    PROPOSED: '待她回应',
+    ACCEPTED: '她已接受',
+    DECLINED: '她已婉拒'
+  };
+  const APPOINTMENT_PROPOSAL_OPEN_STATE = 'PROPOSED';
 
   const SCREEN_RESOURCE = {
     notes: 'notes',
@@ -454,6 +491,18 @@
   const CONTROL_CHARS = /[\u0000-\u001F\u007F]/;
 
   /* 校验类型、长度与控制字符；通过就把服务原字符串原样交出，失败绝不做替换。 */
+  /* 世界 owner 的 ID token 形状：字母数字开头，只含 . : _ -。 */
+  const PROTOCOL_ID_SHAPE = /^[A-Za-z0-9][A-Za-z0-9._:\-]*$/;
+
+  function protocolToken(value, maxLen) {
+    const check = protocolId(value, maxLen);
+    if (!check.ok) return check;
+    if (!PROTOCOL_ID_SHAPE.test(check.value)) {
+      return {ok: false, value: '', reason: 'SHAPE', message: '标识含不允许的字符'};
+    }
+    return check;
+  }
+
   function protocolId(value, maxLen) {
     const limit = typeof maxLen === 'number' && maxLen > 0 ? maxLen : PROTOCOL_ID_MAX;
     if (typeof value !== 'string') {
@@ -1814,6 +1863,66 @@
         hands: counts ? asCount(counts.hands) : null
       }
     };
+  }
+
+  /* v02 实物书签只读适配：把 chatless_traces.objects 里每本书自己的
+     physical_bookmark 按 object_id 索引。这里只搬允许展示的字段：
+     detail_withheld 时不带书签名、页码、正文，页面自己也不会去补。 */
+  function physicalBookmarkPage(value) {
+    return typeof value === 'number' && isFinite(value) && Math.floor(value) === value && value >= 1
+      ? value : null;
+  }
+
+  function physicalBookmarkView(raw) {
+    const source = asRecord(raw);
+    if (!source || source.present !== true) return null;
+    const withheld = source.detail_withheld === true;
+    const detailVisible = source.page_visible === true && !withheld;
+    const entryRaw = asRecord(source.read_entry);
+    const entry = entryRaw ? {
+      kind: asString(entryRaw.kind),
+      page: physicalBookmarkPage(entryRaw.page),
+      canNavigate: entryRaw.can_navigate === true && entryRaw.executes_from_view !== true,
+      autoAdvance: entryRaw.auto_advance === true,
+      reason: asString(entryRaw.reason_code)
+    } : null;
+    return {
+      present: true,
+      withheld: withheld,
+      label: detailVisible ? safeLabel(source.bookmark_label_cn, 60) : '',
+      page: detailVisible ? physicalBookmarkPage(source.anchor_page) : null,
+      reason: asString(source.reason_code),
+      entry: entry
+    };
+  }
+
+  function honestUxObjectsView(doc) {
+    const envelope = asRecord(doc);
+    const data = envelope ? asRecord(envelope.data) : null;
+    const traces = data ? asRecord(data.chatless_traces) : null;
+    const rows = traces && Array.isArray(traces.objects) ? traces.objects : null;
+    if (!rows) return null;
+    const byObject = Object.create(null);
+    const cards = [];
+    rows.filter(asRecord).forEach(function (row) {
+      const idCheck = protocolId(row.object_id, WORLD_OBJECT_MAX);
+      if (!idCheck.ok) return;
+      const bookmark = physicalBookmarkView(row.physical_bookmark);
+      if (!bookmark) return;
+      /* 同一 object_id 只认第一次出现的真实行，不按名字或近似身份合并。 */
+      if (byObject[idCheck.value]) return;
+      byObject[idCheck.value] = bookmark;
+      cards.push({
+        id: idCheck.value,
+        idOk: true,
+        idLabel: safeLabel(idCheck.value, 40),
+        label: safeLabel(row.title_cn, 60) || safeLabel(idCheck.value, 60),
+        zoneText: safeLabel(row.zone_id, 60),
+        away: row.carried_on_journey === true,
+        bookmark: bookmark
+      });
+    });
+    return {byObject: byObject, cards: cards};
   }
 
   /* body 只出姿势 / 档位 / 恢复 / 来源：白名单拷贝，没列出的字段（尤其浮点）绝不进来。 */
@@ -4424,6 +4533,17 @@
     livingView: livingView,
     livingMemoryText: memoryLineText,
     livingActivityStatusText: activityStatusText,
+    /* 主屏「到窗的约定」：只读 owner 投影的纯函数面 */
+    V09_WORLD_COMMITMENTS_PATH: V09_WORLD_COMMITMENTS_PATH,
+    APPOINTMENT_WINDOW_STATE: APPOINTMENT_WINDOW_STATE,
+    APPOINTMENT_WINDOW_STATE_TEXT: APPOINTMENT_WINDOW_STATE_TEXT,
+    APPOINTMENT_PROPOSAL_KIND: APPOINTMENT_PROPOSAL_KIND,
+    APPOINTMENT_PROPOSAL_STATE_TEXT: APPOINTMENT_PROPOSAL_STATE_TEXT,
+    appointmentWindowNoticeView: appointmentWindowNoticeView,
+    appointmentWindowNoticeLines: appointmentWindowNoticeLines,
+    appointmentWindowTimeText: appointmentWindowTimeText,
+    appointmentProposalStatusView: appointmentProposalStatusView,
+    appointmentProposalStatusLines: appointmentProposalStatusLines,
     isReadSuccessStatus: isReadSuccessStatus,
     readStatusWarning: readStatusWarning,
     buildRequestInit: buildRequestInit,
@@ -4494,6 +4614,8 @@
     worldTravelView: worldTravelView,
     worldDestinationsView: worldDestinationsView,
     worldObjectsView: worldObjectsView,
+    honestUxObjectsView: honestUxObjectsView,
+    physicalBookmarkView: physicalBookmarkView,
     worldActionsView: worldActionsView,
     worldRecentView: worldRecentView,
     bodyView: bodyView,
@@ -4542,6 +4664,21 @@
     projectListView: projectListView,
     projectDetailView: projectDetailView,
     projectHistoryView: projectHistoryView,
+    v04ProjectEntryView: v04ProjectEntryView,
+    v04ProjectView: v04ProjectView,
+    v04ProjectsView: v04ProjectsView,
+    /* v04 街区居民请求：只读视图与三个明确动作的请求体 */
+    V04_NEIGHBORHOOD_PATH: V04_NEIGHBORHOOD_PATH,
+    RESIDENT_REQUEST_RESPONSES: RESIDENT_REQUEST_RESPONSES,
+    RESIDENT_REQUEST_DECISIONS: RESIDENT_REQUEST_DECISIONS,
+    RESIDENT_REQUEST_STATUS_TEXT: RESIDENT_REQUEST_STATUS_TEXT,
+    residentDeliveryView: residentDeliveryView,
+    sharedLoanExtensionsView: sharedLoanExtensionsView,
+    buildSharedLoanExtensionResponsePayload: buildSharedLoanExtensionResponsePayload,
+    residentRequestsView: residentRequestsView,
+    buildResidentRespondPayload: buildResidentRespondPayload,
+    buildResidentDeliverPayload: buildResidentDeliverPayload,
+    buildResidentDecisionPayload: buildResidentDecisionPayload,
     projectVersionPageView: projectVersionPageView,
     projectVersionView: projectVersionView,
     projectCompareView: projectCompareView,
@@ -4837,6 +4974,236 @@
       parentVersionId: typeof raw.parent_version_id === 'string' ? raw.parent_version_id : '',
       history: projectHistoryView(record.history)
     };
+  }
+
+  /* v04 私人小项目的只读投影（GET /v04/elastic-play）。
+     这一屏只显示路线手记条目：地点、来源（路线）与投影自己给的 source_excerpt。
+     来源被删、字段缺失或伙伴侧被扣留时一律不渲染旧正文，也不从 note_cn /
+     private_raw_note_cn / text 之类字段回填；项目与 Supply 项目互不合并。 */
+
+  function v04ProjectEntryView(raw) {
+    const record = asRecord(raw);
+    if (!record) return null;
+    const ref = asRecord(record.walk_observation);
+    const isWalkObservation = record.source_kind === 'walk_observation'
+      || record.entry_status === 'walk_observation' || !!ref;
+    if (!isWalkObservation) return null;
+    const available = record.source_available === true;
+    return {
+      entryId: safeLabel(record.entry_id, 80),
+      sourceAvailable: available,
+      excerpt: available ? sanitizeText(record.source_excerpt, V04_PROJECT_EXCERPT_MAX) : '',
+      routeTitle: safeLabel(record.source_route_title, 80),
+      stopName: safeLabel(record.source_stop_name, 80) || safeLabel(record.source_place_id, 80)
+    };
+  }
+
+  function v04ProjectView(raw) {
+    const project = asRecord(raw);
+    if (!project) return null;
+    const entries = [];
+    (Array.isArray(project.entries) ? project.entries : []).forEach(function (item) {
+      const entry = v04ProjectEntryView(item);
+      if (entry) entries.push(entry);
+    });
+    if (!entries.length) return null;
+    return {
+      projectId: safeLabel(project.project_id, 80),
+      title: safeLabel(project.purpose_cn, V04_PROJECT_TITLE_MAX)
+        || safeLabel(project.project_id, 80) || '未命名小项目',
+      entries: entries
+    };
+  }
+
+  function v04ProjectsView(doc) {
+    const record = asRecord(doc) || {};
+    const data = asRecord(record.data) || record;
+    const raw = Array.isArray(data.personal_projects) ? data.personal_projects : null;
+    const projects = [];
+    (raw || []).forEach(function (item) {
+      const project = v04ProjectView(item);
+      if (project) projects.push(project);
+    });
+    return {itemsMissing: raw === null, projects: projects};
+  }
+
+  /* 居民提出的需求（GET /v04/neighborhood 的 public_life.bookstore.resident_requests）。
+     世界只存不可变版本引用，不存正文；这一层也照此搬运，缺字段就照实说没有。 */
+  function sharedLoanExtensionsView(doc) {
+    const record = asRecord(doc) || {};
+    const data = asRecord(record.data) || record;
+    const publicLife = asRecord(data.public_life) || {};
+    const shelf = asRecord(publicLife.shared_shelf);
+    if (record.ok === false || !shelf || !Array.isArray(shelf.items)) return {missing: true, loans: []};
+    const loans = [];
+    shelf.items.forEach(function (raw) {
+      const row = asRecord(raw);
+      if (!row) return;
+      const request = asRecord(row.extension_request);
+      if (row.status !== 'borrowed' && !request) return;
+      const itemId = protocolToken(row.item_id, 96);
+      if (!itemId.ok) return;
+      const state = request ? safeLabel(request.state, 24) : 'not_requested';
+      const statusText = {
+        not_requested: '尚未申请延期', pending: '等待出借方回应',
+        accepted: '出借方已同意延期', declined: '出借方已拒绝延期'
+      }[state] || '延期状态未提供';
+      loans.push({
+        itemId: itemId.value,
+        label: sanitizeText(row.name || row.label, 120) || itemId.value,
+        dueAt: safeLabel(row.due_at, 64),
+        state: state,
+        statusText: statusText,
+        requestId: request ? safeLabel(request.request_id, 96) : '',
+        extraHours: request && typeof request.extra_hours === 'number' ? request.extra_hours : null,
+        reason: request ? sanitizeText(request.reason, 200) : '',
+        canRespond: record.has_subject_capability === false && row.can_respond_extension === true
+          && row.status === 'borrowed' && state === 'pending' && !!request.request_id
+      });
+    });
+    return {missing: false, loans: loans};
+  }
+
+  function buildSharedLoanExtensionResponsePayload(source) {
+    const record = asRecord(source) || {};
+    const itemId = protocolToken(record.item_id, 96);
+    const requestId = protocolToken(record.request_id, 96);
+    const operationKey = protocolToken(record.operation_key, 128);
+    if (!itemId.ok || !requestId.ok || !operationKey.ok) return null;
+    if (record.response !== 'accept' && record.response !== 'decline') return null;
+    return {
+      action: 'shared_shelf_loan', operation: 'respond_extension',
+      item_id: itemId.value, request_id: requestId.value,
+      response: record.response, operation_key: operationKey.value
+    };
+  }
+
+  function residentDeliveryView(raw) {
+    const record = asRecord(raw);
+    if (!record) return null;
+    const deliveryId = safeLabel(record.delivery_id, 120);
+    if (!deliveryId) return null;
+    return {
+      deliveryId: deliveryId,
+      artifactId: safeLabel(record.artifact_id, 200),
+      versionId: safeLabel(record.version_id, 200),
+      versionNumber: typeof record.version_number === 'number' ? record.version_number : null,
+      title: sanitizeText(record.title_cn, 120),
+      deliveredAt: record.delivered_at,
+      status: safeLabel(record.status, 40),
+      decision: safeLabel(record.decision, 16)
+    };
+  }
+
+  function residentRequestsView(doc) {
+    const record = asRecord(doc) || {};
+    const data = asRecord(record.data) || record;
+    const publicLife = asRecord(data.public_life) || {};
+    const bookstore = asRecord(publicLife.bookstore);
+    const raw = bookstore ? bookstore.resident_requests : null;
+    if (!Array.isArray(raw)) return {missing: true, requests: [], hasSubjectCapability: record.has_subject_capability === true};
+    const requests = [];
+    raw.forEach(function (item) {
+      const row = asRecord(item);
+      if (!row) return;
+      const requestId = safeLabel(row.request_id, 120);
+      if (!requestId) return;
+      const deliveries = [];
+      (Array.isArray(row.deliveries) ? row.deliveries : []).forEach(function (entry) {
+        const delivery = residentDeliveryView(entry);
+        if (delivery) deliveries.push(delivery);
+      });
+      const adopted = asRecord(row.adopted_version_ref);
+      const status = safeLabel(row.status, 40) || 'open';
+      requests.push({
+        requestId: requestId,
+        title: sanitizeText(row.title_cn, 120) || requestId,
+        spec: sanitizeText(row.spec_cn, 400),
+        spotHint: sanitizeText(row.spot_hint_cn, 120),
+        residentName: safeLabel(row.resident_name_cn, 48),
+        status: status,
+        statusText: RESIDENT_REQUEST_STATUS_TEXT[status] || status,
+        responseKind: safeLabel(row.response_kind, 24),
+        commitmentId: safeLabel(row.commitment_id, 120),
+        deliveries: deliveries,
+        adoptedDeliveryId: safeLabel(row.adopted_delivery_id, 120),
+        adoptedRef: adopted ? {
+          artifactId: safeLabel(adopted.artifact_id, 200),
+          versionId: safeLabel(adopted.version_id, 200),
+          versionNumber: typeof adopted.version_number === 'number' ? adopted.version_number : null,
+          title: sanitizeText(adopted.title_cn, 120)
+        } : null,
+        canRespond: status === 'open' || status === 'idea_offered',
+        canDeliver: status === 'accepted',
+        canDecide: status === 'delivered' || status === 'held'
+      });
+    });
+    return {
+      missing: false,
+      requests: requests,
+      hasSubjectCapability: record.has_subject_capability === true
+    };
+  }
+
+  function buildResidentRespondPayload(source) {
+    const record = asRecord(source) || {};
+    const requestId = protocolToken(record.request_id, 120);
+    const operationKey = protocolToken(record.operation_key, 128);
+    if (!requestId.ok || !operationKey.ok) return null;
+    if (RESIDENT_REQUEST_RESPONSES.indexOf(record.response) < 0) return null;
+    const payload = {
+      action: 'bookstore_service',
+      service: 'respond_to_resident_request',
+      request_id: requestId.value,
+      response: record.response,
+      operation_key: operationKey.value
+    };
+    if (record.response_note !== undefined && record.response_note !== null) {
+      const note = sanitizeText(record.response_note, 200);
+      if (note) payload.response_note = note;
+    }
+    return payload;
+  }
+
+  function buildResidentDeliverPayload(source) {
+    const record = asRecord(source) || {};
+    const requestId = protocolToken(record.request_id, 120);
+    const artifactId = protocolToken(record.artifact_id, 200);
+    const versionId = protocolToken(record.version_id, 200);
+    const operationKey = protocolToken(record.operation_key, 128);
+    if (!requestId.ok || !artifactId.ok || !versionId.ok || !operationKey.ok) return null;
+    const payload = {
+      action: 'bookstore_service',
+      service: 'deliver_requested_work',
+      request_id: requestId.value,
+      artifact_id: artifactId.value,
+      version_id: versionId.value,
+      operation_key: operationKey.value
+    };
+    if (typeof record.version_number === 'number' && record.version_number > 0) {
+      payload.version_number = record.version_number;
+    }
+    const title = sanitizeText(record.title, 120);
+    if (title) payload.title_cn = title;
+    return payload;
+  }
+
+  function buildResidentDecisionPayload(source) {
+    const record = asRecord(source) || {};
+    const requestId = protocolToken(record.request_id, 120);
+    const operationKey = protocolToken(record.operation_key, 128);
+    if (!requestId.ok || !operationKey.ok) return null;
+    if (RESIDENT_REQUEST_DECISIONS.indexOf(record.decision) < 0) return null;
+    const payload = {
+      action: 'bookstore_service',
+      service: 'decide_requested_delivery',
+      request_id: requestId.value,
+      decision: record.decision,
+      operation_key: operationKey.value
+    };
+    const deliveryId = protocolToken(record.delivery_id, 120);
+    if (deliveryId.ok) payload.delivery_id = deliveryId.value;
+    return payload;
   }
 
   /* 一页版本元数据（GET /projects/<id>/versions）。正文永远不在这一层：
@@ -5522,8 +5889,9 @@
     shareDetailId: null,
     contactDetailRef: null,
     sharedPracticeDetailId: null,
-    data: {living: null, notes: null, references: null, reading: null, readingMaterial: null, wallet: null, shop: null,
-      inventory: null, world: null, store: null, projects: null, project: null,
+    data: {living: null, appointments: null, notes: null, references: null, reading: null, readingMaterial: null, wallet: null, shop: null,
+      inventory: null, world: null, honestUx: null, store: null, projects: null, v04Projects: null,
+      v04Neighborhood: null, project: null,
       album: null, albumImage: null,
       materials: null, material: null, research: null, researchItem: null,
       practice: null, practiceReview: null, practiceMethod: null,
@@ -5562,6 +5930,8 @@
       source_version_id: '', source_title: '', action: 'submit', text: '', reason: '',
       head: '', errors: []},
     sharedPracticeDrafts: Object.create(null),
+    /* 居民需求的交付选择器只在内存里：选哪一版不落存储，刷新即关闭。 */
+    residentDelivery: {requestId: '', phase: 'closed'},
     result: null,
     busy: null,
     log: []
@@ -5593,7 +5963,11 @@
 
     dom.homeBtn.prepend(icon('home'));
     dom.backBtn.prepend(icon('back'));
-    dom.refreshBtn.addEventListener('click', function () { loadState(); });
+    dom.refreshBtn.addEventListener('click', function () {
+      loadState();
+      /* 手动刷新手机时重读一次约定 owner：到窗提示随它当前的状态出现或消失。 */
+      if (store.screen === 'home') loadAppointments();
+    });
     dom.homeBtn.addEventListener('click', goHome);
     dom.backBtn.addEventListener('click', goBack);
     /* 异步刷新（例如「此刻」读到结果）不能把用户正按着的按钮换掉：那会吞掉这一次 click。
@@ -5831,6 +6205,8 @@
     store.albumDetailId = null;
     store.result = null;
     persistNav();
+    /* 回到主屏也算「打开主屏」：第一次回来时读一次到窗提示，之后靠手动刷新。 */
+    if (!store.data.appointments) loadAppointments();
     renderAll();
   }
 
@@ -5872,6 +6248,8 @@
     if (screen === 'home') {
       /* 主屏的「此刻」只读刷新；连不上服务也照样尝试一次，由它自己回答读不到。 */
       if (!store.data.living) loadLiving();
+      /* 到窗提示同样只在主屏打开时读一次；之后只有手动刷新才重读。 */
+      if (!store.data.appointments) loadAppointments();
       return;
     }
     if (screen === 'shares') {
@@ -5961,9 +6339,10 @@
       return;
     }
     if (screen === 'projects') {
-      /* 项目列表：/state 报不了这个 app（老实例）也照样去读，由它自己回答。 */
+      /* 两块并列：Supply 的项目列表与 v04 私人小项目投影各读各的，失败互不冒充。 */
       if (store.conn.phase !== 'online' && store.conn.phase !== 'readonly') return;
       if (!store.data.projects) loadResource('projects');
+      if (!store.data.v04Projects) loadV04Projects();
       return;
     }
     if (screen === 'album') {
@@ -6086,6 +6465,8 @@
     if (resource === 'world') {
       if (appState(WORLD_APP).status === 'disabled') return;
       if (worldSnapshotNeedsLoad(store.data.world)) loadResource('world');
+      else if (!store.data.honestUx) loadHonestUx(false);
+      if (!store.data.v04Neighborhood) loadV04Neighborhood();
       return;
     }
     if (appState(resource).status !== 'available') return;
@@ -6098,6 +6479,8 @@
     const path = RESOURCE_PATH[resource];
     if (!path) return;
     store.data[resource] = {phase: 'loading', doc: null, message: ''};
+    /* 世界屏的房间物件卡还要并上实物书签关系；两个读各走各的，失败不互相冒充。 */
+    if (resource === 'world') loadHonestUx(true);
     renderAll();
     const res = await request('GET', path, {});
     const outcome = deriveReadOutcome(res);
@@ -6112,6 +6495,147 @@
       };
     }
     renderAll();
+  }
+
+  /* 实物书签关系：和世界物件同一批实体卡，只读；读不到就不加那条线索。 */
+  async function loadHonestUx(force) {
+    const current = store.data.honestUx;
+    if (force !== true && current && (current.phase === 'loading' || current.phase === 'ready')) return;
+    store.data.honestUx = {phase: 'loading', doc: null, message: ''};
+    renderAll();
+    const res = await request('GET', HONEST_UX_PATH, {});
+    const outcome = deriveReadOutcome(res);
+    if (outcome.status === 'ok') {
+      store.data.honestUx = {phase: 'ready', doc: outcome.doc, message: ''};
+    } else {
+      store.data.honestUx = {
+        phase: outcome.status === 'offline' ? 'offline' : 'error',
+        doc: null,
+        message: outcome.message
+      };
+    }
+    renderAll();
+  }
+
+  function honestUxBookmarks() {
+    const entry = store.data.honestUx;
+    if (!entry || entry.phase !== 'ready') return null;
+    return honestUxObjectsView(entry.doc);
+  }
+
+  /* v04 私人小项目：只读 GET，沿既有 request()/capability 注入缝；读不到就照实说，
+     不影响同一屏的 Supply 项目列表。 */
+  async function loadV04Projects() {
+    store.data.v04Projects = {phase: 'loading', doc: null, message: ''};
+    renderAll();
+    const res = await request('GET', V04_ELASTIC_PLAY_PATH, {});
+    const outcome = deriveReadOutcome(res);
+    if (outcome.status === 'ok') {
+      store.data.v04Projects = {phase: 'ready', doc: outcome.doc, message: ''};
+    } else {
+      store.data.v04Projects = {
+        phase: outcome.status === 'offline' ? 'offline' : 'error',
+        doc: null,
+        message: outcome.message
+      };
+    }
+    renderAll();
+  }
+
+  /* v04 街区居民需求：只读 GET；读不到只影响这一块，不影响世界快照本身。 */
+  async function loadV04Neighborhood() {
+    store.data.v04Neighborhood = {phase: 'loading', doc: null, message: ''};
+    renderAll();
+    const res = await request('GET', V04_NEIGHBORHOOD_PATH, {});
+    const outcome = deriveReadOutcome(res);
+    if (outcome.status === 'ok') {
+      store.data.v04Neighborhood = {phase: 'ready', doc: outcome.doc, message: ''};
+    } else {
+      store.data.v04Neighborhood = {
+        phase: outcome.status === 'offline' ? 'offline' : 'error',
+        doc: null,
+        message: outcome.message
+      };
+    }
+    renderAll();
+  }
+
+  /* 居民请求的三个明确动作：回答、交付一个版本、店主决定。都用同一个
+     /v04/neighborhood 写入口与同一个 operation_key 幂等约定。 */
+  async function sendResidentCommand(scope, build, label) {
+    const guard = canWrite(store.conn);
+    if (!guard.ok) {
+      store.result = {scope: scope, status: 'blocked', message: guard.message};
+      renderAll();
+      return;
+    }
+    const entry = ops.ensure(scope, {path: V04_NEIGHBORHOOD_PATH});
+    const built = build(entry.key);
+    if (!built) {
+      store.result = {scope: scope, status: 'blocked', message: '这一条请求的信息不完整，这次没有发出。'};
+      renderAll();
+      return;
+    }
+    store.busy = scope;
+    store.result = {scope: scope, status: 'pending', message: '正在提交…', key: entry.key};
+    renderAll();
+    const res = await request('POST', V04_NEIGHBORHOOD_PATH, {csrf: store.conn.csrf, body: built});
+    finishMutation(scope, deriveMutationOutcome(res), label);
+    const status = store.result && store.result.status;
+    if (status === 'applied' || status === 'already_applied') {
+      store.residentDelivery = {requestId: '', phase: 'closed'};
+      store.data.v04Neighborhood = null;
+      if (store.screen === 'world') loadV04Neighborhood();
+    }
+  }
+
+  function respondResidentRequest(requestId, response) {
+    const scope = 'resident-request:respond:' + requestId;
+    sendResidentCommand(scope, function (operationKey) {
+      return buildResidentRespondPayload({
+        request_id: requestId, response: response, operation_key: operationKey
+      });
+    }, '回答店主的请求');
+  }
+
+  function openResidentDelivery(requestId) {
+    store.residentDelivery = {requestId: requestId, phase: 'pick'};
+    if (!store.data.projects) loadResource('projects');
+    renderAll();
+  }
+
+  function deliverResidentVersion(requestId, project) {
+    const scope = 'resident-request:deliver:' + requestId;
+    sendResidentCommand(scope, function (operationKey) {
+      return buildResidentDeliverPayload({
+        request_id: requestId,
+        artifact_id: project.id,
+        version_id: project.head,
+        version_number: project.versionNumber,
+        title: project.title,
+        operation_key: operationKey
+      });
+    }, '交付这一版');
+  }
+
+  function decideResidentDelivery(requestId, decision) {
+    const scope = 'resident-request:decide:' + requestId;
+    sendResidentCommand(scope, function (operationKey) {
+      return buildResidentDecisionPayload({
+        request_id: requestId, decision: decision, operation_key: operationKey
+      });
+    }, '店主的决定');
+  }
+
+  function respondSharedLoanExtension(loan, response) {
+    if (!loan || !loan.canRespond) return;
+    const scope = 'shared-loan:respond:' + loan.requestId;
+    sendResidentCommand(scope, function (operationKey) {
+      return buildSharedLoanExtensionResponsePayload({
+        item_id: loan.itemId, request_id: loan.requestId,
+        response: response, operation_key: operationKey
+      });
+    }, '出借方回应延期请求');
   }
 
   /* ---------------- 阅读材料（GET 只读，翻页不写） ---------------- */
@@ -6504,6 +7028,26 @@
     renderHomeIfCurrent();
   }
 
+  /* 到窗提示只在主屏打开或手动刷新时读一次：不轮询、不设定时器、不写任何东西。
+     每次都用整份 owner 投影覆盖旧值，owner 说不再是 ACTIVE_WINDOW 时提示随之消失。 */
+  async function loadAppointments() {
+    store.data.appointments = {phase: 'loading', doc: null, message: ''};
+    renderHomeIfCurrent();
+    const res = await request('GET', V09_WORLD_COMMITMENTS_PATH, {});
+    const outcome = deriveReadOutcome(res);
+    if (outcome.status === 'ok') {
+      store.data.appointments = {phase: 'ready', doc: outcome.doc, message: ''};
+    } else {
+      store.data.appointments = {
+        phase: outcome.status === 'offline' ? 'offline' : 'error',
+        doc: null,
+        message: outcome.message,
+        http: res && res.status
+      };
+    }
+    renderHomeIfCurrent();
+  }
+
   /* 一个已经过去的「下一次窗口」不能继续叫下一次：它只是记录，不是预约。 */
   function nextPast(value) {
     if (typeof value !== 'string' || !value.trim()) return false;
@@ -6614,6 +7158,183 @@
     if (view.memoryStatus === 'CONFIGURED') return '已配置 Memory · 健康未证实';
     if (view.memoryStatus === 'BLOCKED') return '记忆不可用';
     return '记忆状态未知';
+  }
+
+  /* ---------------- 主屏「到窗的约定」 ---------------- */
+
+  /* owner 的 window 时间只做展示；原始 ISO 留在 windowStartAt / windowEndAt，
+     格式化失败就退回服务原字节，绝不另造一个时间。 */
+  function appointmentWindowTimeText(startAt, endAt) {
+    const start = formatWhen(startAt) || sanitizeLine(startAt, 40);
+    const end = formatWhen(endAt) || sanitizeLine(endAt, 40);
+    if (start && end) return start + ' – ' + end;
+    return start || end || '未提供时间';
+  }
+
+  /* 只把当前 owner 投影里的 SCHEDULED_APPOINTMENT + ACTIVE_WINDOW 搬上主屏。
+     不读 next_due_at 做提前提醒，也不把不可读行猜成某个预约。 */
+  function appointmentWindowNoticeView(doc) {
+    const envelope = asRecord(doc);
+    if (!envelope || envelope.ok !== true) return null;
+    const data = asRecord(envelope.data);
+    if (!data) return null;
+    const rows = Array.isArray(data.commitments) ? data.commitments : [];
+    const items = [];
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = asRecord(rows[i]);
+      if (!row) continue;
+      if (asString(row.kind) !== 'SCHEDULED_APPOINTMENT') continue;
+      const state = asString(row.state);
+      if (state !== APPOINTMENT_WINDOW_STATE) continue;
+      const title = sanitizeLine(row.title_cn || row.title, 120);
+      const venueId = sanitizeLine(row.venue_id, 80);
+      const startAt = asString(row.window_start_at);
+      const endAt = asString(row.window_end_at);
+      /* 缺标题 / 时间 / 地点的行不是可读的到窗提示：不猜、不拿上一行顶上。 */
+      if (!title || !startAt || !venueId) continue;
+      items.push({
+        commitmentId: safeLabel(row.commitment_id, 80),
+        title: title,
+        titleLabel: title ? '《' + title + '》' : '未提供标题',
+        windowStartAt: startAt,
+        windowEndAt: endAt,
+        timeText: appointmentWindowTimeText(startAt, endAt),
+        venueId: venueId,
+        venueLabel: venueId || '未提供地点',
+        state: state,
+        stateLabel: APPOINTMENT_WINDOW_STATE_TEXT[state] || sanitizeLine(state, 32)
+      });
+    }
+    return {ok: true, count: items.length, items: items};
+  }
+
+  /* 展开后的正文：只按同一 owner 字段搬运，顺序固定，缺字段写「未提供」。 */
+  function appointmentWindowNoticeLines(item) {
+    const row = asRecord(item);
+    if (!row) return [];
+    return [
+      {label: '约定', value: row.titleLabel || '未提供标题'},
+      {label: '时间', value: row.timeText || '未提供时间'},
+      {label: '地点', value: row.venueLabel || '未提供地点'},
+      {label: '状态', value: row.stateLabel || '未提供状态'}
+    ];
+  }
+
+  /* 约见提议：只认 owner 投影里的 APPOINTMENT_PROPOSAL 行。
+     待回应只是问题，不是预约；已接受 / 已婉拒也是同一条记录的最终答案。 */
+  function appointmentProposalStatusView(doc) {
+    const envelope = asRecord(doc);
+    if (!envelope || envelope.ok !== true) return null;
+    const data = asRecord(envelope.data);
+    if (!data) return null;
+    const rows = Array.isArray(data.commitments) ? data.commitments : [];
+    const items = [];
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = asRecord(rows[i]);
+      if (!row) continue;
+      if (asString(row.kind) !== APPOINTMENT_PROPOSAL_KIND) continue;
+      const state = asString(row.state);
+      if (!state || !APPOINTMENT_PROPOSAL_STATE_TEXT[state]) continue;
+      const title = sanitizeLine(row.title_cn || row.title, 120);
+      if (!title) continue;
+      const startAt = asString(row.window_start_at);
+      const endAt = asString(row.window_end_at);
+      const venueId = sanitizeLine(row.venue_id, 80);
+      items.push({
+        commitmentId: safeLabel(row.commitment_id, 80),
+        title: title,
+        titleLabel: '《' + title + '》',
+        windowStartAt: startAt,
+        windowEndAt: endAt,
+        timeText: appointmentWindowTimeText(startAt, endAt),
+        venueId: venueId,
+        venueLabel: venueId || '未提供地点',
+        state: state,
+        stateLabel: APPOINTMENT_PROPOSAL_STATE_TEXT[state],
+        pending: state === APPOINTMENT_PROPOSAL_OPEN_STATE,
+        appointmentCommitmentId: safeLabel(row.appointment_commitment_id, 80)
+      });
+    }
+    return {ok: true, count: items.length, items: items};
+  }
+
+  function appointmentProposalStatusLines(item) {
+    const row = asRecord(item);
+    if (!row) return [];
+    return [
+      {label: '约见', value: row.titleLabel || '未提供标题'},
+      {label: '时间', value: row.timeText || '未提供时间'},
+      {label: '地点', value: row.venueLabel || '未提供地点'},
+      {label: '回应', value: row.stateLabel || '未提供状态'}
+    ];
+  }
+
+  /* 约见提议卡：待回应、已接受、已婉拒都如实出现在主屏；
+     这里不提供接受/婉拒按钮——回应是角色在生活选择里做的决定，不是手机代答。 */
+  function renderAppointmentProposals() {
+    const entry = store.data.appointments;
+    if (!entry || entry.phase !== 'ready') return null;
+    const view = appointmentProposalStatusView(entry.doc);
+    if (!view || !view.items.length) return null;
+    const cards = view.items.map(function (item) {
+      const fields = appointmentProposalStatusLines(item).map(function (line) {
+        return kv(line.label, line.value);
+      });
+      const stateClass = item.pending ? 'is-pending' : (item.state === 'ACCEPTED' ? 'is-accepted' : 'is-declined');
+      return h('details', {class: 'appointment-notice appointment-proposal ' + stateClass}, [
+        h('summary', {class: 'appointment-notice-summary'}, [
+          h('span', {class: 'appointment-notice-kicker', text: '约见提议'}),
+          h('span', {class: 'appointment-notice-title', text: item.titleLabel}),
+          h('span', {class: 'appointment-notice-when', text: item.timeText}),
+          h('span', {class: 'appointment-proposal-status', text: item.stateLabel}),
+          h('span', {class: 'appointment-notice-hint', text: '展开查看提议字段'})
+        ]),
+        h('div', {class: 'appointment-notice-body'}, [
+          h('div', {class: 'appointment-notice-fields'}, fields),
+          h('p', {
+            class: 'appointment-notice-note',
+            text: item.pending
+              ? '这只是伴侣提出的时间与地点，她还没有回应；在读、重启或时间过去都不会替她答应。'
+              : (item.state === 'ACCEPTED'
+                ? '她已明确接受，同一约定 owner 已把原时间、地点和身份转入正式预约。'
+                : '她已明确婉拒；没有产生正式预约，也不影响关系。')
+          }),
+          h('div', {class: 'row-actions'}, [
+            btn('重新读取提议', {small: true, onClick: loadAppointments})
+          ])
+        ])
+      ]);
+    });
+    return h('section', {class: 'appointment-notices appointment-proposals', 'aria-label': '约见提议'}, cards);
+  }
+
+  /* 到窗提示：只有 owner 当前报 ACTIVE_WINDOW 时才出现；每张卡可展开看同一行的字段。 */
+  function renderAppointments() {
+    const entry = store.data.appointments;
+    if (!entry || entry.phase !== 'ready') return null;
+    const view = appointmentWindowNoticeView(entry.doc);
+    if (!view || !view.items.length) return null;
+    const cards = view.items.map(function (item) {
+      const fields = appointmentWindowNoticeLines(item).map(function (line) {
+        return kv(line.label, line.value);
+      });
+      return h('details', {class: 'appointment-notice'}, [
+        h('summary', {class: 'appointment-notice-summary'}, [
+          h('span', {class: 'appointment-notice-kicker', text: '到窗提示'}),
+          h('span', {class: 'appointment-notice-title', text: item.titleLabel}),
+          h('span', {class: 'appointment-notice-when', text: item.timeText}),
+          h('span', {class: 'appointment-notice-hint', text: '展开查看约定字段'})
+        ]),
+        h('div', {class: 'appointment-notice-body'}, [
+          h('div', {class: 'appointment-notice-fields'}, fields),
+          h('p', {class: 'appointment-notice-note', text: '只显示约定 owner 已保存的时间、标题与地点；不代表她已到场、已赴约或收到过推送。'}),
+          h('div', {class: 'row-actions'}, [
+            btn('重新读取约定', {small: true, onClick: loadAppointments})
+          ])
+        ])
+      ]);
+    });
+    return h('section', {class: 'appointment-notices', 'aria-label': '到窗提示'}, cards);
   }
 
   function renderLiving() {
@@ -6831,6 +7552,12 @@
       h('p', {class: 'home-instance', text: instanceLine()})
     ]));
 
+    /* 约见提议先于到窗提示：用户要先看清它仍在待回应，还是已被接受/婉拒。 */
+    const appointmentProposals = renderAppointmentProposals();
+    if (appointmentProposals) nodes.push(appointmentProposals);
+    /* 到窗提示只在她真的进了活动时间窗时出现；没有就完全不占主屏。 */
+    const appointmentNotice = renderAppointments();
+    if (appointmentNotice) nodes.push(appointmentNotice);
     /* 「此刻」放在磁贴之前：用户先看到她真实的当前状态，再决定进哪个应用。 */
     nodes.push(renderLiving());
 
@@ -7232,15 +7959,73 @@
     ]);
   }
 
+  /* v04 小项目区：只读，与上面的 Supply 项目列表并列；失败/空都只占自己这一块。 */
+  function v04ProjectEntryRow(entry) {
+    const row = [
+      h('span', {class: 'list-top'}, [
+        h('span', {class: 'list-title', text: entry.routeTitle || '路线手记'}),
+        h('span', {class: 'list-meta', text: entry.stopName ? '地点：' + entry.stopName : ''})
+      ])
+    ];
+    if (entry.sourceAvailable && entry.excerpt) {
+      row.push(h('p', {class: 'list-text v04-note-text', text: entry.excerpt}));
+    } else if (entry.sourceAvailable) {
+      row.push(h('p', {class: 'list-note v04-note-withheld',
+        text: '路线 owner 没有给出正文；这里不补。'}));
+    } else {
+      row.push(h('p', {class: 'list-note v04-note-withheld',
+        text: '这条手记的来源已不可用或没有共享给这一侧；不显示旧正文。'}));
+    }
+    return h('li', {}, [h('div', {class: 'list-item is-static'}, row)]);
+  }
+
+  function v04ProjectsSection() {
+    const entry = store.data.v04Projects;
+    if (!entry) return null;
+    const panel = h('section', {class: 'v04-projects', 'aria-label': 'v04 私人小项目'}, [
+      h('h2', {class: 'v04-projects-title', text: '私人小项目'})
+    ]);
+    if (entry.phase === 'loading') {
+      panel.append(h('p', {class: 'footnote', text: '正在读取 v04 小项目…'}));
+      return panel;
+    }
+    if (entry.phase !== 'ready') {
+      panel.append(h('p', {class: 'footnote', text: 'v04 小项目这次没读到：' + entry.message}));
+      return panel;
+    }
+    const view = v04ProjectsView(entry.doc);
+    if (view.itemsMissing) {
+      panel.append(h('p', {class: 'footnote', text: '服务没有返回 personal_projects；这里不猜一份。'}));
+      return panel;
+    }
+    if (!view.projects.length) {
+      panel.append(h('p', {class: 'footnote', text: '还没有引用路线手记的小项目。'}));
+      return panel;
+    }
+    view.projects.forEach(function (project) {
+      panel.append(h('div', {class: 'v04-project'}, [
+        h('h3', {class: 'v04-project-title', text: project.title}),
+        h('ul', {class: 'list'}, project.entries.map(v04ProjectEntryRow))
+      ]));
+    });
+    panel.append(h('p', {class: 'footnote',
+      text: '只读：路线手记的正文与地点由路线 owner 现读；来源删除或未共享时不显示旧正文。'}));
+    return panel;
+  }
+
   function renderProjects() {
     const gate = projectGate();
     if (gate) return page('项目', '她自己的作品', [gate]);
     const nodes = [];
+    const v04 = v04ProjectsSection();
     const result = resultCard();
     if (result) nodes.push(result);
     nodes.push(h('div', {class: 'row-actions'}, [
       btn('新建项目', {variant: 'primary', icon: 'plus', onClick: startNewProject}),
-      btn('刷新', {icon: 'refresh', onClick: function () { loadResource('projects'); }})
+      btn('刷新', {icon: 'refresh', onClick: function () {
+        loadResource('projects');
+        loadV04Projects();
+      }})
     ]));
     if (store.conn.phase === 'readonly') {
       nodes.push(statePanel('readonly', '只读模式：能看不能写', '服务没有提供 CSRF 令牌，保存会被界面挡下。'));
@@ -7248,11 +8033,16 @@
     const entry = store.data.projects;
     if (!entry || entry.phase === 'loading') {
       nodes.push(statePanel('loading', '正在读取项目…'));
+      if (v04) nodes.push(v04);
       return page('项目', '她自己的作品', nodes);
     }
     if (entry.phase !== 'ready') {
       nodes.push(statePanel(entry.phase === 'offline' ? 'offline' : 'error', '没有读到项目',
-        entry.message, [btn('重试', {onClick: function () { loadResource('projects'); }})]));
+        entry.message, [btn('重试', {onClick: function () {
+          loadResource('projects');
+          loadV04Projects();
+        }})]));
+      if (v04) nodes.push(v04);
       return page('项目', '她自己的作品', nodes);
     }
     const view = projectListView(entry.doc);
@@ -7273,6 +8063,7 @@
     if (lines.length) nodes.push(h('p', {class: 'footnote', text: lines.join(' · ')}));
     nodes.push(h('p', {class: 'footnote',
       text: '作品就是 Supply 的 ManagedArtifact：这一屏读的是 owner 的列表，归档也只是不再活跃。'}));
+    if (v04) nodes.push(v04);
     return page('项目', '多份作品各自推进；正文在详情里', nodes);
   }
 
@@ -10272,48 +11063,121 @@
     ]);
   }
 
+  /* 物件卡上的实物书签线索。没有披露许可时只出现「夹着一枚书签」，
+     不把书签名、页码或正文拼进 DOM；点击只打开只读指针，不提交任何动作。 */
+  function physicalBookmarkRow(bookmark, object) {
+    if (!bookmark || bookmark.present !== true) return null;
+    const chips = [];
+    if (bookmark.withheld) {
+      chips.push(chip('夹着一枚书签', 'is-neutral'));
+    } else {
+      chips.push(chip(bookmark.label ? '夹着「' + bookmark.label + '」' : '夹着一枚书签', 'is-ok'));
+      if (bookmark.page !== null) chips.push(chip('第 ' + bookmark.page + ' 页', 'is-neutral'));
+    }
+    chips.push(btn('查看书签', {
+      small: true,
+      title: bookmark.withheld ? '这枚书签的明细没有共享给这一侧' : '看看书签夹在哪一页，不会翻动书页',
+      onClick: function () { openPhysicalBookmarkSheet(bookmark, object); }
+    }));
+    return [
+      h('span', {class: 'list-chips physical-bookmark'}, chips),
+      bookmark.withheld
+        ? h('span', {class: 'list-note physical-bookmark-withheld',
+          text: '书签的明细没有共享给这一侧；不显示名字、页码或正文。'})
+        : null
+    ];
+  }
+
+  function openPhysicalBookmarkSheet(bookmark, object) {
+    const lines = ['书：' + (object.label || object.idLabel || '这件书')];
+    if (bookmark.withheld) {
+      lines.push('书签：明细没有共享给这一侧');
+    } else {
+      lines.push('书签：' + (bookmark.label || '服务没有给名字'));
+      lines.push('夹在：' + (bookmark.page !== null ? '第 ' + bookmark.page + ' 页（她已经翻到的页）' : '这一页暂时不清楚'));
+    }
+    if (bookmark.entry && bookmark.entry.canNavigate && bookmark.entry.page !== null) {
+      lines.push('可以回到：第 ' + bookmark.entry.page + ' 页');
+    } else if (bookmark.entry && bookmark.entry.reason) {
+      const entryReason = {
+        SUBJECT_ONLY_READ_ENTRY: '这一侧不能以她的身份翻页',
+        BOOK_NOT_REACHABLE_CLOSED_CARRIER: '书收在合上的包里，暂时翻不到那一页',
+        NO_ACQUIRED_PAGE: '她还没有翻到过那一页'
+      }[bookmark.entry.reason] || reasonText(bookmark.entry.reason);
+      lines.push('现在：' + entryReason);
+    }
+    openSheet({
+      title: '书里夹着的书签',
+      lines: lines,
+      note: bookmark.withheld
+        ? '这一侧只看到「夹着一枚书签」；不显示名字、页码或正文。'
+        : '只看看书签夹在哪一页，不会替她翻动书页。',
+      confirmLabel: '知道了'
+    });
+  }
+
   function worldObjectsPanel(view) {
     const objects = view.objects;
-    if (objects.status === 'missing') return null;
+    const bookmarks = honestUxBookmarks();
+    const bookmarkByObject = bookmarks ? bookmarks.byObject : null;
+    const knownIds = Object.create(null);
+    const here = objects.status === 'missing' || objects.status === 'unavailable'
+      ? []
+      : objects.here.map(function (object) {
+        knownIds[object.id] = true;
+        const pickup = worldPickupOptions(view, object);
+        return h('li', {}, [h('div', {class: 'list-item is-static'}, [
+          h('span', {class: 'list-top'}, [
+            h('span', {class: 'list-title', text: object.label}),
+            h('span', {class: 'list-meta', text: object.placementText || ''})
+          ]),
+          h('span', {class: 'list-chips'}, [
+            object.portable === true ? chip('能拿', 'is-ok') : null,
+            object.portable === false ? chip('拿不起来', 'is-neutral') : null,
+            object.portable === null ? chip('能不能拿未声明', 'is-warn') : null
+          ]),
+          physicalBookmarkRow(bookmarkByObject ? bookmarkByObject[object.id] : null, object),
+          pickup.ok
+            ? h('span', {class: 'list-chips'}, pickup.slots.map(function (slot) {
+              return btn('拿起到' + slot.label, {
+                small: true,
+                variant: 'mint',
+                disabled: store.busy !== null,
+                onClick: function () { confirmPickup(view, object, slot.slot); }
+              });
+            }))
+            : h('span', {class: 'list-text is-full', text: pickup.message})
+        ])]);
+      });
+    /* 同一份 v02 投影已经给出可显示的书卡时，即使 /world 的列表空着或读不到，
+       也按精确 object_id 把这本书列进「手边」；不往 /world 里塞同 id，也不按名字合并。 */
+    const carriedCards = (bookmarks && bookmarks.cards ? bookmarks.cards : [])
+      .filter(function (card) { return card.idOk && !card.away && !knownIds[card.id]; })
+      .map(function (card) {
+        return h('li', {}, [h('div', {class: 'list-item is-static'}, [
+          h('span', {class: 'list-top'}, [
+            h('span', {class: 'list-title', text: card.label})
+          ]),
+          physicalBookmarkRow(card.bookmark, card)
+        ])]);
+      });
+    if (objects.status === 'missing' && !carriedCards.length) return null;
+    const rows = here.concat(carriedCards);
+    const body = [];
     if (objects.status === 'unavailable') {
-      return h('div', {class: 'world-panel'}, [
-        h('h2', {class: 'world-panel-title', text: '手边'}),
-        h('p', {class: 'world-panel-note', text: worldReasonText(objects.reason) || '物件与摆放暂时读不到。'})
-      ]);
-    }
-    const here = objects.here.map(function (object) {
-      const pickup = worldPickupOptions(view, object);
-      return h('li', {}, [h('div', {class: 'list-item is-static'}, [
-        h('span', {class: 'list-top'}, [
-          h('span', {class: 'list-title', text: object.label}),
-          h('span', {class: 'list-meta', text: object.placementText || ''})
-        ]),
-        h('span', {class: 'list-chips'}, [
-          object.portable === true ? chip('能拿', 'is-ok') : null,
-          object.portable === false ? chip('拿不起来', 'is-neutral') : null,
-          object.portable === null ? chip('能不能拿未声明', 'is-warn') : null
-        ]),
-        pickup.ok
-          ? h('span', {class: 'list-chips'}, pickup.slots.map(function (slot) {
-            return btn('拿起到' + slot.label, {
-              small: true,
-              variant: 'mint',
-              disabled: store.busy !== null,
-              onClick: function () { confirmPickup(view, object, slot.slot); }
-            });
-          }))
-          : h('span', {class: 'list-text is-full', text: pickup.message})
-      ])]);
-    });
-    return h('div', {class: 'world-panel'}, [
-      h('h2', {class: 'world-panel-title', text: '手边'}),
-      h('div', {class: 'world-hands'}, [
+      body.push(h('p', {class: 'world-panel-note', text: worldReasonText(objects.reason) || '物件与摆放暂时读不到；有书签的书仍按物件投影列出。'}));
+    } else if (objects.status !== 'missing') {
+      body.push(h('div', {class: 'world-hands'}, [
         worldHandRow(view, 'left_hand', objects.handSlots ? objects.handSlots.left_hand : null),
         worldHandRow(view, 'right_hand', objects.handSlots ? objects.handSlots.right_hand : null)
-      ]),
-      here.length
-        ? h('ul', {class: 'list'}, here)
-        : h('p', {class: 'world-panel-note', text: '这个位置没有摆着的东西；拿得起来的只在这里列出的物件里。'})
+      ]));
+    }
+    body.push(rows.length
+      ? h('ul', {class: 'list'}, rows)
+      : h('p', {class: 'world-panel-note', text: '这个位置没有摆着的东西；拿得起来的只在这里列出的物件里。'}));
+    return h('div', {class: 'world-panel'}, [
+      h('h2', {class: 'world-panel-title', text: '手边'}),
+      body
     ]);
   }
 
@@ -10747,6 +11611,147 @@
     return lines;
   }
 
+  /* 居民提出的请求：只在世界屏出现，读 /v04/neighborhood 自己那一块。
+     回答/交付是她的动作；采纳/暂存/拒绝是店主（partner 视角）的动作。 */
+  function residentRequestRow(request, role, canWriteNow) {
+    const children = [
+      h('div', {class: 'list-top'}, [
+        h('span', {class: 'list-title', text: request.title}),
+        h('span', {class: 'list-meta', text: request.statusText})
+      ]),
+      request.residentName ? h('div', {class: 'list-meta', text: request.residentName}) : null
+    ];
+    if (request.spec) children.push(h('p', {class: 'world-panel-note', text: request.spec}));
+    if (request.spotHint) children.push(h('p', {class: 'world-panel-note', text: '店主想放的地方：' + request.spotHint}));
+    if (request.adoptedRef) {
+      children.push(h('p', {class: 'world-panel-note', text:
+        '陈列上的精确版本：' + (request.adoptedRef.title || request.title) +
+        ' · ' + request.adoptedRef.versionId +
+        (request.adoptedRef.versionNumber ? '（第 ' + request.adoptedRef.versionNumber + ' 版）' : '')}));
+    }
+    request.deliveries.forEach(function (delivery) {
+      children.push(h('p', {class: 'world-panel-note', text:
+        '交付 ' + (delivery.versionNumber ? '第 ' + delivery.versionNumber + ' 版' : delivery.versionId) +
+        ' · ' + (delivery.status || 'pending_resident_review')}));
+    });
+    if (request.canRespond && role === 'subject' && canWriteNow) {
+      children.push(h('div', {class: 'row-actions'}, [
+        btn('答应替她做', {small: true, onClick: function () { respondResidentRequest(request.requestId, 'accept'); }}),
+        btn('只提个想法', {small: true, onClick: function () { respondResidentRequest(request.requestId, 'idea_only'); }}),
+        btn('婉拒', {small: true, onClick: function () { respondResidentRequest(request.requestId, 'decline'); }})
+      ]));
+    }
+    if (request.canDeliver && role === 'subject' && canWriteNow) {
+      if (store.residentDelivery.requestId === request.requestId && store.residentDelivery.phase === 'pick') {
+        const projectsEntry = store.data.projects;
+        if (!projectsEntry || projectsEntry.phase === 'loading') {
+          children.push(h('p', {class: 'world-panel-note', text: '正在读取项目…'}));
+        } else if (projectsEntry.phase !== 'ready') {
+          children.push(h('p', {class: 'world-panel-note', text: projectsEntry.message || '项目读不出来。'}));
+        } else {
+          const rows = projectListView(projectsEntry.doc).projects.filter(function (row) {
+            return row.status === 'active' && row.head;
+          });
+          if (!rows.length) {
+            children.push(h('p', {class: 'world-panel-note', text: '现在没有带已保存版本的项目可交付。'}));
+          } else {
+            children.push(h('ul', {class: 'list'}, rows.map(function (row) {
+              return h('li', {class: 'list-item is-static'}, [
+                h('div', {class: 'list-title', text: row.title}),
+                h('div', {class: 'list-meta', text: row.versionNumber ? '第 ' + row.versionNumber + ' 版（head）' : row.head}),
+                h('div', {class: 'row-actions'}, [
+                  btn('交这一版', {small: true, onClick: function () { deliverResidentVersion(request.requestId, row); }})
+                ])
+              ]);
+            })));
+          }
+        }
+        children.push(h('div', {class: 'row-actions'}, [
+          btn('收起', {small: true, onClick: function () {
+            store.residentDelivery = {requestId: '', phase: 'closed'};
+            renderAll();
+          }})
+        ]));
+      } else {
+        children.push(h('div', {class: 'row-actions'}, [
+          btn('从项目里挑一版交过去', {small: true, onClick: function () { openResidentDelivery(request.requestId); }})
+        ]));
+      }
+    }
+    if (request.canDecide && role === 'partner' && canWriteNow) {
+      children.push(h('div', {class: 'row-actions'}, [
+        btn('采纳，摆上陈列', {small: true, onClick: function () { decideResidentDelivery(request.requestId, 'adopt'); }}),
+        btn('先放着', {small: true, onClick: function () { decideResidentDelivery(request.requestId, 'hold'); }}),
+        btn('不收', {small: true, onClick: function () { decideResidentDelivery(request.requestId, 'reject'); }})
+      ]));
+    }
+    return h('li', {class: 'list-item is-static'}, children.filter(Boolean));
+  }
+
+  function sharedLoanExtensionRow(loan, canWriteNow) {
+    const children = [
+      h('div', {class: 'list-top'}, [
+        h('span', {class: 'list-title', text: loan.label}),
+        h('span', {class: 'list-meta', text: loan.statusText})
+      ]),
+      h('p', {class: 'world-panel-note', text: '归还时间：' + (loan.dueAt || '未提供')})
+    ];
+    if (loan.extraHours !== null) children.push(h('p', {class: 'world-panel-note', text: '申请延长 ' + loan.extraHours + ' 小时'}));
+    if (loan.reason) children.push(h('p', {class: 'world-panel-note', text: loan.reason}));
+    if (loan.canRespond && canWriteNow) {
+      children.push(h('div', {class: 'row-actions'}, [
+        btn('同意延期', {small: true, onClick: function () { respondSharedLoanExtension(loan, 'accept'); }}),
+        btn('拒绝延期', {small: true, onClick: function () { respondSharedLoanExtension(loan, 'decline'); }})
+      ]));
+    }
+    return h('li', {class: 'list-item is-static'}, children);
+  }
+
+  function sharedLoanExtensionsPanel() {
+    const entry = store.data.v04Neighborhood;
+    if (!entry || entry.phase !== 'ready') return null;
+    const view = sharedLoanExtensionsView(entry.doc);
+    if (view.missing || !view.loans.length) return null;
+    const canWriteNow = canWrite(store.conn).ok;
+    return h('div', {class: 'world-panel'}, [
+      h('h2', {class: 'world-panel-title', text: '共享架借物'}),
+      h('ul', {class: 'list'}, view.loans.map(function (loan) { return sharedLoanExtensionRow(loan, canWriteNow); })),
+      h('p', {class: 'world-panel-note', text: '申请不改归还时间；出借方明确同意后才延期，拒绝也不影响好感。'})
+    ]);
+  }
+
+  function residentRequestsPanel() {
+    const entry = store.data.v04Neighborhood;
+    if (!entry) return null;
+    const title = h('h2', {class: 'world-panel-title', text: '街区里的请求'});
+    if (entry.phase === 'loading') {
+      return h('div', {class: 'world-panel'}, [title, statePanel('loading', '正在读取居民请求…')]);
+    }
+    if (entry.phase !== 'ready') {
+      return h('div', {class: 'world-panel'}, [title, statePanel(
+        entry.phase === 'offline' ? 'offline' : 'error',
+        entry.phase === 'offline' ? '没有连上街区' : '居民请求读不出来',
+        entry.message,
+        [btn('重试', {onClick: function () { loadV04Neighborhood(); }})])]);
+    }
+    const view = residentRequestsView(entry.doc);
+    if (view.missing) {
+      return h('div', {class: 'world-panel'}, [title, statePanel('empty', '服务没有返回居民请求这一块', '界面不替它编一个。')]);
+    }
+    if (!view.requests.length) return null;
+    const canWriteNow = canWrite(store.conn).ok;
+    const role = view.hasSubjectCapability ? 'subject' : 'partner';
+    return h('div', {class: 'world-panel'}, [
+      title,
+      h('ul', {class: 'list'}, view.requests.map(function (request) {
+        return residentRequestRow(request, role, canWriteNow);
+      })),
+      !view.hasSubjectCapability
+        ? h('p', {class: 'world-panel-note', text: '这是店主的视角：采纳以后，陈列上只留这一版作品的引用。'})
+        : null
+    ].filter(Boolean));
+  }
+
   function worldScreen(view) {
     const nodes = [];
     const result = resultCard();
@@ -10779,6 +11784,10 @@
     if (roomPanels) roomPanels.forEach(function (panel) { nodes.push(panel); });
     const objects = worldObjectsPanel(view);
     if (objects) nodes.push(objects);
+    const sharedLoans = sharedLoanExtensionsPanel();
+    if (sharedLoans) nodes.push(sharedLoans);
+    const residentRequests = residentRequestsPanel();
+    if (residentRequests) nodes.push(residentRequests);
     nodes.push(worldPosePanel(view));
     nodes.push(worldRestPanel(view));
     nodes.push(worldBodyPanel(view));

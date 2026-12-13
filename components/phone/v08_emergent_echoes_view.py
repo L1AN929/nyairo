@@ -66,6 +66,16 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
     }),
     "confirm_shared_idiom": COMMON_COMMAND_FIELDS | frozenset({"idiom_id"}),
     "fade_shared_idiom": COMMON_COMMAND_FIELDS | frozenset({"idiom_id"}),
+    # Ch.50 §二：含义可以慢慢改。提议方只写新含义与原出处；另一方确认后才生效；
+    # 任一时刻都能保持原意（提议者撤回或另一方不接受），旧含义不被改写。
+    "propose_idiom_revision": COMMON_COMMAND_FIELDS | frozenset({
+        "idiom_id",
+        "meaning_cn",
+        "origin_summary_cn",
+        "note_cn",
+    }),
+    "confirm_idiom_revision": COMMON_COMMAND_FIELDS | frozenset({"idiom_id"}),
+    "keep_idiom_meaning": COMMON_COMMAND_FIELDS | frozenset({"idiom_id", "note_cn"}),
     "record_memory_reinterpretation": COMMON_COMMAND_FIELDS | frozenset({
         "episode_ref",
         "episode_title_cn",
@@ -177,6 +187,9 @@ _REQUIRED_FIELDS: dict[str, frozenset[str]] = {
     "propose_shared_idiom": frozenset({"phrase", "meaning_cn", "origin_summary_cn"}),
     "confirm_shared_idiom": frozenset({"idiom_id"}),
     "fade_shared_idiom": frozenset({"idiom_id"}),
+    "propose_idiom_revision": frozenset({"idiom_id", "meaning_cn"}),
+    "confirm_idiom_revision": frozenset({"idiom_id"}),
+    "keep_idiom_meaning": frozenset({"idiom_id"}),
     "record_memory_reinterpretation": frozenset({
         "episode_ref",
         "episode_title_cn",
@@ -634,8 +647,18 @@ def summarize_emergent_echoes_for_context(
     for row in matched.get("matched_idioms") or []:
         if not isinstance(row, Mapping):
             continue
-        lines.append(f"只有彼此懂的说法「{_short(row.get('phrase'), 24)}」：{_short(row.get('meaning_cn'), 80)}")
+        effective = (
+            row.get("effective_meaning_cn") or row.get("meaning_cn") or row.get("meaning")
+        )
+        lines.append(
+            f"只有彼此懂的说法「{_short(row.get('phrase'), 24)}」：{_short(effective, 80)}"
+        )
         lines.append(str(row.get("obligation_free_note_cn") or engine.OBLIGATION_FREE_NOTE))
+        if row.get("pending_meaning_cn"):
+            lines.append(
+                str(row.get("pending_meaning_note_cn") or engine.IDIOM_PENDING_NOTE)
+                + f"（待确认的一版：{_short(row.get('pending_meaning_cn'), 60)}）"
+            )
         break
 
     for row in matched.get("matched_questions") or []:

@@ -1355,10 +1355,29 @@ class SevenDayResidentContinuityTest(_OneDaySeamBase):
                 self.assertEqual(book["status"], "APPLIED", book)
                 plant = _settle(inst, _event_from(day6, "plant:mint-1", decision_id="w8-d6-plant"), DAY6)
                 self.assertEqual(plant["status"], "APPLIED", plant)
+                # 公告是钉在公告栏上的纸：先照既有 journey 真的走到街角公告栏，
+                # 到场之后才轮到她自己选读这张纸。
+                day6_at_board = (
+                    datetime.fromisoformat(DAY6) + timedelta(minutes=20)
+                ).isoformat(timespec="seconds")
+                code, departure = mutate_v04_neighborhood_view(
+                    inst,
+                    {"action": "start_journey", "target_place": "street_corner"},
+                    actor_side="subject",
+                    now_iso=DAY6,
+                )
+                self.assertEqual(code, 200, departure)
+                v04_engine.advance_v04_neighborhood_processes(
+                    inst, now_iso=day6_at_board
+                )
+                at_board = _v04_state(inst)["journey"]
+                self.assertEqual(at_board["state"], "arrived")
+                self.assertEqual(at_board["current_place_id"], "street_corner")
+                day6_board = _collect(inst, day6_at_board)
                 notice = _settle(
                     inst,
-                    _event_from(day6, "v04_public_notice:%s" % notice_id, decision_id="w8-d6-notice"),
-                    DAY6,
+                    _event_from(day6_board, "v04_public_notice:%s" % notice_id, decision_id="w8-d6-notice"),
+                    day6_at_board,
                 )
                 self.assertEqual(notice["status"], "APPLIED", notice)
                 _conclude_inquiry(inst, inquiry_id, DAY6)

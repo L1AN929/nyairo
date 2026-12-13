@@ -306,9 +306,10 @@ test('全新页面主屏点「身体」会真的读 /world，并出现 POSE/REST
   });
   await settle();
 
-  /* boot：先读 /state，再读主屏「此刻」的 /living（7d4871c 起）；不预取世界。 */
-  assert.deepEqual(phone.paths(), [API + '/state', API + '/living'],
-    '全新页面只读 /state 与 /living，不预取世界；实际：' + JSON.stringify(phone.paths()));
+  /* boot：先读 /state，再读主屏「此刻」的 /living（7d4871c 起）与只读约定 world-commitments；不预取世界。 */
+  assert.deepEqual(phone.paths(),
+    [API + '/state', API + '/living', API + '/v09/world-commitments'],
+    '全新页面只读 /state、/living 与只读约定，不预取世界；实际：' + JSON.stringify(phone.paths()));
 
   const tile = phone.tile('身体');
   assert.ok(tile, '主屏应该渲染出「身体」磁贴；现有按钮：' +

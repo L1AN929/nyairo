@@ -257,13 +257,13 @@ class WaveZ2NeighborhoodAndPrivacyTest(unittest.TestCase):
         # Prove non-lockstep phase transitions vs bookstore shopkeeper Nukui Shinichi:
         # 10:30 -> 11:30: Saeki Aoi rotates (morning_roast -> counter_pour_over), Nukui stays in 09-12 slot!
         _, v_1030 = read_v04_neighborhood_view(
-            self.day_root, has_subject_capability=True, now_iso="2026-11-17T10:30:00+08:00"
+            self.day_root, has_subject_capability=True, now_iso="2026-11-17T10:30:00+09:00"
         )
         _, v_1130 = read_v04_neighborhood_view(
-            self.day_root, has_subject_capability=True, now_iso="2026-11-17T11:30:00+08:00"
+            self.day_root, has_subject_capability=True, now_iso="2026-11-17T11:30:00+09:00"
         )
         _, v_1230 = read_v04_neighborhood_view(
-            self.day_root, has_subject_capability=True, now_iso="2026-11-17T12:30:00+08:00"
+            self.day_root, has_subject_capability=True, now_iso="2026-11-17T12:30:00+09:00"
         )
         self.assertFalse(self.day_root.exists(), "schedule projections must stay 100% zero-write")
 
@@ -297,11 +297,11 @@ class WaveZ2NeighborhoodAndPrivacyTest(unittest.TestCase):
 
         # Verify all 5 distinct phases across the day
         expected_phases = [
-            ("2026-11-17T09:30:00+08:00", "morning_roast", True),
-            ("2026-11-17T11:30:00+08:00", "counter_pour_over", True),
-            ("2026-11-17T15:00:00+08:00", "stepped_out_errand", False),
-            ("2026-11-17T18:30:00+08:00", "evening_cleanup", True),
-            ("2026-11-17T22:30:00+08:00", "closed_rest", False),
+            ("2026-11-17T09:30:00+09:00", "morning_roast", True),
+            ("2026-11-17T11:30:00+09:00", "counter_pour_over", True),
+            ("2026-11-17T15:00:00+09:00", "stepped_out_errand", False),
+            ("2026-11-17T18:30:00+09:00", "evening_cleanup", True),
+            ("2026-11-17T22:30:00+09:00", "closed_rest", False),
         ]
         for ts, exp_phase, exp_at_counter in expected_phases:
             _, view_ts = read_v04_neighborhood_view(self.day_root, now_iso=ts)
@@ -314,7 +314,7 @@ class WaveZ2NeighborhoodAndPrivacyTest(unittest.TestCase):
             self.assertEqual(res["omission_debt"], 0)
 
         # Weather & seasonal market day reactions (12th of month 10:00-18:00 is market day)
-        t_market = "2026-11-12T11:30:00+08:00"
+        t_market = "2026-11-12T11:30:00+09:00"
         mutate_v04_neighborhood_view(
             self.day_root,
             {"action": "set_local_weather", "weather": "rain", "season": "winter"},

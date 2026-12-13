@@ -12,6 +12,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -177,6 +178,81 @@ class IsolatedTrialTests(unittest.TestCase):
         self.assertFalse(diff["legibility_changed"])
         self.assertTrue(diff["diff_summary_cn"])
         self.assertEqual(result["llm_calls"], 0)
+
+    def test_comparison_keeps_both_results_under_identical_conditions(self):
+        baseline = build_package()
+        candidate = build_package(extra_room=True, extra_object=True)
+        baseline_before = copy.deepcopy(baseline)
+        candidate_before = copy.deepcopy(candidate)
+        result = trial_sandbox.run_isolated_trial_hour(
+            baseline, compare_package=candidate, weather="rain", window_state="open",
+            season="winter", hour=20,
+        )
+        pair = result["comparison"]
+        self.assertEqual(pair["conditions"], {
+            "weather": "rain", "window_state": "open", "season": "winter",
+            "hour": 20, "duration_minutes": 60,
+        })
+        for side in (pair["baseline"], pair["candidate"]):
+            for field in ("weather", "window_state", "season", "hour"):
+                self.assertEqual(side[field], pair["conditions"][field])
+            self.assertEqual(side["paper_note_state"]["note_legibility"], "smudged")
+            self.assertTrue(side["trial_steps_cn"])
+            self.assertTrue(side["three_line_summary_lines_cn"])
+        self.assertEqual(result["discovered_objects"], pair["baseline"]["discovered_objects"])
+        self.assertEqual(result["ab_diff"], pair["diff"])
+        self.assertTrue(pair["diff"]["has_observable_changes"])
+        self.assertIn("study-desk", {row["zone_id"] for row in pair["diff"]["zones"]["added"]})
+        self.assertIn("new-lamp", {row["object_id"] for row in pair["diff"]["objects"]["added"]})
+        self.assertIn("画布坐标", pair["scope_note_cn"])
+        self.assertEqual(baseline, baseline_before)
+        self.assertEqual(candidate, candidate_before)
+
+    def test_comparison_reports_real_capacity_material_and_removal_changes(self):
+        baseline = build_package(extra_object=True)
+        candidate = copy.deepcopy(baseline)
+        candidate["objects"] = [o for o in candidate["objects"] if o["id"] != "new-lamp"]
+        candidate["objects"][0]["matter_profile"]["capacity_slots"] = 8
+        candidate["objects"][1]["matter_profile"]["material_units"] = 3
+        result = trial_sandbox.run_isolated_trial_hour(baseline, compare_package=candidate)
+        pair = result["comparison"]
+        diff = pair["diff"]
+        zone = next(row for row in diff["zones"]["changed"] if row["id"] == "home-desk")
+        self.assertIn({"field": "capacity_slots", "before": 4, "after": 8}, zone["changes"])
+        book = next(row for row in diff["objects"]["changed"] if row["id"] == "reading-book")
+        self.assertIn({"field": "material_units", "before": 1, "after": 3}, book["changes"])
+        self.assertEqual([row["object_id"] for row in diff["objects"]["removed"]], ["new-lamp"])
+        self.assertEqual(next(z for z in pair["candidate"]["discovered_zones"] if z["zone_id"] == "home-desk")["capacity_slots"], 8)
+        self.assertFalse(diff["light_changed"])
+
+    def test_same_or_visual_only_package_has_no_fabricated_physics_difference(self):
+        baseline = build_package()
+        candidate = copy.deepcopy(baseline)
+        candidate["objects"][0]["visual"]["rotation"] = 90
+        candidate["objects"][0]["x"] += 10
+        for other in (copy.deepcopy(baseline), candidate):
+            result = trial_sandbox.run_isolated_trial_hour(baseline, compare_package=other)
+            diff = result["comparison"]["diff"]
+            self.assertFalse(diff["has_observable_changes"])
+            self.assertFalse(diff["light_changed"])
+            self.assertFalse(any(diff["zones"].values()))
+            self.assertFalse(any(diff["objects"].values()))
+            self.assertIn("没有可观察", diff["diff_summary_cn"])
+
+    def test_invalid_candidate_is_rejected_before_running_a_partial_pair(self):
+        invalid = build_package()
+        invalid["objects"][0]["room_id"] = "missing-room"
+        with patch.object(trial_sandbox, "_run_trial_once") as run:
+            with self.assertRaises(model.WorldError):
+                trial_sandbox.run_isolated_trial_hour(build_package(), compare_package=invalid)
+            run.assert_not_called()
+
+    def test_single_package_keeps_single_result_contract(self):
+        result = trial_sandbox.run_isolated_trial_hour(build_package())
+        self.assertIsNone(result["ab_diff"])
+        self.assertNotIn("comparison", result)
+        self.assertEqual(result["status"], "trial_ok")
+        self.assertTrue(result["three_line_summary_cn"])
 
     def test_hour_validation_and_determinism(self):
         first = trial_sandbox.run_isolated_trial_hour(build_package(), hour=9)
@@ -420,6 +496,7 @@ class HttpEndpointsTests(unittest.TestCase):
                 return error.code, json.loads(error.read())
 
     def test_trial_hour_over_http(self):
+        files_before = {str(p.relative_to(self.root)): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
         status, body = self.post(
             "/api/nyairo/trial-hour",
             {
@@ -437,6 +514,11 @@ class HttpEndpointsTests(unittest.TestCase):
         self.assertEqual(body["llm_calls"], 0)
         self.assertIsNotNone(body["ab_diff"])
         self.assertGreaterEqual(body["ab_diff"]["zone_count_delta"], 1)
+        self.assertIn("baseline", body["comparison"])
+        self.assertIn("candidate", body["comparison"])
+        self.assertEqual(body["comparison"]["diff"], body["ab_diff"])
+        files_after = {str(p.relative_to(self.root)): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        self.assertEqual(files_after, files_before)
 
     def test_trial_hour_season_over_http(self):
         status, body = self.post(

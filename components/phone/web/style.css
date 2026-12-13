@@ -383,6 +383,74 @@ body {
 .living-note { margin: 0; font-size: 10.8px; line-height: 1.55; color: var(--ink-3); overflow-wrap: anywhere; }
 .living-actions { margin-top: 2px; }
 
+/* 主屏「到窗的约定」：只有 owner 报 ACTIVE_WINDOW 时才出现的可展开提示。 */
+.appointment-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.appointment-notice {
+  padding: 12px 16px;
+  border-radius: 18px;
+  background: linear-gradient(160deg, #fffaf0 0%, #fbf0da 100%);
+  border: 1px solid rgba(168, 118, 31, 0.34);
+  box-shadow: var(--shadow-card);
+  min-width: 0;
+}
+.appointment-notice-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  cursor: pointer;
+  list-style: none;
+  min-width: 0;
+}
+.appointment-notice-summary::-webkit-details-marker { display: none; }
+.appointment-notice-summary:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 3px;
+  border-radius: 10px;
+}
+.appointment-notice-kicker { font-size: 11px; letter-spacing: 0.08em; color: var(--amber); font-weight: 660; }
+.appointment-notice-title { font-size: 14px; font-weight: 640; color: var(--ink); overflow-wrap: anywhere; }
+.appointment-notice-when { font-size: 12px; color: var(--ink-2); overflow-wrap: anywhere; }
+.appointment-notice-hint { margin-left: auto; font-size: 10.6px; color: var(--ink-3); }
+.appointment-notice-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+.appointment-notice-fields { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.appointment-notice-note { margin: 0; font-size: 10.8px; line-height: 1.55; color: var(--ink-3); overflow-wrap: anywhere; }
+
+/* 主屏「约见提议」：待回应只是问题，已接受/已婉拒是同一条记录的最终答案。 */
+.appointment-proposals { min-width: 0; }
+.appointment-proposal { border-style: dashed; }
+.appointment-proposal.is-pending { border-color: rgba(168, 118, 31, 0.48); }
+.appointment-proposal.is-accepted { border-color: rgba(58, 124, 92, 0.42); }
+.appointment-proposal.is-declined { border-color: var(--line); opacity: 0.92; }
+.appointment-proposal-status {
+  font-size: 11px;
+  font-weight: 660;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(168, 118, 31, 0.14);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.appointment-proposal.is-accepted .appointment-proposal-status {
+  background: rgba(58, 124, 92, 0.16);
+}
+.appointment-proposal.is-declined .appointment-proposal-status {
+  background: rgba(120, 120, 120, 0.14);
+}
+
 .home-date { margin: 0; font-size: 11.4px; letter-spacing: 0.08em; color: var(--berry); font-weight: 640; }
 .home-greeting { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
 .home-instance { margin: 2px 0 0; font-size: 11.8px; color: var(--ink-2); }
@@ -1008,6 +1076,9 @@ body {
   .living { padding: 14px 14px; }
   .living-actions .btn { flex: 1 1 auto; }
   .living-observed { margin-left: 0; flex-basis: 100%; }
+  /* 到窗提示在窄屏不把标题、时间和提示挤成一条。 */
+  .appointment-notice { padding: 12px 13px; }
+  .appointment-notice-hint { margin-left: 0; flex-basis: 100%; }
   /* rc1 阅读：390px 下翻页、跳页与导入按钮都不挤成窄条 */
   .reading-pager .btn { flex: 1 1 auto; }
   .reading-pager .field { flex: 1 1 100%; }
@@ -1035,6 +1106,32 @@ body {
   border: 1px solid var(--line);
   border-radius: 12px;
 }
+
+/* v0.4 私人小项目（只读投影）：与 Supply 项目列表并列的一块，不另起页面。 */
+.v04-projects {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+}
+.v04-projects-title,
+.v04-project-title {
+  margin: 0;
+  font-size: 12.4px;
+  font-weight: 660;
+  color: var(--ink-2);
+}
+.v04-project { display: flex; flex-direction: column; gap: 8px; }
+.v04-project-title { font-size: 13px; color: var(--ink); }
+.v04-note-text {
+  display: block;
+  overflow: visible;
+  white-space: pre-wrap;
+  -webkit-line-clamp: unset;
+}
+.v04-note-withheld { white-space: normal; overflow: visible; text-overflow: clip; }
 
 /* v0.4 资料库 / 研究工作台：正文同样按原样换行；研究正文更高一点，但要能滚动。 */
 .material-text,
@@ -1064,6 +1161,14 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 实物书签：跟物件卡同一行 chip，不另起一块书架；私有明细提示允许换行。 */
+.physical-bookmark { margin-top: 2px; }
+.list-note.physical-bookmark-withheld {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
 }
 
 /* v0.4 实践工作台：正文与输入框都按原样换行，草案/反例的差别靠 chip，不靠颜色猜。 */

@@ -134,6 +134,10 @@ import life_practice_context as lpc
 #: concrete things this observation offers).  It reads the World seam's own contract when it
 #: publishes one and is data only -- it grants, ranks and chooses nothing.
 import life_live_context_view as llcv
+#: v0.8 free-form world intent: the one closed shape of a self-proposed action.  The cycle
+#: reads the observed-ref allow-list the bridge offered and rebuilds the owner payload from
+#: the committed Decision; it never invents a target or a key of its own.
+import life_freeform_world_intent as lfwi
 #: v0.4 body participation: the bounded *qualitative* body situation (burden bands, whether a
 #: recovery session is open, whether the owner says resting is possible now, and what could not
 #: be read).  It is a pure projection over the body column the situation read already obtained
@@ -307,6 +311,16 @@ WORLD_PLACE_FACT_KEY = "world_place_ref"
 #: receipt for the exact object instance the Decision chose -- never "the object is gone",
 #: which is precisely the attribution F's substrate receipt exists to prevent.
 PLACE_REF_PREFIX = "place:"
+#: I-r2b: the one neighborhood resident whose owner publishes a busy/away verdict in a
+#: *zero-write* projection (``v04_neighborhood_living.project_second_resident_zero_write``:
+#: ``at_counter`` / ``is_open_now``), and the candidate ref prefix that binds that projection
+#: to the public cue this round offers.  The line has exactly one resident, so the prefix is
+#: the whole identity: no name is read out of a candidate, and no second resident is invented.
+RESIDENT_AVAILABILITY_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("v04_cafe_resident:", "saeki_aoi"),
+)
+RESIDENT_AT_COUNTER = "AT_COUNTER"
+RESIDENT_AWAY = "AWAY"
 WORLD_OBJECT_REF_PREFIX = "object:"
 WORLD_CONSUME_FACT_KEY = "world_object_consumed_ref"
 CONSUME_VERB = "CONSUME"
@@ -451,6 +465,11 @@ MAX_CONSECUTIVE_SAME_STATE_BLOCKS = 3
 #: expired) so the two releases can always be told apart in a round report or a wake record.
 REASON_FORCED_RELEASE = "CONSECUTIVE_SAME_STATE_BLOCKS_FORCED_RELEASE"
 
+#: Ch.41 §一/§二: how many seat surfaces of the place she is standing in may enter the situation
+#: fingerprint.  Mirrors the same cap the scene block already applies, so a room full of chairs can
+#: never turn the "is this the same situation?" answer into a dump of furniture.
+MAX_LOCAL_SURFACE_SEATS = 4
+
 #: Reason code used when a step is not attempted because the work already moved.
 REASON_HEAD_ADVANCED = "ARTIFACT_HEAD_ADVANCED"
 #: Reason code used when the owner refuses the write.
@@ -585,6 +604,82 @@ def _seconds_between(started_at: Any, ended_at: Any) -> Optional[int]:
     return int((end - start).total_seconds())
 
 
+#: 旅程淋雨暴露只认 owner 已有的证据，不拿"此刻是雨"倒推整段。这里的键与
+#: ``AutonomousLifeCycle._maybe_record_outdoor_weather_exposure`` 认得的雨档一致。
+_JOURNEY_RAIN_WEATHERS = frozenset({
+    "light_rain", "drizzle", "rain", "shower", "heavy_rain", "storm",
+    "thunder_blackout", "sea_gale",
+})
+
+
+def _journey_exposure_floor_zero_write(day_root: Any) -> tuple[Optional[str], bool]:
+    """本次行走的淋雨暴露最早能从哪一刻算起。
+
+    返回 ``(not_before_iso, identity_evidenced)``：
+
+    * ``not_before_iso`` 是"雨已经开始"与"当前这件外套已经穿上"两条 owner 事实
+      里更晚的那个。段起点早于它的那截没有证据，不能算淋湿。
+    * ``identity_evidenced`` 为 False 表示 owner 明确说了外套并不在身上
+      （``state=hang``），或正在下雨却没有任何起雨时刻：此时这次行走不是
+      当前衣物的湿事实，调用方不得记录暴露。
+
+    只读、零写；读不到 owner 时退回"不做额外裁剪"的旧行为，不从别处补事实。
+    """
+    if day_root is None:
+        return None, True
+    try:
+        v04_path = Path(day_root) / "world" / "v04_neighborhood_state.json"
+        if not v04_path.is_file() or v04_path.is_symlink():
+            return None, True
+        doc = json.loads(v04_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None, True
+    env = doc.get("environment") if isinstance(doc, Mapping) else None
+    if not isinstance(env, Mapping):
+        return None, True
+    weather = str(env.get("weather") or "").strip().lower()
+    if weather not in _JOURNEY_RAIN_WEATHERS:
+        # 不是雨：暴露钩子自己会拒绝，这里不需要裁剪。
+        return None, True
+    soak = env.get("surface_soak")
+    rain_start: Optional[str] = None
+    if isinstance(soak, Mapping) and not soak.get("ended_at"):
+        rain_start = str(soak.get("soaked_at") or "").strip() or None
+    if rain_start is None:
+        # 老存档没有起雨锚点：天气写入时刻是 owner 仅有的另一条时间事实，
+        # 它不会早于这场雨真正开始，只会少算、不会凭空多算。
+        rain_start = str(env.get("updated_at") or "").strip() or None
+    if rain_start is None:
+        return None, False
+    floor = rain_start
+
+    try:
+        from components.phone import somatic_comfort_view as scv  # type: ignore[no-redef]
+    except Exception:
+        try:
+            import somatic_comfort_view as scv  # type: ignore[no-redef]
+        except Exception:
+            return floor, True
+    try:
+        state, reason = scv.read_state(Path(day_root))
+    except Exception:
+        return floor, True
+    if reason is not None:
+        return floor, True
+    garment = state.get("garment") if isinstance(state.get("garment"), Mapping) else {}
+    garment_state = str(garment.get("state") or "").strip().lower()
+    if garment_state == "hang":
+        # 外套挂在家里，不在身上；这次行走不能把它改回 wear/damp。
+        return None, False
+    if garment_state == "wear":
+        worn_since = str(state.get("updated_at") or "").strip() or None
+        if worn_since is not None:
+            later = _seconds_between(floor, worn_since)
+            if later is not None and later > 0:
+                floor = worn_since
+    return floor, True
+
+
 def stay_plan(target: Any) -> Optional[dict[str, Any]]:
     """Split a ``stay:<place>:<descriptor>:<seconds>`` target back into its plan.
 
@@ -669,6 +764,48 @@ def _safe_ref_token(value: Any) -> str:
     return (text or "clue")[:96]
 
 
+#: The bridge never invents media-session progress: these helpers read only the
+#: descriptor's declared target and the World owner's own step receipt.
+V02_V03_MEDIA_FACT_PREFIX = "world_fact:v02_v03_media:"
+
+
+def _v02_v03_media_target_steps(descriptor: Mapping[str, Any]) -> Optional[int]:
+    """The configured session target the descriptor carries, or ``None``.
+
+    Only a positive, bounded integer emitted by the World owner's own discovery is
+    accepted; a malformed value means "not a media session", never a guessed target.
+    """
+
+    payload = descriptor.get("open_act_payload")
+    if not isinstance(payload, Mapping):
+        return None
+    raw = payload.get("media_session_target_steps")
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+        return None
+    return int(raw)
+
+
+def _v02_v03_media_step_receipt(settled: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """The World owner's own USE_OBJECT media-session receipt from a settled round.
+
+    Reads only ``details.v08_matter_act.step_results`` produced by the engine; a round
+    without a media step (or with a refused/partial one) answers ``None``.
+    """
+
+    details = settled.get("details")
+    act = details.get("v08_matter_act") if isinstance(details, Mapping) else None
+    steps = act.get("step_results") if isinstance(act, Mapping) else None
+    if not isinstance(steps, Sequence) or isinstance(steps, (str, bytes)):
+        return None
+    for result in reversed(list(steps)):
+        if not isinstance(result, Mapping):
+            continue
+        if "session_target_steps" not in result or "session_step" not in result:
+            continue
+        return dict(result)
+    return None
+
+
 def _v02_v03_operation_key(raw_ref: str, decision_id: Any = None) -> str:
     """The bridge operation key for one settled daily step.
 
@@ -735,8 +872,10 @@ class V02V03ClueRefused(AutonomousLifeError):
     reason_code = "UNMAPPED_BRIDGE_CLUE"
     soft_landing = "defer_and_switch"
 
-    def __init__(self, selected_ref: Any = "") -> None:
+    def __init__(self, selected_ref: Any = "", *, reason_code: Optional[str] = None) -> None:
         self.selected_ref = str(selected_ref or "")
+        if reason_code:
+            self.reason_code = str(reason_code)
         super().__init__(
             "%s: the committed Decision selected %r, which the v02_v03 bridge cannot "
             "execute this round" % (self.reason_code, self.selected_ref or "<selected>"))
@@ -1372,6 +1511,11 @@ class AutonomousLifeCycle:
         self._v02_v03_day_root: Optional[Path] = None
         self._prepared_v02_v03_collected: Optional[dict[str, Any]] = None
         self.last_v02_v03_collected: Optional[dict[str, Any]] = None
+        #: v0.8 free-form world intent: the observed refs the bridge's free-form candidate
+        #: offered this round.  Empty means the channel was not offered, so the Decision may
+        #: not carry a draft.  Rows are prompt data; refs are the AG-1 allow-list.
+        self._round_freeform_observed_rows: list[dict[str, str]] = []
+        self._round_freeform_observed_refs: list[str] = []
         self.last_opportunity_funnel_summary: Optional[dict[str, Any]] = None
         #: W05: the request environment this cycle decides in.  The journey engine is called
         #: with exactly these values, so no second world can be reached by accident.
@@ -1413,6 +1557,15 @@ class AutonomousLifeCycle:
         self.social_contacts: Any = None
         self.contact_inbox: Any = None
         self.co_presence: Any = None
+        #: v0.4 Ch.48 §九: the ordinary visits the resident tick already observed *before* this
+        #: decision.  The contact pass runs first, so an ordinary message's transport row is
+        #: PROCESSED by the time the round is built and ``contact.pending`` alone would hide it.
+        #: ``_pending_contact_tick`` is set by ``note_contact_tick`` on the resident's thread and
+        #: moved into ``_round_contact_observed`` by the next round; only bounded, body-free
+        #: facts travel (count + effects + whether a local reply was archived).  It is context,
+        #: never a Candidate, a permission or raw material for the draft.
+        self._pending_contact_tick: Optional[dict[str, Any]] = None
+        self._round_contact_observed: Optional[dict[str, Any]] = None
         #: A (AFFECT/SHORT-APPRAISAL-1): the read-only short-appraisal projection, as a callable
         #: returning its view (or ``None`` when the instance has no source at all).  This cycle
         #: consumes only the items the projection still calls VALID, and only as bounded
@@ -1477,6 +1630,7 @@ class AutonomousLifeCycle:
         #: before any Activity exists.
         self._last_foreground_record: Optional[dict[str, Any]] = None
         self._round_situation: Optional[dict[str, Any]] = None
+        self._round_provided_resident_facts: Optional[dict[str, Any]] = None
         self._round_work_binding: Optional[dict[str, Any]] = None
         #: The DecisionRecord AG-2 committed for *this* round, captured at the existing
         #: ``pre_adoption_mutation_hook`` (the point right after the Decision commits and before
@@ -1486,6 +1640,13 @@ class AutonomousLifeCycle:
         #: This is the record itself, not a reconstruction; it is reset at the top of every round so
         #: a failed round can never borrow the previous one.
         self._round_decision_record: Optional[Any] = None
+        #: v0.4 everyday work: the *non-adjacent older version* the committed Decision chose this
+        #: round (identity only -- artifact id, version id, version number, and the head it was
+        #: chosen against), or ``None``.  It is bound from the candidate the Decision really
+        #: selected and the artifact source's own collection-time record, and it is spent by the
+        #: next writing request (see ``_next_content``).  Nothing is persisted, so a restart can
+        #: never inherit a stale choice.
+        self._round_revisit_selection: Optional[dict[str, Any]] = None
         #: v0.4 stage A: the Activity this round's park offer named (if any).  A park writes its
         #: "later" item *after* adoption has already released the foreground, so the item must name
         #: the Activity from the offer, not from a foreground read that is now empty.
@@ -4155,6 +4316,176 @@ class AutonomousLifeCycle:
                 facts["world_here_place_%s" % _fact_token(place)] = place
         return facts
 
+    # -- I-r2b: the resident owner's own busy/away verdict, for a cue this round offers ------
+
+    def resident_availability_facts(self) -> dict[str, Any]:
+        """Whether the resident this round's public cue names is really at the counter *now*.
+
+        Source: the World package's **existing** zero-write projection
+        (``v04_neighborhood_living.project_second_resident_zero_write``) -- the very call the
+        candidate source itself already made this round.  It is read here only when that
+        resident's public cue really reached the candidate view the Decision request is built
+        from (``_offered_resident_cue``), so a cue the round cap cut -- or a round with no such
+        cue at all -- costs no owner read and puts no verdict about a resident she cannot see
+        into the facts.
+
+        What leaves here is one bounded presence key and its value.  The phase text, the
+        opening window, the schedule rotation, the phase start instant, her remembered
+        interactions and every private field stay inside the owner: a resident being away is
+        *not* the same fact as the shop being closed (that one is ``world_openings``), and the
+        schedule that produced this verdict is not copied here.  An unreadable or unexpected
+        projection contributes nothing -- "unknown" must never be spelled as either verdict.
+
+        This is the *gate's* change-detection view of the cue (it must answer before the request
+        exists).  The fact the model actually receives is generated by ``resident_bound_facts`` from
+        the request's own candidate view and aligned into the ledger on writeback -- see
+        [居民忙闲事实只绑在它真正进的那一份请求上](../../../notes/implemented/bug-fix/2026-12-09-resident-fact-same-request-binding.md).
+        """
+
+        # The same instant the candidate source itself collects at (``_collect_v02_v03_bridge_
+        # candidates_safe`` hands it ``self._now_iso()``): one round, one "now".  The collection's
+        # own record is the fallback, so a reader that could not get the round instant still
+        # answers about the instant the cue it is reading was collected at, never about another.
+        try:
+            stamp = str(self._now_iso() or "")
+        except Exception:
+            stamp = ""
+        if not stamp:
+            stamp = str((self.last_v02_v03_collected or {}).get("observed_at") or "")
+        if not stamp:
+            stamp = str(self.last_world_observed_at or "")
+        cue = self._offered_resident_cue()
+        return self._resident_availability_for(cue, stamp)
+
+    def resident_bound_facts(self, visible_refs) -> dict[str, Any]:
+        """The resident's busy/away verdict, generated from *these* candidate target refs.
+
+        I-r2b position 1: this is what AG-1 calls (through ``resident_bound_facts_provider``) once it
+        holds the exact candidate set the request is being built from.  The fact therefore matches
+        that one request: a cue that just won a seat contributes its verdict on the same request, and
+        a cue the round cap cut (absent from ``visible_refs``) contributes nothing -- never another
+        round's list standing in for this one.  Value still comes from the owner's own zero-write
+        projection at this round's instant; unknown/unreadable is no fact.
+        """
+
+        try:
+            stamp = str(self._now_iso() or "")
+        except Exception:
+            stamp = ""
+        if not stamp:
+            stamp = str((self.last_v02_v03_collected or {}).get("observed_at") or "")
+        if not stamp:
+            stamp = str(self.last_world_observed_at or "")
+        refs = {str(ref) for ref in (visible_refs or ())}
+        for prefix, resident_id in RESIDENT_AVAILABILITY_PREFIXES:
+            if any(ref.startswith(prefix) for ref in refs):
+                return self._resident_availability_for(resident_id, stamp)
+        return {}
+
+    def _offered_resident_cue(self) -> Optional[str]:
+        """The resident id this round's candidates really put in front of her, or ``None``.
+
+        Not the collection (``last_v02_v03_collected``): the daily-loop bridge hands over every
+        public cue it collected, and AG-0 then cuts that pool down to the bounded set the
+        Decision request is really built from.  A cue the cut removed was never in front of her,
+        so a verdict about its resident is not a fact about anything she could choose: publishing
+        it would both spell out a binding she has no offer for and spend a consideration on a cue
+        she cannot see.  The collection is still required, so a cue the bridge stopped collecting
+        (the shop closed, the rumor withdrawn) takes its verdict with it.
+        """
+
+        daily = self.last_v02_v03_collected or {}
+        offered: set[str] = set()
+        for candidate in daily.get("candidates") or ():
+            if not isinstance(candidate, Mapping):
+                continue
+            for ref in candidate.get("target_refs") or ():
+                offered.add(str(ref))
+        offered &= self._decided_candidate_target_refs()
+        for prefix, resident_id in RESIDENT_AVAILABILITY_PREFIXES:
+            if any(ref.startswith(prefix) for ref in offered):
+                return resident_id
+        return None
+
+    def _decided_candidate_target_refs(self) -> set[str]:
+        """Target refs of the candidates the last Decision request was really built from.
+
+        The cut (its order, its per-source seats and its size) is AG-0's own rule, so it is not
+        re-derived here: this is AG-0's *existing* view of the bounded set its last build left
+        (``CandidateReadService.list_open_candidates``), and everything the round cap removed is
+        absent from it.  It is a pure read -- ``observed_at`` is deliberately not passed, so
+        nothing is refreshed, re-materialised or written -- which is what lets the situation
+        fingerprint consult it without turning a quiet round into a store write.
+
+        Empty means "no candidate view is readable yet" (first ask of a process, or an unreadable
+        projection): then no cue is offered and no verdict leaves here.
+        """
+
+        reader = getattr(getattr(self, "runtime", None), "candidate_read", None)
+        lister = getattr(reader, "list_open_candidates", None)
+        if not callable(lister):
+            return set()
+        try:
+            rows = lister()
+        except Exception as exc:  # a read failure is reported by name, never guessed
+            self.last_error = "%s: %s" % (type(exc).__name__, exc)
+            return set()
+        refs: set[str] = set()
+        for row in rows or ():
+            if not isinstance(row, Mapping):
+                continue
+            for ref in row.get("target_refs") or ():
+                refs.add(str(ref))
+        return refs
+
+    def _resident_availability_for(self, resident_id: Optional[str],
+                                   stamp: str) -> dict[str, Any]:
+        if not resident_id:
+            return {}
+        projection = self._read_resident_projection(stamp)
+        if not projection:
+            return {}
+        if str(projection.get("resident_id") or "") != resident_id:
+            # A projection that answers about somebody else is not evidence about this cue.
+            return {}
+        status = self._resident_presence_status(projection)
+        if not status:
+            return {}
+        return {"world_resident_%s_availability_%s"
+                % (_fact_token(resident_id), status): status}
+
+    @staticmethod
+    def _resident_presence_status(projection: Mapping[str, Any]) -> str:
+        """AT_COUNTER / AWAY, or "" when the owner did not clearly say either."""
+
+        if projection.get("is_open_now") is not True:
+            # A closed shop is the place fact ``world_openings`` already carries; saying
+            # "away" here would spell one situation twice.
+            return ""
+        at_counter = projection.get("at_counter")
+        if not isinstance(at_counter, bool):
+            return ""
+        return RESIDENT_AT_COUNTER if at_counter else RESIDENT_AWAY
+
+    def _read_resident_projection(self, stamp: str) -> dict[str, Any]:
+        """One zero-write call to the existing projection, at this round's own instant."""
+
+        try:
+            import v04_neighborhood_living as _nb
+        except ImportError:
+            try:
+                from components.world.scripts import v04_neighborhood_living as _nb
+            except ImportError:
+                return {}
+        try:
+            day_root = self._resolve_cycle_day_root_zero_write()
+            projection = _nb.project_second_resident_zero_write(
+                day_root, now_iso=(stamp or None))
+        except Exception:
+            # An unreadable owner is no fact: the round keeps exactly the facts it had.
+            return {}
+        return dict(projection) if isinstance(projection, Mapping) else {}
+
     # -- v0.4 lived day: the bounded live scene the decision is made in --------------------
 
     def world_live_context(self, *, observed_at: Optional[str] = None,
@@ -4296,6 +4627,27 @@ class AutonomousLifeCycle:
         #: never an empty-looking world.
         ctx["world"] = dict(self.last_live_context or
                             llcv.empty_context(llcv.REASON_NO_OBSERVATION))
+        # v0.8 free-form world intent: the exact observed object/area refs a self-proposed
+        # action may name this round.  They come from the same bridge read that offered the
+        # channel; the adapter bounds them again, and AG-1 checks the draft against the same
+        # refs.  Absent means the channel was not offered.
+        freeform_rows, _freeform_refs = self._freeform_observed_clue()
+        if freeform_rows:
+            world_block = dict(ctx["world"])
+            world_block["matter_refs"] = [dict(row) for row in freeform_rows]
+            ctx["world"] = world_block
+        # Completed/temporarily unavailable uses may no longer have candidates.
+        # Carry their current known state via the same owner projection, not an
+        # automatic Memory write or a raw page/receipt dump.
+        try:
+            day_root = self._attention_day_root()
+            if day_root is not None:
+                import v02_v03_daily_loop_bridge as _vbridge
+                matter_use = _vbridge.v08_matter.read_matter_use_context_zero_write(day_root, now_iso=now)
+                if matter_use.get("items") or matter_use.get("status") == "unavailable":
+                    ctx["matter_use"] = matter_use
+        except Exception:
+            ctx["matter_use"] = {"status": "unavailable", "items": []}
         #: v0.4 body participation: her body, qualitatively and with its source.  Built from the
         #: same situation read this round already made (``read_situation`` -> body column) plus
         #: the World owner's own REST entry, so it costs no extra read and cannot disagree with
@@ -5459,6 +5811,10 @@ class AutonomousLifeCycle:
 
         out: list[dict[str, Any]] = []
         seen_source_refs: set[str] = set()
+        # v0.8: a fresh funnel; the free-form channel is offered only if this round's bridge
+        # really produced it, never carried over from a previous round.
+        self._round_freeform_observed_rows = []
+        self._round_freeform_observed_refs = []
         covered_by_project_options: set[str] = set(
             getattr(self, "_round_project_clipped_due_refs", ()) or ()
         )
@@ -5557,6 +5913,18 @@ class AutonomousLifeCycle:
                 raw_sref = str(desc.get("source_ref") or cand.get("source_ref") or "").strip()
                 if not raw_sref:
                     continue
+                # v0.8 free-form world intent: the bridge's own observed-ref set is the only
+                # target allow-list this round may offer.  Capture it before any dedupe so the
+                # Decision gate and the prompt see the same refs even if the row is filtered.
+                if str(desc.get("freeform_kind") or "") == "open_act":
+                    rows = [
+                        dict(row) for row in (desc.get("observed_refs") or ())
+                        if isinstance(row, Mapping) and str(row.get("ref") or "").strip()
+                    ]
+                    self._round_freeform_observed_rows = rows
+                    self._round_freeform_observed_refs = [
+                        str(row.get("ref")) for row in rows
+                    ]
                 if raw_sref in seen_source_refs or raw_sref in covered_by_project_options:
                     continue
                 if raw_sref.startswith((lfi.ITEM_REF_NAMESPACE, lpo.OPTION_REF_NAMESPACE)):
@@ -5579,7 +5947,8 @@ class AutonomousLifeCycle:
                     "source_ref": mapped_sref,
                     "origin_source_ref": raw_sref,
                     "target_refs": raw_targets,
-                    "title": str(desc.get("title") or desc.get("summary_cn") or raw_sref)[:120],
+                    "title": str(desc.get("title") or desc.get("title_hint") or desc.get("summary_cn") or raw_sref)[:120],
+                    "bounded_description": str(desc.get("bounded_description") or "")[:160],
                     "due_at": desc.get("due_at"),
                     "kind": str(desc.get("cue_kind") or desc.get("action_family") or "V02_V03_LOOP_CANDIDATE"),
                     "action_family": str(desc.get("action_family") or ""),
@@ -6480,6 +6849,17 @@ class AutonomousLifeCycle:
         earlier_versions = self._earlier_versions_context(artifact_id)
         if earlier_versions:
             payload["earlier_versions"] = earlier_versions
+        #: v0.4 everyday work: the *specific* older version this round deliberately chose, kept in
+        #: its own half -- a reader of the request can tell "the one version she picked" from "the
+        #: version that happens to sit behind the head".  The body is read from the owner here, at
+        #: writing time, and only for this artifact; a selection that naming a different work, a
+        #: forged identity, a stale/unreadable version or the head itself is simply not sent.
+        selection = getattr(self, "_round_revisit_selection", None)
+        if selection:
+            self._round_revisit_selection = None
+            selected_version = self._selected_version_context(selection, artifact_id)
+            if selected_version:
+                payload["selected_version"] = selected_version
         if not payload:
             return next_content(point, observed_at=observed_at)
         return next_content(point, observed_at=observed_at, context=payload)
@@ -6516,6 +6896,109 @@ class AutonomousLifeCycle:
             "version_number": answer.get("version_number"),
             "excerpt": excerpt,
         }]
+
+    @staticmethod
+    def _same_artifact(left: Any, right: Any) -> bool:
+        """Do two spellings name the same artifact (the owner's id may arrive bare or prefixed)?"""
+
+        def bare(value: Any) -> str:
+            text = str(value or "")
+            while text.startswith("artifact:"):
+                text = text[len("artifact:"):]
+            return text
+
+        first, second = bare(left), bare(right)
+        return bool(first) and first == second
+
+    def _selected_revisit_selection(self, decision_record: Any) -> Optional[dict[str, Any]]:
+        """The older version this round's Decision *chose*, or ``None``.
+
+        The candidate id is rebuilt by the artifact source's own pure function, and the entry that
+        source recorded when it offered the version is what supplies the artifact and version
+        identity -- so a candidate that merely *mentions* a version ref (the ordinary continuation
+        item names the head that way), a candidate from another source, or a forged id answers
+        ``None`` instead of naming a source.  Nothing is read from the owner and no body is
+        touched: this is the binding, the body is read at writing time by
+        ``_selected_version_context``.
+        """
+
+        candidate = None
+        #: ``getattr`` on purpose: a cycle built without the artifact seam still reaches this
+        #: boundary, and "no source" simply means "nothing was offered to choose from".
+        source = getattr(self, "artifact_source", None)
+        if source is None:
+            return None
+        #: Asked of the source's own record *first*, so a round that never offered a deliberate
+        #: older version (the only case most rounds are in) costs nothing and never touches the
+        #: candidate store.
+        recorded = getattr(source, "last_revisit_items", None)
+        if not isinstance(recorded, Mapping) or not recorded:
+            return None
+        candidate = self._selected_candidate_payload(decision_record)
+        if not candidate:
+            return None
+        entry = recorded.get(str(candidate.get("candidate_id") or ""))
+        if not isinstance(entry, Mapping):
+            return None
+        if str(candidate.get("source_kind") or "") != str(getattr(source, "source_kind", "")):
+            return None
+        if str(candidate.get("source_ref") or "") != str(entry.get("source_ref") or ""):
+            return None
+        version_ref = str(entry.get("version_ref") or "")
+        if not version_ref or version_ref not in [str(ref) for ref in
+                                                 (candidate.get("target_refs") or [])]:
+            return None
+        if not str(entry.get("version_id") or ""):
+            return None
+        return {
+            "artifact_id": str(entry.get("artifact_id") or ""),
+            "version_id": str(entry.get("version_id") or ""),
+            "version_number": entry.get("version_number"),
+            "head_version_id": entry.get("head_version_id"),
+            "head_version_number": entry.get("head_version_number"),
+        }
+
+    def _selected_version_context(self, selection: Mapping[str, Any],
+                                  artifact_id: Any) -> Optional[dict[str, Any]]:
+        """The owner-read excerpt of that one chosen version, or ``None`` (fail closed).
+
+        Read now, through the project service's own artifact-binding and source gate: a version of
+        another artifact, a tombstoned/unreadable source, a head standing in for history or an
+        answer about a different version than the one chosen all answer ``None``, so the writer is
+        simply not told about an old text it could not be shown honestly.
+        """
+
+        if not (self.artifact_port and self.workspace_id and self.artifact_grant_id):
+            return None
+        wanted = str(selection.get("artifact_id") or "")
+        version_id = str(selection.get("version_id") or "")
+        if not wanted or not version_id or not self._same_artifact(wanted, artifact_id):
+            return None
+        try:
+            service = self._project_service_for_earlier_versions()
+            answer = service.selected_version_excerpt(wanted, version_id, max_chars=600)
+        except Exception:
+            return None
+        if not isinstance(answer, Mapping) or not answer.get("ok"):
+            return None
+        if str(answer.get("version_id") or "") != version_id:
+            return None
+        if not self._same_artifact(answer.get("artifact_id"), wanted):
+            return None
+        excerpt = answer.get("excerpt")
+        if not isinstance(excerpt, str) or not excerpt.strip():
+            return None
+        block: dict[str, Any] = {
+            "artifact_id": wanted,
+            "version_id": version_id,
+            "version_number": answer.get("version_number"),
+            "excerpt": excerpt,
+        }
+        if answer.get("head_version_id"):
+            block["head_version_id"] = str(answer["head_version_id"])
+        if answer.get("head_version_number") is not None:
+            block["head_version_number"] = answer["head_version_number"]
+        return block
 
     def _project_service_for_earlier_versions(self) -> Any:
         """The cached project service used for the one bounded earlier-version read.
@@ -6854,6 +7337,24 @@ class AutonomousLifeCycle:
         for activity in self.open_activities():
             if str(activity.get("status") or "") not in {"PAUSED", "WAITING", "BLOCKED"}:
                 continue
+            # A released, owner-confirmed failed *attempt* is not the physical
+            # plan's lifetime. That plan remains in the matter checkpoint and is
+            # revalidated by resume_open_act. Do not let the historical attempt
+            # permanently hide a newly selectable remainder. Unknown outcomes,
+            # atomic work and every artifact Activity keep the existing guard.
+            assessment = activity.get("blocked_assessment") or {}
+            from v02_v03_daily_loop_bridge import _V08_MATTER_SOFT_LAND_REASONS
+            if (activity.get("status") == "BLOCKED"
+                    and activity.get("activity_kind") == V02_V03_ACTIVITY_KIND
+                    and str(activity.get("origin_ref") or "").startswith(("v08_matter:resume:", "v08_matter:prepare:"))
+                    and activity.get("foreground_released") is True
+                    and activity.get("interruptibility") == "LIGHT"
+                    and isinstance(assessment, Mapping)
+                    and assessment.get("assessed_by") == "s09_activity_owner"
+                    and assessment.get("blocked_reason_code") == activity.get("blocked_reason_code")
+                    and activity.get("blocked_reason_code") in (
+                        _V08_MATTER_SOFT_LAND_REASONS | {"MATTER_ACTION_INCOMPLETE"})):
+                continue
             for ref in self._activity_target_refs(activity):
                 identity = self._artifact_identity(ref)
                 if identity:
@@ -7154,6 +7655,33 @@ class AutonomousLifeCycle:
         parts["opportunities"] = [
             str(ref) for item in (self.last_world_opportunities or [])
             for ref in (item.get("target_refs") or [])]
+        # A target can remain reachable while the World owner changes whether its affordances
+        # are open. The same place ref at 09:59 and 10:00 is not the same choice when a shop
+        # opens, but the raw World revision and clock are still deliberately excluded.
+        opening_facts = self.world_observation_facts()
+        parts["world_openings"] = sorted(
+            str(key) for key in opening_facts
+            if str(key).startswith("world_place_") and "_availability_" in str(key))
+        # I-r2b: the same cue on the same resident keeps its ref while the owner's own verdict
+        # changes (at the counter -> stepped out -> back). Bounded presence keys only, so an
+        # unchanged verdict -- however far the clock moves -- is still the same situation.
+        parts["world_residents"] = sorted(
+            str(key) for key in self.resident_availability_facts()
+            if str(key).startswith("world_resident_"))
+        # Ch.41 §一/§二: 她**站在那儿**看得见的座面干湿。湿->潮->干是她当场能看见的变化，
+        # 值得按既有机制重新考虑一次；"湿了几分钟"这种随时间走的数字不进指纹。
+        parts["local_surface"] = self.local_surface_parts()
+        # Actual daily choices are situation changes too. Do not let an earlier
+        # NO_ACTION hide a newly available remainder. No clock or prose enters.
+        daily = self.last_v02_v03_collected or {}
+        descriptors = daily.get("descriptors") or {}
+        for candidate in daily.get("candidates") or ():
+            desc = descriptors.get(candidate.get("candidate_id")) or {}
+            payload = desc.get("open_act_payload") or {}
+            revision = payload.get("expected_continuation_revision")
+            parts["opportunities"].extend(
+                str(ref) + (":revision:" + str(revision) if revision is not None else "")
+                for ref in candidate.get("target_refs") or ())
         # v0.4 stage A: which of her own items the clock has reached, and which project options
         # this round could offer.  Both are *state*, so a newly due item or a newly supported
         # option is a new situation (it reopens a settled question) while the same set stays
@@ -7207,6 +7735,83 @@ class AutonomousLifeCycle:
         parts["resume_eligibility_refs"] = self.open_resume_refs()
         return parts
 
+    def local_surface_parts(self) -> list[str]:
+        """这一轮**站在那儿**看得见的座面档位，作为处境指纹里一个有界的部分。
+
+        来源是本轮**已经发生**的那次观察：``world_move_opportunity_source`` 在同一次
+        ``observe()`` 里把 ``perceived_seat_surfaces`` 的结果留在自己身上
+        （``last_local_surface``），这里只是把它读回来——零额外 owner 读、零写、零模型调用，
+        也不因为刷新次数多就多观察一次。
+
+        只取 ``<object_id>=<band>`` 这一对稳定事实，理由就是这条边界本身：
+
+        * 同一张椅子从湿变潮、从潮变干，是她当场看得见的变化，应当按既有 reconsideration
+          机制重新给一次考虑的机会（坐不坐仍由那一轮自己选，这里不产生、不删、不改候选）；
+        * ``wet_for_minutes`` / ``minutes_since_rain_end`` / ``observed_at`` 这些随时间走的数字
+          **不进指纹**——否则每过一分钟就是"新处境"，静默门就名存实亡；
+        * 不在场（provider 这一轮没给这条事实，或它说的是别的地点）时返回空：远处那张椅子
+          干了，不会把她叫回来，也不会把无关的地点事实带进请求。
+        """
+
+        provider = self.world_opportunity_provider
+        if provider is None:
+            return []
+        raw = getattr(provider, "last_local_surface", None)
+        if not isinstance(raw, Mapping):
+            return []
+        observation = self.last_world_observation or {}
+        here = str((observation.get("location") or {}).get("place_id") or "")
+        # 只认她此刻真的站着的那个地点：别处那份表面事实不是她这一轮的处境。
+        if not here or str(raw.get("location_id") or "") != here:
+            return []
+        pairs: set[str] = set()
+        for seat in list(raw.get("seats") or [])[:MAX_LOCAL_SURFACE_SEATS]:
+            if not isinstance(seat, Mapping):
+                continue
+            object_id = str(seat.get("object_id") or "").strip()[:120]
+            band = str(seat.get("surface_band") or "").strip().lower()[:24]
+            if object_id and band:
+                pairs.add("%s=%s" % (object_id, band))
+        return sorted(pairs)
+
+    def note_contact_tick(self, contact_step: Any) -> dict[str, Any]:
+        """Hand the next decision the ordinary visits this resident tick already observed.
+
+        ``runner_tick`` runs the contact pass *before* the decision window.  By then an ordinary
+        message is already ``PROCESSED`` on the transport, so ``contact.pending`` says "nothing
+        at the door" even though somebody really came by this tick.  This seam copies only the
+        bounded, body-free facts the pass itself reported (kind/outcome/effect/responded) so the
+        very next round can see the visit as part of its situation.  It creates no Candidate, no
+        pause, no Activity and never carries the message body; a later tick overwrites it.
+        """
+
+        rows: list[dict[str, Any]] = []
+        responded = 0
+        for row in (contact_step or {}).get("processed") or ():
+            if not isinstance(row, Mapping):
+                continue
+            if str(row.get("kind") or "") != "LOCAL_MESSAGE":
+                continue
+            answered = bool(row.get("responded"))
+            responded += 1 if answered else 0
+            rows.append({
+                "event_ref": str(row.get("event_ref") or "")[:120],
+                "outcome": str(row.get("outcome") or "")[:40],
+                "effect": str(row.get("effect") or "")[:40],
+                "responded": answered,
+                "communication_availability": str(
+                    row.get("communication_availability") or "")[:40],
+            })
+        observed = {
+            "count": len(rows),
+            "responded": responded,
+            "rows": rows[:8],
+            "delivered_to_user": False,
+            "private_text_included": False,
+        }
+        self._pending_contact_tick = observed
+        return dict(observed)
+
     def contact_parts(self) -> dict[str, Any]:
         """The bounded local-contact view this round may see (or a named "no seam")."""
 
@@ -7214,10 +7819,18 @@ class AutonomousLifeCycle:
         if port is None:
             return {"available": False, "reason_code": "NO_LOCAL_CONTACT_SEAM"}
         try:
-            return dict(port.cognition_block())
+            block = dict(port.cognition_block())
         except Exception as exc:  # a read failure is reported, never guessed
             self.last_error = "%s: %s" % (type(exc).__name__, exc)
             return {"available": False, "reason_code": "LOCAL_CONTACT_VIEW_FAILED"}
+        #: v0.4 Ch.48 §九: a visit the resident tick already handled is still part of this
+        #: round's situation.  Counts and effects only -- never the body, never a permission.
+        observed = dict(self._round_contact_observed or {})
+        block["observed_this_tick"] = int(observed.get("count") or 0)
+        block["observed_this_tick_responded"] = int(observed.get("responded") or 0)
+        block["delivered_to_user"] = False
+        block["private_text_included"] = False
+        return block
 
     def body_parts(self) -> dict[str, Any]:
         """19 章 §一.5：处境指纹的身体档 -- 有界、全部 UNKNOWN 安全、零文本。
@@ -7518,9 +8131,21 @@ class AutonomousLifeCycle:
         self._round_readiness = None
         self._last_foreground_record = None
         self._round_situation = None
+        # I-r2b position 2: the resident availability facts this round's request really carried, set
+        # only once AG-1 builds the request from the actual candidate view.  Reset here so a round
+        # that spends no request can never hand the previous round's provided facts to the writeback.
+        self._round_provided_resident_facts: Optional[dict[str, Any]] = None
         self._round_work_binding = None
         self._round_decision_record = None
+        #: v0.4 everyday work: reset with the round, so a choice made last round can never reach
+        #: this round's writing request (it is re-derived from this round's committed Decision).
+        self._round_revisit_selection = None
         self._round_park_activity_ref = None
+        # v0.4 Ch.48 §九: the ordinary visits the resident tick observed before this round (the
+        # contact pass runs first).  Moved here so exactly the next decision sees them; a later
+        # round in the same tick does not inherit the same arrival.
+        self._round_contact_observed = self._pending_contact_tick
+        self._pending_contact_tick = None
         self._round_breathing_rhythm = None
         # v0.4 C: per-round report state.  ``last_wait_basis`` is recomputed from this round's
         # owner reads only, and ``last_correlation_id`` names the round a step plan belongs to.
@@ -8072,6 +8697,13 @@ class AutonomousLifeCycle:
         # permission or a target.  Read from the observation that was already taken, so it
         # costs neither an owner call nor a second clock.
         world_facts = self.world_observation_facts()
+        # I-r2b: the *resident's* own busy/away verdict is NOT assembled here.  It is bound to one
+        # public cue, and this pre-request assembly does not yet hold the candidate set the request
+        # is really built from (that happens inside ``run_decision_and_adoption_cycle``).  Instead it
+        # is generated by AG-1 from that exact candidate view via ``resident_bound_facts_provider``
+        # below, so the fact always matches the same request and never another round's list.  What is
+        # reported here therefore stays the independent World facts only; the actually-provided
+        # resident facts are merged back into ``base`` once the request has been built.
         base["world_facts"] = world_facts
         # rc1-C: her own private material situation travels through the *same* bounded channel
         # (``observed_facts`` -> AG-1's ``observed_fact_keys`` -> the production prompt), spelled
@@ -8138,7 +8770,16 @@ class AutonomousLifeCycle:
                 # ``method_ref`` (or a trial's) that is not in this list -- an invented handle is an
                 # invented identifier, exactly like an invented candidate.  It grants nothing.
                 allowed_method_refs=self.practice_method_refs(),
+                # v0.8 free-form world intent: the exact observed refs the free-form candidate
+                # offered.  AG-1 refuses a draft that names anything else, and refuses the
+                # free-form candidate itself when the list is empty (channel not offered).
+                allowed_freeform_target_refs=(
+                    list(self._freeform_observed_clue()[1]) or None),
                 observed_facts=decision_facts,
+                # I-r2b: hand AG-1 the *same* resident-fact generator so it can bind the verdict to
+                # the exact candidate view this request is built from (position 1 of the lifecycle).
+                # AG-1 calls it with the offer's target refs and merges only what that offer earns.
+                resident_bound_facts_provider=self.resident_bound_facts,
                 # v0.4 C: AG-1 may offer WAIT only with this reference, and AG-2 adopts it only
                 # with a concrete waiting_spec.  Both are `None` unless a named dependency of the
                 # current Activity was really read this round (``wait_basis``).  A WAIT still
@@ -8214,6 +8855,21 @@ class AutonomousLifeCycle:
             # The lease is only ever held across a finite owner call; releasing it here is
             # what makes a raise anywhere in the round unable to lock the operator out.
             self._pause_lease.release()
+
+        # I-r2b position 2: the resident availability fact this request *actually* carried,
+        # recomputed from the exact candidate view AG-1 built the request from (the build is now
+        # the latest OPEN set).  Recorded so the NO_ACTION writeback compares the next round against
+        # what was really provided -- not a stale list that would need an extra catch-up request.
+        # A read failure is no fact (never let stale visibility stand in for this round's offer).
+        try:
+            self._round_provided_resident_facts = dict(
+                self.resident_bound_facts(self._decided_candidate_target_refs()))
+        except Exception:
+            self._round_provided_resident_facts = {}
+        if self._round_provided_resident_facts:
+            base["resident_availability_facts"] = sorted(self._round_provided_resident_facts)
+            base["world_facts"] = {**dict(base.get("world_facts") or {}),
+                                   **self._round_provided_resident_facts}
 
         dec_res = out.get("decision_result") or {}
         # v0.8: the candidate cap is a body fact, so the round reports what it
@@ -9215,6 +9871,38 @@ class AutonomousLifeCycle:
             return dict(collected)
         return self._collect_v02_v03_bridge_candidates_safe()
 
+    def _freeform_observed_clue(self) -> tuple[list[dict[str, Any]], list[str]]:
+        """The free-form clue's observed refs for *this* round, or ``([], [])``.
+
+        Read from the same bridge collection that offers the candidate, without building a
+        candidate set and without a second owner read.  The decision context, the AG-1
+        allow-list and the post-commit step spec therefore all see one set of refs.
+        """
+
+        collected = self._v02_v03_bridge_collected()
+        if not isinstance(collected, Mapping):
+            return [], []
+        descriptors = (
+            collected.get("descriptors")
+            if isinstance(collected.get("descriptors"), Mapping)
+            else {}
+        )
+        for desc in descriptors.values():
+            if not isinstance(desc, Mapping):
+                continue
+            if str(desc.get("freeform_kind") or "") != "open_act":
+                continue
+            rows = [
+                dict(row) for row in (desc.get("observed_refs") or ())
+                if isinstance(row, Mapping) and str(row.get("ref") or "").strip()
+            ]
+            refs = [str(row.get("ref")) for row in rows]
+            if rows:
+                self._round_freeform_observed_rows = rows
+                self._round_freeform_observed_refs = refs
+            return rows, refs
+        return [], []
+
     def _v02_v03_descriptor_for_decision(self, decision_record: Any) -> Optional[dict[str, Any]]:
         """The raw bridge descriptor the committed Decision selected, when it is executable.
 
@@ -9229,7 +9917,46 @@ class AutonomousLifeCycle:
         if not isinstance(candidate, Mapping):
             return None
         source_ref = str(candidate.get("source_ref") or "")
-        if not source_ref.startswith(V02_V03_MAPPED_PREFIX):
+        # v0.8 free-form world intent: the descriptor is deliberately executable only once
+        # the Decision supplies its draft, so it cannot be resolved through the ordinary
+        # ``event must exist`` check.  The channel is identified by its own sentinel ref and
+        # the descriptor must be this round's own free-form clue.
+        if lfwi.is_freeform_candidate(candidate):
+            try:
+                import v02_v03_daily_loop_bridge as _vbridge
+            except Exception:  # noqa: BLE001 - a missing bridge is a named non-path
+                return None
+            collected = self._v02_v03_bridge_collected()
+            if not isinstance(collected, Mapping):
+                return None
+            wanted = [source_ref]
+            wanted.extend(str(ref or "") for ref in (candidate.get("target_refs") or ()))
+            for ref in wanted:
+                if not ref:
+                    continue
+                desc = _vbridge.v02_v03_descriptor_for_selected_ref(collected, ref)
+                if (isinstance(desc, Mapping)
+                        and str(desc.get("freeform_kind") or "") == "open_act"):
+                    return dict(desc)
+            return None
+        # A running media session is offered to AG-0 as ``CONTINUE_CURRENT``: its
+        # ``source_ref`` is the Activity id and its target refs are the completion fact,
+        # so neither spelling names the bridge clue. After a conditional pause, the
+        # ``RESUME_ELIGIBLE`` candidate's source_ref is instead LR-4's eligibility id;
+        # its Activity ref is the only owner-backed route to the same origin. In both
+        # cases, only the Activity's recorded ``origin_ref`` can recover a V02_V03 clue.
+        is_continue_current = (
+            str(candidate.get("candidate_kind") or "") == "CONTINUE_CURRENT"
+            or str(candidate.get("source_kind") or "") == "CURRENT_ACTIVITY")
+        is_resume_eligible = (
+            str(candidate.get("source_kind") or "") == ag2.SOURCE_RESUME_ELIGIBLE)
+        activity_ref = (source_ref if is_continue_current else
+                        str(candidate.get("activity_ref") or "")
+                        if is_resume_eligible else "")
+        activity_origin_ref = (
+            self._v02_v03_activity_origin_ref(activity_ref)
+            if activity_ref and (is_continue_current or is_resume_eligible) else "")
+        if not source_ref.startswith(V02_V03_MAPPED_PREFIX) and not activity_origin_ref:
             # v0.8 Wave 6: a due ordinary tomorrow note reaches the pool under its own
             # ``fitem:`` ref (the cycle's TOMORROW_NOTE_DUE entry).  It is a real 0.2
             # bridge clue, but only when it names no artifact: an artifact-backed due
@@ -9251,6 +9978,8 @@ class AutonomousLifeCycle:
         # event -- not a ``v04_action`` field alone -- is what qualifies a clue here: the
         # 0.3 care / idle / work / purchase / intimacy-resume clues are executable too.
         wanted: list[str] = [source_ref]
+        if activity_origin_ref:
+            wanted.insert(0, activity_origin_ref)
         origin = candidate.get("origin_source_ref")
         if isinstance(origin, str) and origin.strip():
             wanted.insert(0, origin.strip())
@@ -9289,6 +10018,11 @@ class AutonomousLifeCycle:
                 continue
             if not str(desc.get("source_ref") or "").strip():
                 continue
+            # v0.8 free-form world intent: this clue is executable by construction -- the
+            # Decision supplies the draft and the owner settles it; it is not waited on for
+            # a pre-built event the way a fixed clue is.
+            if str(desc.get("freeform_kind") or "") == "open_act":
+                return True
             event = _vbridge.v02_v03_round_event_for_selected_candidate(
                 collected, desc.get("source_ref"))
             if isinstance(event, Mapping):
@@ -9342,6 +10076,27 @@ class AutonomousLifeCycle:
             and str(record.get("status") or "") == "ACTIVE"
         )
 
+    def _v02_v03_activity_origin_ref(self, activity_ref: Any) -> str:
+        """The raw bridge ref a running V02_V03 daily Activity was adopted from.
+
+        Only that Activity kind qualifies, and only while the owner record still carries
+        an ``origin_ref``.  A failed or foreign read answers "" so the caller falls back
+        to its ordinary ref lookups instead of inventing a clue.
+        """
+
+        ref = str(activity_ref or "").strip()
+        if not ref:
+            return ""
+        try:
+            record = self.runtime.activity_read.get_activity(ref)
+        except Exception:  # noqa: BLE001 - a failed read is simply not this clue
+            return ""
+        if not isinstance(record, Mapping):
+            return ""
+        if str(record.get("activity_kind") or "") != V02_V03_ACTIVITY_KIND:
+            return ""
+        return str(record.get("origin_ref") or "").strip()
+
     def _v02_v03_step_spec(self, decision_record: Any, *, observed_at: str) -> dict[str, Any]:
         """One bounded, internal daily step for the selected real v0.4 clue.
 
@@ -9371,6 +10126,30 @@ class AutonomousLifeCycle:
             "v02_v03_decision_id": decision_id,
             "v02_v03_at": observed_at,
         }
+        # v0.8 free-form world intent: rebuild the owner payload from the *committed*
+        # Decision -- never from the raw model output -- and re-check it against the same
+        # observed refs this round offered.  If that set changed or the draft no longer
+        # validates, the round soft-lands before any owner is reached; no key, receipt or
+        # fact is invented here.
+        if lfwi.is_freeform_ref(raw_ref):
+            raw_intent = getattr(decision_record, "freeform_world_intent", None)
+            selected_ref = str(candidate.get("source_ref") or raw_ref)
+            if not isinstance(raw_intent, Mapping):
+                raise V02V03ClueRefused(
+                    selected_ref=selected_ref,
+                    reason_code="FREEFORM_INTENT_MISSING",
+                )
+            try:
+                _rows_now, _refs_now = self._freeform_observed_clue()
+                normalized = lfwi.validate_intent(
+                    raw_intent, _refs_now or self._round_freeform_observed_refs)
+            except lfwi.FreeformIntentError as exc:
+                raise V02V03ClueRefused(
+                    selected_ref=selected_ref,
+                    reason_code=str(exc.reason_code),
+                ) from exc
+            payload["v02_v03_freeform_open_act_payload"] = lfwi.build_open_act_payload(
+                normalized)
         key = "idem_step:v02:v02v03:%s" % (
             decision_id or hashlib.sha256(
                 ("%s:%s" % (raw_ref, observed_at)).encode("utf-8")).hexdigest()[:24])
@@ -9400,7 +10179,15 @@ class AutonomousLifeCycle:
             raise AutonomousLifeError(
                 "the committed Decision named no executable v02_v03 daily clue")
         raw_ref = self._v02_v03_raw_ref(desc)
-        expected = "world_fact:v02_v03_daily:%s" % _safe_ref_token(raw_ref)
+        token = _safe_ref_token(raw_ref)
+        media_target = _v02_v03_media_target_steps(desc)
+        if media_target is not None:
+            # A media session is one Activity that spans several owner steps: the
+            # completion fact names the *configured final step*, so intermediate
+            # owner receipts can advance the checkpoint without completing it.
+            expected = "%s%s:%d" % (V02_V03_MEDIA_FACT_PREFIX, token, media_target)
+        else:
+            expected = "world_fact:v02_v03_daily:%s" % token
         title = str(desc.get("title") or desc.get("title_hint") or raw_ref)[:80]
         import activity_progress_completion_lr5 as lr5
 
@@ -9438,10 +10225,10 @@ class AutonomousLifeCycle:
         """Close a foreground ``V02_V03_DAILY`` Activity whose step soft-landed or was refused.
 
         The transient Activity exists only for the bounded step.  When that step creates no
-        world fact it must not stay ``ACTIVE`` holding the single foreground slot -- that is
-        the wedge the next tick can never clear.  LR-2's existing ABANDON transition is the
-        legal voluntary exit from ``ACTIVE``; it keeps the goal/checkpoint and every committed
-        result intact, writes no completion, and clears the foreground pointer.
+        world fact it must not stay ``ACTIVE`` holding the single foreground slot. The
+        existing S09 BLOCK consequence is authorized for this condition; ABANDON would
+        need a fresh agency decision. BLOCK retains the goal, checkpoint and unresolved
+        effects, writes no completion, and never grants automatic resume or replay.
 
         Failure to release is reported in ``base["soft_land_release"]`` and never replaced by
         a fabricated success; the Activity is left exactly as the owner has it.
@@ -9451,7 +10238,7 @@ class AutonomousLifeCycle:
             "status": "SKIPPED", "reason_code": "", "activity_ref": None,
         }
         base["soft_land_release"] = release
-        port = getattr(self.runtime, "ag2_activity_command_port", None)
+        port = getattr(self.runtime, "activity_outcome", None)
         reader = getattr(self.runtime, "activity_read", None)
         ref = str(base.get("activity_ref") or self._foreground_activity_ref() or "")
         release["activity_ref"] = ref or None
@@ -9476,21 +10263,18 @@ class AutonomousLifeCycle:
         token = _safe_ref_token(raw_ref or ref)
         now = self._now_iso()
         try:
-            result = port.abandon_activity(
-                activity_id=ref,
+            result = port.block_activity(
+                ref,
                 expected_revision=int(record.get("revision") or 0),
                 idempotency_key="idem:soft_land:%s:%s" % (ref, token),
-                source_refs=[
-                    "life:soft_landing",
-                    "world_fact:v02_v03_daily:%s" % token,
-                ],
-                reason_code="SPONTANEOUS_RECONSIDERATION",
+                blocked_on_ref="bcond:v02_v03_step:%s:%s" % (
+                    token, _safe_ref_token(reason_code)),
+                blocked_reason_code=str(reason_code),
                 occurred_at=now,
                 observed_at=now,
-                extra_fields={"soft_landed": True, "reason_code": str(reason_code)},
             )
         except Exception as exc:  # noqa: BLE001 - the release is reported, not assumed
-            release.update(status="FAILED", reason_code="ABANDON_RAISED",
+            release.update(status="FAILED", reason_code="LR2_BLOCK_FAILED",
                            error_type=type(exc).__name__, error=str(exc)[:160])
             return base
         release.update(
@@ -9501,6 +10285,7 @@ class AutonomousLifeCycle:
         try:
             after = dict(reader.get_activity(ref) or {})
             release["owner_status_after"] = str(after.get("status") or "")
+            release["foreground_released"] = self._foreground_activity_ref() != ref
         except Exception as exc:  # noqa: BLE001 - a failed read never guesses
             release["owner_status_after"] = None
             release["owner_status_after_error"] = type(exc).__name__
@@ -9581,6 +10366,9 @@ class AutonomousLifeCycle:
             raw_ref,
             now_iso=obs,
             decision_id=decision_id or None,
+            # v0.8: the validated draft rides only when this really is the free-form clue;
+            # the bridge ignores it for every other ref.
+            freeform_open_act_payload=payload.get("v02_v03_freeform_open_act_payload"),
         )
         if not isinstance(event, Mapping):
             v04_action = str(payload.get("v04_action") or "").strip()
@@ -9640,6 +10428,13 @@ class AutonomousLifeCycle:
             return self._finish(
                 base, OUTCOME_STEP_REFUSED, llm_calls=1,
                 detail="the daily-loop owner refused the command: %s" % refusal_reason)
+        matter_result = (settled.get("details") or {}).get("v08_matter_act") or {}
+        if matter_result.get("status") == "partially_applied":
+            report["partial_action"] = dict(matter_result)
+            self._release_transient_v02_v03_activity(
+                base, reason_code="MATTER_ACTION_INCOMPLETE", raw_ref=raw_ref)
+            return self._finish(base, OUTCOME_ACTED, llm_calls=1,
+                detail="the physical prefix applied; the full action is unfinished")
         self._record_v02_v03_daily_progress(
             base, activity_ref=base.get("activity_ref") or getattr(step_spec, "activity_ref", None),
             raw_ref=raw_ref, settled=settled)
@@ -9657,12 +10452,40 @@ class AutonomousLifeCycle:
 
         if not activity_ref:
             return
-        expected = "world_fact:v02_v03_daily:%s" % _safe_ref_token(raw_ref)
+        token = _safe_ref_token(raw_ref)
+        media_receipt = _v02_v03_media_step_receipt(settled)
+        observed_facts: dict[str, Any] = {}
+        if media_receipt is not None:
+            # The completion contract names the configured final step.  An
+            # intermediate step still advances LR-5's checkpoint with the owner's
+            # real step number, but its observed value deliberately differs from
+            # the completion value so the Activity cannot complete early.
+            target_steps = int(media_receipt.get("session_target_steps") or 0)
+            session_step = int(media_receipt.get("session_step") or 0)
+            expected = "%s%s:%d" % (V02_V03_MEDIA_FACT_PREFIX, token, target_steps)
+            complete = bool(media_receipt.get("session_complete")) and (
+                target_steps > 0 and session_step >= target_steps
+            )
+            observed_value = (
+                expected if complete
+                else "%s%s:%d" % (V02_V03_MEDIA_FACT_PREFIX, token, session_step)
+            )
+            observed_facts["checkpoint_ref"] = "%s%s:step:%d" % (
+                V02_V03_MEDIA_FACT_PREFIX, token, session_step)
+        else:
+            expected = "world_fact:v02_v03_daily:%s" % token
+            observed_value = expected
+        # Each media step is its own observation.  Without the step in the key, the
+        # owner's second receipt would replay the first evidence and never advance
+        # the checkpoint; the non-media path keeps exactly its old spelling.
+        key_token = raw_ref
+        if media_receipt is not None:
+            key_token = "%s:step:%d" % (raw_ref, session_step)
         now = self._now_iso()
         evidence = lr5.LifeProgressEvidence(
             progress_evidence_id=(
                 "pevid:%s" % hashlib.sha256(
-                    ("%s:%s" % (activity_ref, raw_ref)).encode("utf-8")).hexdigest()[:16]),
+                    ("%s:%s" % (activity_ref, key_token)).encode("utf-8")).hexdigest()[:16]),
             source_kind=lr5.SOURCE_KIND_WORLD_FACT,
             source_ref="world:v04_neighborhood:%s" % _safe_ref_token(raw_ref),
             authority_domain="world_authority",
@@ -9670,15 +10493,16 @@ class AutonomousLifeCycle:
             occurred_at=now,
             observed_at=now,
             recorded_at=now,
-            idempotency_key="pevid_idem:%s:%s" % (activity_ref, raw_ref),
+            idempotency_key="pevid_idem:%s:%s" % (activity_ref, key_token),
             activity_id=str(activity_ref),
             world_fact_ref=expected,
             target_ref=expected,
             observed_facts={
-                V02_V03_DAILY_FACT_KEY: expected,
+                V02_V03_DAILY_FACT_KEY: observed_value,
                 "v02_v03_source_ref": raw_ref,
                 "v02_v03_settlement_status": str(settled.get("status") or ""),
                 "observation_source": "v02_v03_daily_loop_bridge.settle",
+                **observed_facts,
             },
             correlation_id=str(base.get("correlation_id") or "") or None,
         )
@@ -9693,12 +10517,18 @@ class AutonomousLifeCycle:
         update = result.get("checkpoint_update") or {}
         base["checkpoint_update_ref"] = update.get("checkpoint_update_id")
         base["checkpoint_ref"] = update.get("checkpoint_ref") or update.get("new_checkpoint_ref")
-        try:
-            self._emit_world_experience(
-                base, activity_ref=activity_ref,
-                world_refs=[expected, "world:v04_neighborhood:%s" % _safe_ref_token(raw_ref)])
-        except Exception:  # noqa: BLE001 - memory handoff is never the step's own outcome
-            pass
+        # Ch.20/21: ordinary everyday object use (v08_matter:use:* / v08_matter:eat:*)
+        # updates physical state only and does not automatically push into Memory/experience.
+        is_ordinary_matter_use = str(raw_ref or "").strip().startswith(
+            ("v08_matter:use:", "v08_matter:eat:", "v08_matter:resume:", "v08_matter:prepare:")
+        )
+        if not is_ordinary_matter_use:
+            try:
+                self._emit_world_experience(
+                    base, activity_ref=activity_ref,
+                    world_refs=[expected, "world:v04_neighborhood:%s" % _safe_ref_token(raw_ref)])
+            except Exception:  # noqa: BLE001 - memory handoff is never the step's own outcome
+                pass
 
     @staticmethod
     def _candidate_is_world(candidate: Optional[Mapping[str, Any]]) -> bool:
@@ -10344,6 +11174,11 @@ class AutonomousLifeCycle:
         """
 
         self._round_decision_record = decision_record
+        #: v0.4 everyday work: *after* the Decision has committed, and only then, the choice of a
+        #: specific older version is bound to what the artifact source recorded when it offered it.
+        #: A round that chose nothing (or chose something that merely mentions a version ref)
+        #: answers ``None`` here, and no version body is read for it.
+        self._round_revisit_selection = self._selected_revisit_selection(decision_record)
         self._pause_confirmed("after_decision_before_adoption")
         # The Decision is committed but nothing has been adopted yet.  A selected bridge clue
         # the bridge cannot execute is refused *here*, before any Activity or owner write --
@@ -10779,7 +11614,11 @@ class AutonomousLifeCycle:
             record["arrival_refused"] = "WORLD_POSITION_DOES_NOT_MATCH_TARGET"
             return record
         record["arrived"] = True
-        # Stage 2: real outdoor rain/drizzle exposure on arrived outdoor journey
+        # Stage 2: real outdoor rain/drizzle exposure from the walk that actually happened.
+        # Duration comes from the owner's own confirmed segment timing; a per-segment
+        # constant would invent time she did not spend.  A walk that ends indoors still
+        # happened outdoors: its outdoor legs are attributed to the last outdoor place on
+        # the route, so coming home in the rain wets the coat too.
         journey_duration = 0.0
         for d_key in ("elapsed_seconds", "duration_seconds", "travel_seconds", "total_seconds"):
             val = projection.get(d_key)
@@ -10792,26 +11631,100 @@ class AutonomousLifeCycle:
                 span = _seconds_between(started_ts, observed_at)
                 if span is not None and span > 0:
                     journey_duration = float(span)
-        if journey_duration <= 0.0:
+        day_root: Any = None
+        try:
+            day_root = self._resolve_cycle_day_root_zero_write()
+        except Exception:
+            day_root = None
+        outdoor_walk_seconds = 0.0
+        exposure_place = target
+        timed_rows = 0
+        try:
+            try:
+                from components.world.scripts import instance_paths as _ip  # type: ignore[no-redef]
+            except ImportError:
+                import instance_paths as _ip  # type: ignore[no-redef]
+            route = [str(item) for item in (projection.get("route") or [])]
+            origin_node = str(projection.get("origin_location_id") or "")
+            nodes = ([origin_node] if origin_node else []) + route
+            last_outdoor = ""
+            timed = [
+                row
+                for row in (projection.get("confirmed_segments") or [])
+                if isinstance(row, Mapping)
+                and not isinstance(row.get("elapsed_seconds"), bool)
+                and isinstance(row.get("elapsed_seconds"), (int, float))
+                and row.get("elapsed_seconds") > 0
+            ]
+            timed_rows = len(timed)
+            # 只有 owner 的已确认段才谈得上裁剪；注入的整段秒数保持旧语义。
+            floor_iso, identity_evidenced = (
+                _journey_exposure_floor_zero_write(day_root)
+                if timed_rows
+                else (None, True)
+            )
+            for row in timed:
+                index = row.get("index")
+                destination = str(row.get("destination_location_id") or "")
+                source_node = ""
+                if isinstance(index, int) and 0 <= index < len(nodes):
+                    source_node = nodes[index]
+                dest_outdoor = bool(
+                    destination
+                    and _ip.map_world_place_to_slices(destination).get("is_outdoor")
+                )
+                source_outdoor = bool(
+                    source_node
+                    and _ip.map_world_place_to_slices(source_node).get("is_outdoor")
+                )
+                if dest_outdoor:
+                    last_outdoor = destination
+                elif source_outdoor:
+                    last_outdoor = source_node
+                if not (dest_outdoor or source_outdoor):
+                    continue
+                if not identity_evidenced:
+                    # owner 说外套不在身上（或起雨时刻未知）：这次行走不是它的湿事实。
+                    continue
+                elapsed = float(row.get("elapsed_seconds"))
+                started_iso = row.get("started_at")
+                if floor_iso is not None and isinstance(started_iso, str):
+                    # 段起点早于"雨已开始且外套已穿上"的那截没有证据：只留重叠秒数。
+                    lead = _seconds_between(started_iso, floor_iso)
+                    if lead is not None and lead > 0:
+                        elapsed = max(0.0, elapsed - float(lead))
+                outdoor_walk_seconds += elapsed
+            if journey_duration <= 0.0 and timed_rows:
+                # 有已确认段就按它们的真实（已封顶、已裁剪）秒数，哪怕裁到 0；
+                # 不再回退到"每段 300 秒"的猜值。只有完全没有段时刻时才用旧兜底。
+                journey_duration = outdoor_walk_seconds
+            if outdoor_walk_seconds > 0.0 and not bool(
+                _ip.map_world_place_to_slices(target).get("is_outdoor")
+            ):
+                exposure_place = last_outdoor or target
+        except Exception:
+            pass
+        if journey_duration <= 0.0 and not timed_rows:
             segs = int(projection.get("segments_confirmed") or 1)
             journey_duration = float(max(300, 300 * max(1, segs)))
-        exp_op = (
-            f"outdoor_journey:{projection.get('journey_id') or target}:{observed_at}"
-            if projection.get("journey_id")
-            else f"outdoor_journey:{target}:{observed_at}"
-        )[:120]
+        exp_op = "outdoor_journey:%s:%s:%s" % (
+            projection.get("journey_id") or target,
+            int(projection.get("segments_confirmed") or 0),
+            int(outdoor_walk_seconds),
+        )
+        exp_op = exp_op[:120]
+        # 没有可归因的露天秒数（晚确认被裁剪、起雨在段外、外套不在身上）时，
+        # 不调用暴露入口：未知不是干事实，也不是湿事实。
+        exp_res = None
         hook = getattr(self, "_maybe_record_outdoor_weather_exposure", None)
-        exp_res = (
-            hook(
-                place_id=target,
+        if journey_duration > 0.0 and callable(hook):
+            exp_res = hook(
+                place_id=exposure_place,
                 duration_seconds=journey_duration,
                 observed_at=observed_at,
                 operation_key=exp_op,
                 details=projection,
             )
-            if callable(hook)
-            else None
-        )
         if exp_res is not None:
             record["outdoor_weather_exposure"] = exp_res
         activity_ref = self._foreground_activity_ref()
@@ -12765,6 +13678,18 @@ class AutonomousLifeCycle:
             try:
                 situation = self._round_situation
                 if isinstance(situation, Mapping) and situation:
+                    situation = dict(situation)
+                    # I-r2b position 2: the baseline the next round compares against must be the
+                    # fact this round's request *actually* carried (computed from its real candidate
+                    # view), not the pre-request projection.  Otherwise the first round a cue wins a
+                    # seat records "no resident" and the next identical round spends an extra
+                    # catch-up request just to re-learn it.  ``None`` (no request this round) keeps
+                    # the gate-time parts exactly as before.
+                    provided = self._round_provided_resident_facts
+                    if provided is not None:
+                        situation["world_residents"] = sorted(
+                            str(k) for k in provided
+                            if str(k).startswith("world_resident_"))
                     entry = self.reconsideration.record_situation(
                         parts=situation, outcome=outcome, at=at,
                         target_ref=(readiness.target_ref if readiness is not None else None),

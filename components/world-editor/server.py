@@ -179,6 +179,7 @@ def nyairo_trial_hour(data):
         hour=data.get("hour", 14),
         compare_package=data.get("compare_package"),
         seed_note_cn=data.get("seed_note_cn", "窗边晾着一张刚抄完的卡片"),
+        use_plan=data.get("use_plan"),
     )
 
 
@@ -364,6 +365,9 @@ class Handler(BaseHTTPRequestHandler):
         "/app.js": "app.js",
         "/style.css": "style.css",
         "/editor-state.mjs": "editor-state.mjs",
+        "/trial-comparison.mjs": "trial-comparison.mjs",
+        "/object-provenance.mjs": "object-provenance.mjs",
+        "/object-use-profile.mjs": "object-use-profile.mjs",
         "/layout.mjs": "layout.mjs",
         "/space.mjs": "space.mjs",
     }
@@ -485,6 +489,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200, nyairo_trial_hour(data))
                 if path == "/api/nyairo/provenance":
                     active_extra = (self.store.path.parent, getattr(self.server, "active_world_parent", None))
+                    if data.get("bound_instance") is True:
+                        binding = _provenance_binding(self.server)
+                        if binding is None:
+                            fail("这个编辑器尚未连接生活存档，请从当前角色的世界编辑入口打开。", "INSTANCE_UNBOUND", 409)
+                        if data.get("world_id") != binding["world_id"]:
+                            fail("当前方案不属于连接的生活世界，不能借用另一世界的物件记录。", "WORLD_MISMATCH", 409)
+                        data = {"instance_root": str(binding["root"]), "object_id": data.get("object_id")}
+                        active_extra = (*active_extra, binding["root"])
                     return self.send(200, nyairo_provenance(data, extra_roots=active_extra))
                 if path == "/api/nyairo/diff-merge":
                     active_extra = (self.store.path.parent, getattr(self.server, "active_world_parent", None))
@@ -504,6 +516,8 @@ class Handler(BaseHTTPRequestHandler):
                         "assets": ASSETS,
                         "recoveries": self.store.recoveries(),
                     }
+                    binding = _provenance_binding(self.server)
+                    payload_boot["provenance_binding"] = {"available": binding is not None, "world_id": binding["world_id"] if binding else None}
                     if active_info is not None:
                         payload_boot["active_world_dir"] = active_info["package_dir"]
                         payload_boot["active_world_id"] = active_info["world_id"]
@@ -615,7 +629,32 @@ def _resolve_active_world(server):
     return _read_active_world_beacon(getattr(server, "data_dir", None))
 
 
-def create_server(data_dir, port=0, example_file="cafe.nyairo-world.json", world_package_dir=None):
+def _provenance_binding(server):
+    """Explicit launcher binding only. Never infer a day-root from a package path."""
+    explicit = getattr(server, "instance_root", None)
+    if explicit is not None:
+        return {"root": explicit, "world_id": server.instance_world_id}
+    try:
+        beacon = Path(server.data_dir) / "active_world_beacon.json"
+        if beacon.is_symlink() or Path(server.data_dir).is_symlink():
+            return None
+        doc = json.loads(beacon.read_text(encoding="utf-8"))
+        raw = doc.get("instance_root")
+        active = _resolve_active_world(server)
+        if not isinstance(raw, str) or not raw.strip() or active is None:
+            return None
+        root = Path(raw).expanduser()
+        if not root.is_absolute() or root.is_symlink():
+            return None
+        declared_package = doc.get("active_world_dir") or doc.get("package_dir")
+        if not declared_package or Path(declared_package).resolve() != Path(active["package_dir"]).resolve():
+            return None
+        return {"root": root.resolve(), "world_id": active["package"]["meta"]["id"]}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def create_server(data_dir, port=0, example_file="cafe.nyairo-world.json", world_package_dir=None, instance_root=None):
     cafe_example = parse_json((ROOT / "examples" / example_file).read_bytes())
     resolved_data_dir = Path(data_dir)
     active_world = _load_active_world_package(world_package_dir)
@@ -641,6 +680,8 @@ def create_server(data_dir, port=0, example_file="cafe.nyairo-world.json", world
     server.data_dir = resolved_data_dir
     server.active_world = active_world
     server.active_world_parent = Path(active_world["package_dir"]).parent if active_world is not None else None
+    server.instance_root = Path(instance_root).expanduser().resolve() if instance_root is not None else None
+    server.instance_world_id = initial_example["meta"]["id"]
     return server
 
 
@@ -649,6 +690,7 @@ def main():
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--data-dir", type=Path, default=ROOT / "data")
     parser.add_argument("--world-package", type=Path, default=None, help="Active WorldGen package directory")
+    parser.add_argument("--instance-root", type=Path, default=None, help="Explicit lived instance for read-only builder inspection")
     parser.add_argument("--open", action="store_true", help="Open the editor in your browser")
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
@@ -656,7 +698,7 @@ def main():
     env_wp = os.environ.get("NYAIRO_EDITOR_WORLD_PACKAGE", "").strip()
     wp_dir = args.world_package if args.world_package is not None else (Path(env_wp) if env_wp else None)
     try:
-        server = create_server(args.data_dir.resolve(), args.port, world_package_dir=wp_dir)
+        server = create_server(args.data_dir.resolve(), args.port, world_package_dir=wp_dir, instance_root=args.instance_root)
     except OSError as e:
         print(f"Cannot start editor: {e}. Try another port with --port 8767.", file=sys.stderr)
         return 1

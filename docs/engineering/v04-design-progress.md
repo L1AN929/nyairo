@@ -168,12 +168,19 @@ Host/Origin/Sec-Fetch/CSRF/白名单/operation 记账。
 受影响旧组 140 例与 Supply 协议 31 例全绿；	ests/test_v04_private_projects_stage.py:472 既有
 陈旧期望仍红（未改文件中，非本段引入，保留不修）。
 
-未完成：手机界面（app.js）未接新路由、未做真实 Edge/CDP 点击，正常 Life 循环内的旧正文进入实际
-写作上下文（sentinel 进 actual model writing context）未实现。真实产品模型 calls 0，固定路由与
+未完成：手机界面（app.js）未接新路由、未做真实 Edge/CDP 点击。真实产品模型 calls 0，固定路由与
 新一轮共同额度留待父级核验后另开。前阶段自然共作未通过与三个旧 restart 红例的限制不变。
 详见[本阶段施工结果](v04-work-revisit-result.md)。
 
 父级 bounded review A–F 已修并定点反例：来源资格覆盖所有派生正文/比较/来源 note（源 tombstone 后扣留、sentinel 不出现、零写）、
 派生创建 key 含完整意图且 taken_at 取源版本 owner 时间（跨新 runtime/换时钟仍只建一件，异 purpose 409）、比较剥离标记后分判 body/header/hash、
 来源标记如实标为 SELF_DECLARED（未认证、不授权读）、既有红更正为本轮 22 项中 1 红且未做等价归因。实测：work-revisit 16 绿、受影响手机/共享实践 98 绿。
-手机界面、真实 Edge 点击、正常 Life 循环写作上下文、Life runtime 重启仍**未做**，模型 calls 0。
+手机界面与真实 Edge 点击仍**未做**，模型 calls 0。
+
+**2026-12-12 更正（本条原先写"正常 Life 循环写作上下文、Life runtime 重启未做"，已过期）**：
+紧邻上一版正文进实际写作请求（`earlier_versions`）与同实例两 PID Life runtime 重启，已由 2026-11-07 段接上，
+证据为 `tests/test_v04_work_revisit_runtime.py`；"她主动挑一个**不相邻**旧版本、选中后正文才进实际请求"
+（独立键 `selected_version`，写入仍是同一件作品的 CAS append）由 2026-12-12 段接上，见
+`.agents/notes/implemented/feature/2026-12-12-daily-selected-nonadjacent-work-version.md`。
+本轮 scoped 测试 11 项全绿；仍未做：手机界面屏、真实浏览器点击、真实产品模型 calls（仍为 0）、
+真实角色实例与真实模型选择（测试里的选择是受控选择器）。

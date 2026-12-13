@@ -64,6 +64,9 @@ SYSTEM_PROMPT = (
     "如果提示里给了 research_context，只用其中的来源正文与版本；不要编造没有列出的来源。\n"
     "如果提示里给了 practice_context，那是她自己写下的做法草案（instruction/scope/uncertainty）"
     "与回顾：只能作为写作参考，不能声称某条做法被执行过、不能被当成权限或稳定人格。\n"
+    "如果提示里给了 selected_version，那是她这次特意挑出来的一个**旧版本**（带 artifact_id、"
+    "version_id、version_number）：它只是接着写这篇手记时的参照，当前正文仍以 "
+    "tail_of_current_text 为准；不要照抄旧版本，也不要把旧版本当成现在的内容。\n"
     "如果这一页手记确实不需要再动，就回 no_change —— 不要为了有输出而硬加字。\n"
     "不要输出 JSON 之外的任何字符。"
 )
@@ -74,6 +77,40 @@ SYSTEM_PROMPT = (
 #: not what every version said.
 MAX_EARLIER_ENTRIES = 2
 MAX_EARLIER_CHARS = 600
+
+
+def _selected_version_view(context: Any) -> Optional[dict[str, Any]]:
+    """The one *deliberately chosen* older version, or ``None``.
+
+    It is kept apart from ``earlier_versions`` on purpose.  That half is the automatic "what did
+    this work say one version ago" context; this one is the version the round actually chose, and a
+    reader of the request must be able to tell them apart.  The caller read it from the owner
+    through the project service, so its ``artifact_id`` / ``version_id`` / ``version_number`` are
+    the owner's own identities and are reproduced here unchanged -- nothing is re-derived from the
+    excerpt text.  An excerpt that is missing, blank or not a string means the half is absent.
+    """
+    if not isinstance(context, Mapping):
+        return None
+    raw = context.get("selected_version")
+    if not isinstance(raw, Mapping):
+        return None
+    excerpt = raw.get("excerpt")
+    if not isinstance(excerpt, str) or not excerpt.strip():
+        return None
+    version_id = str(raw.get("version_id") or "")
+    if not version_id:
+        return None
+    view: dict[str, Any] = {
+        "artifact_id": str(raw.get("artifact_id") or ""),
+        "version_id": version_id,
+        "version_number": raw.get("version_number"),
+        "excerpt": excerpt[:MAX_EARLIER_CHARS],
+    }
+    if raw.get("head_version_id"):
+        view["head_version_id"] = str(raw.get("head_version_id"))
+    if raw.get("head_version_number") is not None:
+        view["head_version_number"] = raw.get("head_version_number")
+    return view
 
 
 def _work_context_view(context: Any) -> Optional[dict[str, Any]]:
@@ -224,6 +261,13 @@ class ModelContinuationWriter:
                 # excerpt the caller read through the owner's ``read_version`` and already passed
                 # through the source gate.  A blocked source means the caller sends nothing here.
                 payload["earlier_versions"] = earlier
+            selected = _selected_version_view(context)
+            if selected:
+                # v0.4 everyday work: the older version this round chose *on purpose*, labelled as an
+                # explicitly chosen historical source instead of being folded into the automatic half
+                # above.  The current text stays the head in ``tail_of_current_text`` -- this is
+                # context for continuing it, never a rollback and never a replacement.
+                payload["selected_version"] = selected
         return json.dumps(payload, ensure_ascii=False)
 
     #: The keys that mark a *typed* writing context.  A mapping carrying any of them has already
@@ -232,7 +276,7 @@ class ModelContinuationWriter:
     #: are the only keys present: a work-only payload used to arrive as
     #: ``research_context={"work_context": ...}``, which both dropped the work and mislabelled it.
     TYPED_CONTEXT_KEYS = ("research_context", "practice_context", "work_context",
-                          "earlier_versions")
+                          "earlier_versions", "selected_version")
 
     @staticmethod
     def _split_context(context: Any) -> tuple[Optional[dict[str, Any]], Optional[dict[str, Any]]]:

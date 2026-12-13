@@ -21,6 +21,9 @@
    - ``healthy -> prodrome -> acute_illness -> convalescence -> recovered -> healthy`` 多日曲线；
    - ``acute_illness`` 真实压低体力档位（``stamina_cap_band="low"``）、阻断剧烈外出与成年亲密，
      并同步更新 ``adult_intimacy`` 急性病痛硬拦截位；
+   - ``convalescence`` 仍处病程：按路线自身步行成本保留可达的短程轻活动，把需要明显
+     体力的长路线推迟；室内低负荷阅读、喝水、休息不受影响，愿望不删除，恢复后重新可选，
+     未走过的路不假装已去过；
    - 伴侣照料（``offer_sick_care``）温和加速恢复速率，严禁一秒满血（``instant_cure_forbidden: True``）。
 4. 现实桥梁统一 ``ExternalClaim`` 与反骚扰出站网关（Ch.09-11 + ADR-043 + Review §5.2/§5.9-5.10/§6.4）：
    - 外部输入一律标记 ``text_origin="untrusted_external_text"`` 并剥离恶意控制指令、封装于
@@ -96,6 +99,16 @@ except Exception:  # pragma: no cover - flat import fallback
     if str(_LIFE_SCRIPTS_DIR) not in sys.path:
         sys.path.insert(0, str(_LIFE_SCRIPTS_DIR))
     import state_tx_guard as _tx  # type: ignore[no-redef]
+
+try:
+    # The world's own single-trip reachability budget.  Recovery reuses that cost fact
+    # instead of inventing a second distance scale; absence degrades to "cannot judge".
+    from components.world.scripts import world_daily_opportunities as _daily_opportunities
+except Exception:  # pragma: no cover - direct script path fallback
+    try:
+        import world_daily_opportunities as _daily_opportunities  # type: ignore[no-redef]
+    except Exception:  # pragma: no cover
+        _daily_opportunities = None  # type: ignore[assignment]
 
 
 SCHEMA_VERSION = "v03.ecology.bridge.v1"
@@ -487,6 +500,15 @@ LOCAL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\-]{0,127}$")
 HHMM_RE = re.compile(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
 
 MAX_LEDGER_ENTRIES = 256
+#: Small, exact proof set for *unfinished* market hand-offs.  A row is written in
+#: the same commit as its real ``INDEPENDENT_PURCHASE_DEBIT`` -- but only when a
+#: matching pending market reservation already names this wallet operation key --
+#: and it is removed once the good is physically handed over.  It exists so the
+#: rolling ``ledger_entries`` window (256) can never erase the proof of a paid but
+#: not-yet-collected market good.  It is deliberately not a second ledger: no
+#: credit rows, no balance maths, no entry ever written without a real debit.
+MAX_MARKET_HANDOFF_CREDITS = 64
+MARKET_HANDOFF_BINDING_SCHEMA = "phone.market.handoff.v1"
 MAX_SAVINGS_GOALS = 32
 MAX_DELIBERATIONS = 64
 MAX_ESCROW_RECORDS = 64
@@ -706,6 +728,7 @@ def default_ecology_state() -> dict[str, Any]:
             "living_floor_cents": DEFAULT_LIVING_FLOOR_CENTS,
             "ledger_entries": [],
             "ledger_carry_cents": {},
+            "market_handoff_credits": {},
             "savings_goals": {},
             "budget_deliberations": [],
             "stipend_escrow": {},
@@ -778,6 +801,10 @@ def read_stored_ecology_zero_write(day_root: Path | str) -> tuple[dict[str, Any]
         if isinstance(merged.get("economy"), dict):
             eco = merged["economy"]
             eco.setdefault("item_gift_escrow", {})
+            if not isinstance(eco.get("market_handoff_credits"), dict):
+                # Older on-disk states simply have no unfinished hand-off proof;
+                # nothing is migrated, and an unknown/malformed value is dropped.
+                eco["market_handoff_credits"] = {}
             entries = eco.get("ledger_entries")
             if isinstance(entries, list) and len(entries) > MAX_LEDGER_ENTRIES:
                 _retain_ledger_window(eco, entries)
@@ -1308,6 +1335,97 @@ def _append_ledger_entry(eco: dict[str, Any], entry: dict[str, Any]) -> None:
     _retain_ledger_window(eco, [*(eco.get("ledger_entries") or []), entry])
 
 
+def _market_handoff_binding_zero_write(
+    day_root: Path | str, wallet_operation_key: Optional[str]
+) -> Optional[dict[str, Any]]:
+    """Read-only: the pending market reservation that armed this exact debit.
+
+    The reservation is written by ``market_handoff`` *before* the wallet is
+    touched and carries the wallet operation key.  Seeing it here lets the debit
+    commit leave a durable proof without inventing a second purchase path or
+    changing the public command contract.  Any unreadable/foreign file simply
+    means "not a market hand-off": the debit still happens, just without proof.
+    """
+
+    key = str(wallet_operation_key or "").strip()
+    if not key:
+        return None
+    path = Path(day_root) / "phone" / "market_handoffs.json"
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        raw = json.loads(path.read_text(encoding="utf8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, Mapping) or raw.get("schema") != MARKET_HANDOFF_BINDING_SCHEMA:
+        return None
+    claims = raw.get("claims")
+    if not isinstance(claims, Mapping):
+        return None
+    for claim_id, row in claims.items():
+        if not isinstance(row, Mapping):
+            continue
+        if str(row.get("status") or "") != "pending_payment":
+            continue
+        if str(row.get("wallet_operation_key") or "") != key:
+            continue
+        return {
+            "claim_id": str(claim_id),
+            "stall_code": str(row.get("stall_code") or ""),
+            "wish_id": str(row.get("wish_id") or ""),
+            "purchase_operation_key": str(row.get("purchase_operation_key") or ""),
+        }
+    return None
+
+
+def _record_market_handoff_credit(
+    eco: dict[str, Any],
+    *,
+    wallet_operation_key: str,
+    transaction_id: Optional[str],
+    amount_cents: int,
+    item_title: str,
+    occurred_at: str,
+    binding: Mapping[str, Any],
+) -> None:
+    """Pin one real debit as proof until its market hand-off is confirmed."""
+
+    key = str(wallet_operation_key or "").strip()
+    if not key:
+        return
+    credits = eco.get("market_handoff_credits")
+    if not isinstance(credits, dict):
+        credits = {}
+        eco["market_handoff_credits"] = credits
+    credits.pop(key, None)
+    credits[key] = {
+        "wallet_operation_key": key,
+        "transaction_id": str(transaction_id or ""),
+        "entry_kind": "INDEPENDENT_PURCHASE_DEBIT",
+        "direction": "DEBIT",
+        "amount_cents": int(amount_cents or 0),
+        "item_title": str(item_title or "")[:120],
+        "occurred_at": str(occurred_at or ""),
+        "claim_id": str(binding.get("claim_id") or ""),
+        "stall_code": str(binding.get("stall_code") or ""),
+        "wish_id": str(binding.get("wish_id") or ""),
+        "purchase_operation_key": str(binding.get("purchase_operation_key") or ""),
+    }
+    # Unfinished hand-offs are bounded by the market claim ledger (also 64); the
+    # oldest proof is dropped only if a caller somehow exceeds that bound.
+    while len(credits) > MAX_MARKET_HANDOFF_CREDITS:
+        credits.pop(next(iter(credits)), None)
+
+
+def _release_market_handoff_credit_in_place(
+    eco: dict[str, Any], wallet_operation_key: str
+) -> bool:
+    credits = eco.get("market_handoff_credits")
+    if not isinstance(credits, dict):
+        return False
+    return credits.pop(str(wallet_operation_key or "").strip(), None) is not None
+
+
 def _derive_economy_numbers(
     eco_state: Mapping[str, Any],
     upstream_wallet: Mapping[str, Any],
@@ -1352,6 +1470,29 @@ def _derive_economy_numbers(
     }
 
 
+def _outing_walk_seconds_limit(phase: str, capacity_index: float, blocks: bool) -> Optional[int]:
+    """One outing's total (round-trip) walking seconds the current body may spend.
+
+    Convalescence keeps *reachable short* outings instead of blocking every step out
+    the door: the ordinary single-trip reachability budget
+    (``world_daily_opportunities.MAX_WALK_SECONDS``) scaled by the body's own
+    ``capacity_index``.  This is a cost fact, never a place-name rule -- the same walk
+    cost decides the same way whether it ends at the corner or the riverside.  A route
+    longer than this is deferred and becomes selectable again once capacity recovers.
+
+    ``None`` means "no illness-based walk cap": either the phase does not block outings,
+    or the budget cannot be read.  Callers then fall back to the authoritative
+    ``strenuous_outing`` flag rather than guessing a grade.
+    """
+
+    if not blocks or phase != "convalescence":
+        return None
+    budget = getattr(_daily_opportunities, "MAX_WALK_SECONDS", None)
+    if isinstance(budget, bool) or not isinstance(budget, int) or budget <= 0:
+        return None
+    return int(round(budget * float(capacity_index)))
+
+
 def _capability_for_phase(phase: str, severity: float) -> dict[str, Any]:
     if phase == "acute_illness":
         return {
@@ -1361,15 +1502,24 @@ def _capability_for_phase(phase: str, severity: float) -> dict[str, Any]:
             "creative_block": True,
             "blocks_strenuous_outing": True,
             "blocks_adult_intimacy": True,
+            "outing_walk_seconds_limit": None,
         }
     if phase == "convalescence":
+        # 恢复期仍属于病程之内（Ch.05）：只保留可达的短程轻活动，需要明显体力的长路线
+        # 推迟到恢复后。分档只按已有行走成本（路线自身的步行秒数）与当前真实体力
+        # （capacity_index）比较，不按地名写“去公园必重/去门口必轻”的特例；无法算出
+        # 成本时由调用方回退到权威的 strenuous_outing 位，不编造等级。
+        capacity_index = round(max(0.45, 0.72 - 0.40 * severity), 2)
         return {
             "stamina_cap_band": "recovering",
-            "capacity_index": round(max(0.45, 0.72 - 0.40 * severity), 2),
+            "capacity_index": capacity_index,
             "candidate_cap": 8,
             "creative_block": False,
-            "blocks_strenuous_outing": bool(severity >= 0.22),
+            "blocks_strenuous_outing": True,
             "blocks_adult_intimacy": False,
+            "outing_walk_seconds_limit": _outing_walk_seconds_limit(
+                "convalescence", capacity_index, True
+            ),
         }
     if phase == "prodrome":
         return {
@@ -1379,6 +1529,7 @@ def _capability_for_phase(phase: str, severity: float) -> dict[str, Any]:
             "creative_block": False,
             "blocks_strenuous_outing": False,
             "blocks_adult_intimacy": False,
+            "outing_walk_seconds_limit": None,
         }
     if phase == "recovered":
         return {
@@ -1388,6 +1539,7 @@ def _capability_for_phase(phase: str, severity: float) -> dict[str, Any]:
             "creative_block": False,
             "blocks_strenuous_outing": False,
             "blocks_adult_intimacy": False,
+            "outing_walk_seconds_limit": None,
         }
     return {
         "stamina_cap_band": "full",
@@ -1396,6 +1548,7 @@ def _capability_for_phase(phase: str, severity: float) -> dict[str, Any]:
         "creative_block": False,
         "blocks_strenuous_outing": False,
         "blocks_adult_intimacy": False,
+        "outing_walk_seconds_limit": None,
     }
 
 
@@ -2917,6 +3070,20 @@ def _apply_v03_ecology_command_locked(
                 "mood_delta_forbidden": True,
             }
             _append_ledger_entry(eco, debit_entry)
+            # If (and only if) a market reservation named this exact wallet
+            # operation key before the debit, pin a small hand-off proof in the
+            # same state commit.  Ordinary purchases leave no extra row.
+            market_binding = _market_handoff_binding_zero_write(root_path, op_key)
+            if market_binding is not None:
+                _record_market_handoff_credit(
+                    eco,
+                    wallet_operation_key=str(op_key or ""),
+                    transaction_id=purchase_tx_id,
+                    amount_cents=price_cents,
+                    item_title=item_title,
+                    occurred_at=effective_now_iso,
+                    binding=market_binding,
+                )
 
         goal_id_ref = (
             _clean_id(payload["goal_id"], field="goal_id")
@@ -5195,6 +5362,45 @@ def deliberate_purchase(
     return apply_v03_ecology_command(day_root, body, actor_side="subject", now_iso=now_iso)
 
 
+def release_market_handoff_credit(
+    day_root: Path | str,
+    *,
+    wallet_operation_key: str,
+    now_iso: Optional[str] = None,
+) -> bool:
+    """Drop the pinned proof for one hand-off after the good was received.
+
+    Idempotent: returning ``False`` means there was no proof (an ordinary
+    purchase, an old claim, or this one was already released).  This never
+    touches ``ledger_entries``, balances, credits, or any public receipt.
+    """
+
+    key = str(wallet_operation_key or "").strip()
+    if not key:
+        return False
+    root_path = Path(day_root)
+    eco_path = ecology_state_path(root_path)
+    if (
+        (root_path.exists() and root_path.is_symlink())
+        or (eco_path.parent.exists() and eco_path.parent.is_symlink())
+        or eco_path.is_symlink()
+    ):
+        return False
+    with _tx.state_file_lock(eco_path):
+        state, state_reason = read_stored_ecology_zero_write(root_path)
+        if state_reason is not None:
+            return False
+        eco = state.get("economy")
+        if not isinstance(eco, dict):
+            return False
+        if not _release_market_handoff_credit_in_place(eco, key):
+            return False
+        state["revision"] = int(state.get("revision") or 0) + 1
+        state["updated_at"] = format_wall_iso(parse_iso_moment(now_iso))
+        _atomic_write_json(eco_path, state)
+    return True
+
+
 def offer_stipend(
     day_root: Path | str,
     *,
@@ -5861,6 +6067,7 @@ __all__ = [
     "read_stored_ecology_zero_write",
     "record_strain_or_rest",
     "redact_ecology_for_diagnostics",
+    "release_market_handoff_credit",
     "reset_outbound_unanswered_streak",
     "sanitize_untrusted_external_text",
     "set_savings_goal",

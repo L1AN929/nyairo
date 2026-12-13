@@ -61,7 +61,11 @@ def discover() -> list[Path]:
 #: pytest-style modules, routed explicitly by name.  Nothing else is routed by inspecting the
 #: unittest output: a ``Ran 0 tests`` line can also come from an import error, and treating it
 #: as "empty" would overwrite the real error with a pytest run.
-PYTEST_FILES = frozenset({"test_cognition_reliability.py"})
+PYTEST_FILES = frozenset({
+    "test_cognition_reliability.py",
+    "test_admin_world_edit_daily_context.py",
+    "test_v03_offline_recovery_context_projection.py",
+})
 
 
 def _run_unittest(path: Path) -> tuple[str, int, str]:

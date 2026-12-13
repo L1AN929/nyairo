@@ -1,0 +1,47 @@
+name: nyairo core CI
+
+on:
+  push:
+    branches: [main, master, 'release/1.1.1']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39
+      - name: Install Python 3.13 and frozen Hermes dependencies
+        run: uv sync --frozen --project vendor/hermes --python 3.13 --extra dev --extra messaging --extra web
+      - name: Run R1/R2 regressions and core memory/safety/life suites
+        env:
+          NYAIRO_F154_GAPS_ROOT: ${{ runner.temp }}/nyairo-f154-gaps
+          NYAIRO_FORGET_FIXTURE_ROOT: ${{ runner.temp }}/nyairo-forget-tests
+        run: |
+          set -e
+          export NYAIRO_F154_GAPS_ROOT="${RUNNER_TEMP:-/tmp}/nyairo-f154-gaps"
+          export NYAIRO_FORGET_FIXTURE_ROOT="${RUNNER_TEMP:-/tmp}/nyairo-forget-tests"
+          for t in \
+            tests/test_r1_r2_memory_and_hooks.py \
+            tests/test_r1_r2_life_budget_migration.py \
+            tests/test_desire_mainline_grounded_progress.py \
+            tests/test_v11_trust_and_injection.py \
+            tests/test_context_safety.py \
+            tests/test_v09_memory_recall_and_loop_fixes.py \
+            tests/test_v08_storefront_and_manifest_hygiene.py \
+            tests/test_bootstrap_installer.py \
+            tests/test_f154_final_gaps.py \
+            tests/test_forget_generation_barrier.py \
+            components/native/src/tests/test_m3.py; do
+            PYTHONPATH=.:components/native/src:components/native:components/native/adapters:vendor/hermes \
+              vendor/hermes/.venv/bin/python -B "$t"
+          done
+      - name: Check bootstrap.sh syntax and manifest integrity
+        run: |
+          bash -n scripts/bootstrap.sh
+          vendor/hermes/.venv/bin/python -B scripts/verify_manifest.py

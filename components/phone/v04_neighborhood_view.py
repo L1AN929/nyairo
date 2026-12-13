@@ -111,6 +111,8 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "target_place_id",
         "public_care_enabled",
         "water_amount",
+        "water_source_id",
+        "water_source",
         "note",
     }),
     "hang_or_collect_cloth": COMMON_COMMAND_FIELDS | frozenset({
@@ -151,6 +153,12 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "loan_hours",
         "extra_hours",
         "extension_hours",
+        "request_id",
+        "response",
+        "loan_id",
+        # Ch.42 §三: the container she really carried out; the hand-over puts the
+        # borrowed thing into *that* carrier, and never into a bag left at home.
+        "carrier_item_id",
         "reason",
         "note",
     }),
@@ -211,6 +219,21 @@ ACTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "outcome",
         "reason_cn",
         "change_note",
+        # Ch.40 §三/§四: a free counter offcut is a bounded in-person hand-over.
+        "material_id",
+        "carrier_item_id",
+        # Resident-requested work: one explicit answer, one immutable version
+        # reference per delivery, and the resident's own decision.  No body key
+        # is accepted here -- the display reads the artifact owner's version.
+        "request_id",
+        "response",
+        "response_note",
+        "delivery_id",
+        "artifact_id",
+        "version_id",
+        "version_number",
+        "decision",
+        "title_cn",
     }),
     "update_place_booklet": COMMON_COMMAND_FIELDS | frozenset({
         "operation",
@@ -293,9 +316,14 @@ def _error_response(
 
 
 def _scan_payload_keys_recursive(
-    node: Any, *, depth: int = 0
+    node: Any, *, depth: int = 0, allow_keys: frozenset[str] = frozenset()
 ) -> tuple[list[str], bool]:
-    """Scan nested structures for blank/non-string keys, excessive depth, or forbidden keys."""
+    """Scan nested structures for blank/non-string keys, excessive depth, or forbidden keys.
+
+    ``allow_keys`` is a narrow, action-scoped exemption: a work delivery needs the
+    immutable ``artifact_id`` reference the display later reads, while every other
+    surface keeps refusing that key outright.
+    """
     if depth > 6:
         return ["<max_depth_exceeded>"], False
     bad_keys: list[str] = []
@@ -310,15 +338,21 @@ def _scan_payload_keys_recursive(
                 mood_smuggle = True
                 bad_keys.append(raw_k)
                 continue
-            if raw_k in FORBIDDEN_FOREIGN_KEYS or low_k in FORBIDDEN_FOREIGN_KEYS:
+            if (
+                raw_k in FORBIDDEN_FOREIGN_KEYS or low_k in FORBIDDEN_FOREIGN_KEYS
+            ) and raw_k not in allow_keys and low_k not in allow_keys:
                 bad_keys.append(raw_k)
                 continue
-            sub_bad, sub_mood = _scan_payload_keys_recursive(raw_v, depth=depth + 1)
+            sub_bad, sub_mood = _scan_payload_keys_recursive(
+                raw_v, depth=depth + 1, allow_keys=allow_keys
+            )
             bad_keys.extend(sub_bad)
             mood_smuggle = mood_smuggle or sub_mood
     elif isinstance(node, (list, tuple)):
         for item in node:
-            sub_bad, sub_mood = _scan_payload_keys_recursive(item, depth=depth + 1)
+            sub_bad, sub_mood = _scan_payload_keys_recursive(
+                item, depth=depth + 1, allow_keys=allow_keys
+            )
             bad_keys.extend(sub_bad)
             mood_smuggle = mood_smuggle or sub_mood
     return bad_keys, mood_smuggle
@@ -379,7 +413,7 @@ def _compose_envelope(
     return envelope
 
 
-_NEIGHBORHOOD_PRESERVE_KEYS: frozenset[str] = frozenset({
+_NEIGHBORHOOD_PRESERVE_KEYS: frozenset = frozenset({
     "revision",
     "identity",
     "character",
@@ -400,10 +434,40 @@ _NEIGHBORHOOD_PRESERVE_KEYS: frozenset[str] = frozenset({
     "role",
     "resident_id",
     "resident_name",
+    "resident_name_cn",
     "shopkeeper_name",
     "schedule_rotation_hours",
     "schedule_offset_hours",
     "current_phase",
+    "box_id",
+    "location_id",
+    "v04_place_id",
+    "reachable_places",
+    "recipient_id",
+    "recipient_name_cn",
+    "source_ring",
+    "accepts_rings",
+    "capacity_slots",
+    "occupied_count",
+    "remaining_slots",
+    "is_full",
+    "after_hours_only",
+    "accessible_when_closed",
+    "recipient_available_now",
+    "dropoff_available_now",
+    "pending_count",
+    "received_count",
+    "resident_awareness_inferred",
+    "return_box_available",
+    "return_box_id",
+    "pending_in_return_box",
+    "shopkeeper_received",
+    "resident_received",
+    "receipt_state",
+    "return_receipt_kind",
+    "returned_at",
+    "received_at",
+    "received_from_return_box_id",
 })
 
 
@@ -418,7 +482,7 @@ def _apply_forget_barrier(
         return out
     fail_closed = bool(barrier.get("fail_closed"))
 
-    for list_key in ("public_notices", "place_booklets", "independent_residents"):
+    for list_key in ("public_notices", "place_booklets", "independent_residents", "return_boxes"):
         if isinstance(data.get(list_key), list):
             data[list_key] = _rlf.filter_collection_by_barrier(data[list_key], barrier)
 
@@ -434,6 +498,7 @@ def _apply_forget_barrier(
         "living_shopkeeper",
         "second_resident",
         "public_life",
+        "return_boxes",
     ):
         val = data.get(sub_key)
         if isinstance(val, list):
@@ -511,6 +576,10 @@ def _normalize_command_aliases(action: str, payload: Mapping[str, Any]) -> dict[
             out["target_place"] = out.pop("target_place_id")
         else:
             out.pop("target_place_id", None)
+        if "water_source_id" not in out and "water_source" in out:
+            out["water_source_id"] = out.pop("water_source")
+        else:
+            out.pop("water_source", None)
     elif action == "hang_or_collect_cloth":
         if "item_id" not in out and "cloth_id" in out:
             out["item_id"] = out.pop("cloth_id")
@@ -570,6 +639,252 @@ def _normalize_command_aliases(action: str, payload: Mapping[str, Any]) -> dict[
     return out
 
 
+# ---------------------------------------------------------------------------
+# Ch.42 physical loan hand-over: one authority for phone, daily chain & acts
+# ---------------------------------------------------------------------------
+
+#: The v0.8 matter ledger inside a day root.  Its presence is what tells this
+#: surface whether the instance owns a physical custody book at all.
+_MATTER_STATE_RELPATH: tuple[str, str] = ("world", "v08_matter_space.json")
+_SHARED_SHELF_RING = "shared_shelf"
+
+
+def _matter_module():
+    """The v0.8 matter engine, imported lazily: it is the owner of custody."""
+
+    from components.world.scripts import v08_universal_matter as matter
+
+    return matter
+
+
+def _matter_space_present(day_root: Path) -> bool:
+    """Does this instance own a physical matter ledger?
+
+    A root that never materialised the v0.8 space holds only the v0.4 lender
+    book.  There is then no second book to keep in step, so those instances keep
+    the historical v0.4 behaviour byte for byte (old saves stay usable).
+    """
+
+    try:
+        path = day_root.joinpath(*_MATTER_STATE_RELPATH)
+        return path.is_file() and not path.is_symlink()
+    except OSError:
+        return False
+
+
+def _shelf_item_label_zero_write(day_root: Path, item_id: str) -> str:
+    """The item's real name from the lender ledger, read without writing."""
+
+    try:
+        state, _exists = engine.load_state_readonly(day_root)
+        row = state["public_life"]["shared_shelf"]["items"].get(item_id)
+        if isinstance(row, Mapping):
+            label = row.get("name") or row.get("label")
+            if isinstance(label, str) and label.strip():
+                return label.strip()
+    except Exception:  # noqa: BLE001 - a missing ledger just means "no label yet"
+        pass
+    return item_id
+
+
+def _require_loan_place(
+    matter,
+    day_root: Path,
+    *,
+    which: str,
+    detail: str,
+    source_ring: str = _SHARED_SHELF_RING,
+) -> None:
+    """A hand-over happens where the lender really is, never at a distance."""
+
+    presence = matter.loan_handover_presence_zero_write(day_root, source_ring=source_ring)
+    place_ids = (
+        (presence["handover_place_id"],)
+        if which == "handover"
+        else tuple(presence["return_place_ids"])
+    )
+    if not presence.get("known"):
+        return
+    if presence.get("in_transit") or presence.get("place_id") not in place_ids:
+        raise engine.V04NeighborhoodError(
+            "NOT_AT_LENDER",
+            detail,
+            http_status=409,
+            extra={
+                "subject_place_id": presence.get("place_id"),
+                "required_place_ids": sorted(place_ids),
+                "in_transit": bool(presence.get("in_transit")),
+            },
+        )
+
+
+def _shared_shelf_handoff_envelope(
+    day_root: Path,
+    receipt: Mapping[str, Any],
+    *,
+    operation: str,
+    item_id: str,
+    now_iso: Optional[str],
+) -> tuple[int, dict[str, Any]]:
+    """Same request/reply shape as the plain command, now backed by real custody."""
+
+    projected = engine.project_v04_neighborhood(
+        day_root, has_subject_capability=True, now_iso=now_iso
+    )
+    shelf = (
+        projected.get("data", {}).get("public_life", {}).get("shared_shelf", {})
+        if isinstance(projected.get("data"), Mapping)
+        else {}
+    )
+    by_id = shelf.get("items_by_id") if isinstance(shelf, Mapping) else {}
+    row = by_id.get(item_id) if isinstance(by_id, Mapping) else {}
+    row = row if isinstance(row, Mapping) else {}
+    steps = receipt.get("step_results")
+    step_result = (
+        steps[0] if isinstance(steps, list) and steps and isinstance(steps[0], Mapping) else {}
+    )
+    if operation == "borrow":
+        result: dict[str, Any] = {
+            "operation": "borrow",
+            "item_id": item_id,
+            "holder": str(row.get("holder") or "subject"),
+            "due_at": row.get("due_at") or step_result.get("due_at"),
+            "affection_score_coupled": False,
+        }
+    else:
+        result = {
+            "operation": "return",
+            "item_id": item_id,
+            "status": str(row.get("status") or "on_shelf"),
+            "affection_score_coupled": False,
+        }
+    already_applied = bool(receipt.get("already_applied"))
+    status_label = "already_applied" if already_applied else "applied"
+    envelope = _compose_envelope(
+        projected,
+        status_label=status_label,
+        read_only=False,
+        extra_top={
+            "action": "shared_shelf_loan",
+            "actor_side": "subject",
+            "already_applied": already_applied,
+            "command_status": "DUPLICATE" if already_applied else "APPLIED",
+            "result": result,
+        },
+    )
+    return 200, envelope
+
+
+def _route_shared_shelf_handoff(
+    day_root: Path,
+    *,
+    action: str,
+    payload: Mapping[str, Any],
+    actor_side: str,
+    now_iso: Optional[str],
+) -> Optional[tuple[int, dict[str, Any]]]:
+    """Run one real borrow / return through the shared physical authority.
+
+    ``shared_shelf_loan`` used to rewrite the shelf ledger from wherever the
+    caller stood.  A borrow or a return is a hand-over, so on an instance that
+    owns a matter space this command now runs the very same primitives the daily
+    chain and ``compose_open_act`` use: it refuses from anywhere but the shelf,
+    puts what she borrows into a container she actually carried out (or her
+    hand), keeps exactly one home object per lender item, and hands it back only
+    at the shelf with the thing on her.
+
+    Returns ``None`` when the command is still a plain ledger move and must keep
+    its old behaviour: a partner's bookkeeping, a remote extension request, or a
+    root with no matter ledger at all.
+    """
+
+    if action != "shared_shelf_loan" or actor_side != "subject":
+        return None
+    operation = str(payload.get("operation") or "").strip().lower()
+    if operation not in ("borrow", "return"):
+        return None  # request/response stay remote; only acceptance changes the due date
+    item_id = str(payload.get("item_id") or "").strip()
+    if not item_id:
+        return None  # let the v0.4 gate answer with its own 404 / invalid-field
+    if not _matter_space_present(day_root):
+        return None
+    matter = _matter_module()
+    try:
+        if operation == "borrow":
+            _require_loan_place(
+                matter,
+                day_root,
+                which="handover",
+                detail="先走到街角共享架再借：借来的东西得当场交到手上",
+            )
+            label = _shelf_item_label_zero_write(day_root, item_id)
+            step: dict[str, Any] = {
+                "op": "BORROW_NEIGHBORHOOD_ITEM",
+                "source_ring": _SHARED_SHELF_RING,
+                "neighborhood_item_id": item_id,
+                "object_id": f"nb_{_SHARED_SHELF_RING}_{item_id}",
+            }
+            if payload.get("loan_hours") is not None:
+                step["loan_hours"] = payload["loan_hours"]
+            carrier_id = str(payload.get("carrier_item_id") or "").strip()
+            if carrier_id:
+                step["carry_carrier_id"] = carrier_id
+            if payload.get("expected_revision") is not None:
+                step["v04_expected_revision"] = payload["expected_revision"]
+            act_payload: dict[str, Any] = {
+                "intent_cn": f"在街角共享架把「{label}」借到手上",
+                "steps": [step],
+            }
+            if payload.get("operation_key") is not None:
+                act_payload["operation_key"] = payload["operation_key"]
+            receipt = matter.compose_open_act(
+                day_root, act_payload, actor_side="subject", now_iso=now_iso
+            )
+        else:
+            mirror = matter.read_loan_mirror_zero_write(
+                day_root, item_id=item_id, source_ring=_SHARED_SHELF_RING, live_only=False
+            )
+            _require_loan_place(
+                matter,
+                day_root,
+                which="return",
+                detail="先走到街角共享架再还：途中不能把借来的东西提前放回架上",
+            )
+            if mirror is None:
+                # A loan made before the custody mirror existed: the historical
+                # v0.4-only close still runs (below), idempotent on its own key,
+                # and nothing is swallowed -- she just has to be at the shelf.
+                return None
+            step = {"op": "RETURN_BORROWED_ITEM", "object_id": mirror["object_id"]}
+            if payload.get("expected_revision") is not None:
+                step["v04_expected_revision"] = payload["expected_revision"]
+            act_payload = {
+                "intent_cn": f"把借来的「{_shelf_item_label_zero_write(day_root, item_id)}」还回街角共享架",
+                "steps": [step],
+            }
+            if payload.get("operation_key") is not None:
+                act_payload["operation_key"] = payload["operation_key"]
+            receipt = matter.compose_open_act(
+                day_root, act_payload, actor_side="subject", now_iso=now_iso
+            )
+    except matter.V08MatterError as exc:
+        reason_code = exc.reason_code
+        status_code = int(exc.status_code)
+        detail = str(exc.message)
+        if operation == "return" and reason_code in ("OBJECT_NOT_FOUND", "NOT_A_LOAN_ITEM"):
+            # The home mirror already left custody: from the shelf's side this
+            # loan is simply closed, which is what the plain command says too.
+            reason_code = "ITEM_NOT_BORROWED"
+            status_code = 409
+            detail = f"Item {item_id!r} is not currently borrowed"
+        raise engine.V04NeighborhoodError(
+            reason_code, detail, http_status=status_code
+        ) from exc
+    return _shared_shelf_handoff_envelope(
+        day_root, receipt, operation=operation, item_id=item_id, now_iso=now_iso
+    )
+
+
 def mutate_v04_neighborhood_view(
     day_root: Path | str,
     payload: Mapping[str, Any],
@@ -586,7 +901,20 @@ def mutate_v04_neighborhood_view(
             extra={"invalid_fields": ["<root>"]},
         )
 
-    bad_nested, mood_smuggle = _scan_payload_keys_recursive(payload)
+    raw_action_hint = payload.get("action")
+    raw_service_hint = (
+        payload.get("service") if payload.get("service") is not None else payload.get("operation")
+    )
+    delivery_exempt = frozenset()
+    if (
+        raw_action_hint == "bookstore_service"
+        and isinstance(raw_service_hint, str)
+        and raw_service_hint.strip() == "deliver_requested_work"
+    ):
+        delivery_exempt = frozenset({"artifact_id"})
+    bad_nested, mood_smuggle = _scan_payload_keys_recursive(
+        payload, allow_keys=delivery_exempt
+    )
     if bad_nested:
         meta: dict[str, Any] = {"invalid_fields": sorted(set(bad_nested))}
         if mood_smuggle:
@@ -653,7 +981,17 @@ def mutate_v04_neighborhood_view(
             and payload.get("route_id") is None
             and payload.get("claim_cn") is None
         )
-        if not is_partner_coaster:
+        raw_service = (
+            payload.get("service") if payload.get("service") is not None else payload.get("operation")
+        )
+        # The resident -- never the maker -- decides whether a delivered version
+        # is adopted.  That one service is the partner's own counter action.
+        is_partner_delivery_decision = (
+            action == "bookstore_service"
+            and isinstance(raw_service, str)
+            and raw_service.strip() == "decide_requested_delivery"
+        )
+        if not is_partner_coaster and not is_partner_delivery_decision:
             return _error_response(
                 403,
                 "FORBIDDEN_ACTOR_SIDE",
@@ -672,6 +1010,19 @@ def mutate_v04_neighborhood_view(
 
     try:
         norm_payload = _normalize_command_aliases(action, payload)
+        if action == "shared_shelf_loan":
+            required_actor = {"request_extension": "subject", "respond_extension": "partner"}.get(str(norm_payload.get("operation") or ""))
+            if required_actor is not None and norm_actor != required_actor:
+                return _error_response(403, "FORBIDDEN_ACTOR_SIDE", detail="借用方只能申请延期，出借方才能明确回应")
+        handoff = _route_shared_shelf_handoff(
+            Path(day_root),
+            action=action,
+            payload=norm_payload,
+            actor_side=norm_actor,
+            now_iso=now_iso,
+        )
+        if handoff is not None:
+            return handoff
         status_label, action_result, projected = engine.apply_v04_neighborhood_command(
             Path(day_root),
             norm_payload,
