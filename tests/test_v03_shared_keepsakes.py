@@ -7,6 +7,7 @@ import json
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -468,6 +469,9 @@ class TestV03SharedKeepsakes(unittest.TestCase):
             srv_thread.start()
             try:
                 _write_profile(profile_root, day_root, port, cap_tok)
+                live_now = datetime.now(timezone(timedelta(hours=8))).replace(microsecond=0)
+                live_t0 = live_now.isoformat()
+                live_t1 = (live_now + timedelta(minutes=5)).isoformat()
 
                 # Partner offers gift via ecology
                 c_off, e_off = eco_view.mutate_v03_ecology_view(
@@ -481,7 +485,7 @@ class TestV03SharedKeepsakes(unittest.TestCase):
                         "operation_key": "pt-offer-1",
                     },
                     actor_side="partner",
-                    now_iso="2026-12-07T15:00:00+08:00",
+                    now_iso=live_t0,
                 )
                 self.assertEqual(c_off, 200)
                 gid = e_off["receipt"]["gift_id"]
@@ -535,7 +539,7 @@ class TestV03SharedKeepsakes(unittest.TestCase):
                         "operation_key": "pt-prop-1",
                     },
                     actor_side="partner",
-                    now_iso="2026-12-07T15:05:00+08:00",
+                    now_iso=live_t1,
                 )
                 self.assertEqual(c_pr, 200)
                 kid = e_pr["result"]["keepsake_id"]

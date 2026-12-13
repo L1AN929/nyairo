@@ -191,6 +191,14 @@ TERMINAL_COMMITMENT_STATES: frozenset[str] = (
     | PROPOSAL_TERMINAL_STATES
 )
 
+_TERMINAL_STATES_BY_KIND: dict[str, frozenset[str]] = {
+    "BOOK_OR_ITEM_RESERVATION": RESERVATION_TERMINAL_STATES,
+    "SCHEDULED_APPOINTMENT": APPOINTMENT_TERMINAL_STATES,
+    "INDEPENDENT_NPC_PLAN": PLAN_TERMINAL_STATES,
+    "REQUESTED_WORK_DELIVERY": REQUESTED_WORK_TERMINAL_STATES,
+    APPOINTMENT_PROPOSAL_KIND: PROPOSAL_TERMINAL_STATES,
+}
+
 RAIN_AND_SEVERE_WEATHERS: frozenset[str] = frozenset({
     "rain",
     "heavy_rain",
@@ -1310,7 +1318,12 @@ def _ensure_state_hydrated(state: dict[str, Any], day_root: Path | str, now_str:
 
 
 def _is_commitment_terminal(commitment: Mapping[str, Any]) -> bool:
-    return str(commitment.get("state") or "") in TERMINAL_COMMITMENT_STATES
+    state = str(commitment.get("state") or "")
+    kind = str(commitment.get("kind") or "")
+    by_kind = _TERMINAL_STATES_BY_KIND.get(kind)
+    if by_kind is not None:
+        return state in by_kind
+    return state in TERMINAL_COMMITMENT_STATES
 
 
 def _recompute_min_next_due_at(state: dict[str, Any]) -> Optional[str]:

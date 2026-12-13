@@ -888,7 +888,8 @@ class SevenDayOwnerTruthChainTest(unittest.TestCase):
         self.assertIn("plan:plan-hike", refs6)
         self.assertIn("book:tide_almanac_notes", refs6)
         self.assertIn("plant:mint-1", refs6)
-        self.assertIn("v04_public_notice:%s" % notice_id, refs6)
+        self.assertIn("v04_journey_go:street_corner", refs6)
+        self.assertNotIn("v04_public_notice:%s" % notice_id, refs6)
 
         adopted = _settle(root, _event_from(day6, "plan:plan-hike", decision_id="d6-plan"), DAY6)
         self.assertEqual(adopted["status"], "APPLIED", adopted)
@@ -901,10 +902,27 @@ class SevenDayOwnerTruthChainTest(unittest.TestCase):
         self.assertEqual(book["status"], "APPLIED", book)
         plant = _settle(root, _event_from(day6, "plant:mint-1", decision_id="d6-plant"), DAY6)
         self.assertEqual(plant["status"], "APPLIED", plant)
+        # 公告是钉在街角公告栏上的纸：先照既有 journey 真正走到街角再读取。
+        day6_at_board = (
+            datetime.fromisoformat(DAY6) + timedelta(minutes=20)
+        ).isoformat(timespec="seconds")
+        code, departure = mutate_v04_neighborhood_view(
+            root,
+            {"action": "start_journey", "target_place": "street_corner"},
+            actor_side="subject",
+            now_iso=DAY6,
+        )
+        self.assertEqual(code, 200, departure)
+        v04_engine.advance_v04_neighborhood_processes(root, now_iso=day6_at_board)
+        at_board = _v04_state(root)["journey"]
+        self.assertEqual(at_board["state"], "arrived")
+        self.assertEqual(at_board["current_place_id"], "street_corner")
+        day6_board = _collect(root, day6_at_board)
+        self.assertIn("v04_public_notice:%s" % notice_id, _source_refs(day6_board))
         notice = _settle(
             root,
-            _event_from(day6, "v04_public_notice:%s" % notice_id, decision_id="d6-notice"),
-            DAY6,
+            _event_from(day6_board, "v04_public_notice:%s" % notice_id, decision_id="d6-notice"),
+            day6_at_board,
         )
         self.assertEqual(notice["status"], "APPLIED", notice)
         self.assertTrue(_v04_state(root)["public_life"]["public_notices"][-1]["read_by_subject"])

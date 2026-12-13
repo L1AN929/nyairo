@@ -219,6 +219,11 @@ class FindMovedObjectTest(_FindMovedBase):
         before = self.collect()
         self.assertEqual(self.look_refs(before), [])
         for desc in self.descriptors(before):
+            if desc.get("source_ref") == "v08_freeform:open_act":
+                # Free-form inventory lists visible room objects (the box itself), never the obscured tie inside it.
+                self.assertNotIn(TIE_ID, json.dumps(desc, ensure_ascii=False, default=str))
+                self.assertNotIn(TIE_LABEL, json.dumps(desc, ensure_ascii=False, default=str))
+                continue
             self.assert_no_hint(desc)
 
         # 2. A real reach at the remembered spot comes up empty -- that miss is
@@ -239,6 +244,10 @@ class FindMovedObjectTest(_FindMovedBase):
         refs = self.look_refs(collected)
         self.assertTrue(refs, self.matter_refs(collected))
         for desc in self.descriptors(collected):
+            if desc.get("source_ref") == "v08_freeform:open_act":
+                self.assertNotIn(TIE_ID, json.dumps(desc, ensure_ascii=False, default=str))
+                self.assertNotIn(TIE_LABEL, json.dumps(desc, ensure_ascii=False, default=str))
+                continue
             self.assert_no_hint(desc)
 
         # 4. She really looks -- and the shut lid is a physical stop, not a

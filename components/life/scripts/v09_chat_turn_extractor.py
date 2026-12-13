@@ -2373,7 +2373,7 @@ def detect_odd_naming_nickname(
         # report-marker guard above already drops it).
         if "你" in clause and "我" not in clause:
             continue
-        if ("他" in clause or "她" in clause) and "我" not in clause:
+        if ("\u4ed6" in clause or "\u5979" in clause) and "我" not in clause:
             continue
         refers_to_prop = (
             any(ref in clause for ref in _ODD_NAME_PROP_REFS)

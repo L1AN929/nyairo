@@ -107,7 +107,7 @@ class OddNamesInChatTest(unittest.TestCase):
         self.assertEqual(code, 200, body)
         return body["data"]
 
-    def _game(self, *, subject: bool = False, now_iso: str | None = None) -> dict:
+    def _game(self, *, subject: bool = False, now_iso: str | None = "2026-12-10T10:09:00+08:00") -> dict:
         code, body = ep_view.read_v04_elastic_play_view(
             self.day_root, has_subject_capability=subject, now_iso=now_iso
         )

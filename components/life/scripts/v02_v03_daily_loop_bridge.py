@@ -2213,7 +2213,7 @@ def _collect_v04_neighborhood_candidates(
         live_mirrors = {}
 
     # Ch.39 §三 / Ch.42 §三：借、还都是「人走到交接点」才发生的物理动作。先按 journey
-    # 的真实状态判断她在哪儿：在途中（含停在路口）先不另发目的地候选，第 7 节负责把
+    # 的真实状态判断 TA 在哪儿：在途中（含停在路口）先不另发目的地候选，第 7 节负责把
     # 这一步走完；人在家就先发既有的 start_journey 出门，到了共享架才发借入。
     _journey_rec = state.get("journey") if isinstance(state.get("journey"), Mapping) else {}
     _j_state = str(_journey_rec.get("state") or "").strip().lower()
@@ -2224,7 +2224,7 @@ def _collect_v04_neighborhood_candidates(
     place_now = "" if journey_in_transit else (_j_place or "home")
     shelf_place_id = "street_corner"
     # Ch.39 §六 出门准备：借、还都是「人走到交接点」才发生的物理动作。随身容器不再是
-    # 硬编码的一只包，而是从真实 matter 里读出来——她在家、包也在家，出门才顺手带上；
+    # 硬编码的一只包，而是从真实 matter 里读出来——TA 在家、包也在家，出门才顺手带上；
     # 包不在家（留在别处）就绝不自动去拿。没有包也能出门（空手），借到的东西就用手拿着。
     matter_objects = (
         _mstate.get("matter_objects")
@@ -2388,7 +2388,7 @@ def _collect_v04_neighborhood_candidates(
             # 6a. 街角共享架上有没借出的真实物件、家里又没有同一件的活镜像时，
             #     由真实 shelf 状态零写入地推出一条"去借回来"的跑腿候选。交接点
             #     在共享架所在的街角：人在家就先走既有的 start_journey 出门，
-            #     到了街角才发借入（借来的东西当场进她随身的包，回家再放下）。
+            #     到了街角才发借入（借来的东西当场进 TA 随身的包，回家再放下）。
             #     绝不硬编码某一物件，也不把"账本已借"当成"已经带回家"。
             label = str(tool.get("name") or tool_id)
             if journey_in_transit:
@@ -2397,7 +2397,7 @@ def _collect_v04_neighborhood_candidates(
                 _append_journey_go(
                     shelf_place_id,
                     title=f"出门走到街角共享架，把{label}借回来",
-                    # 只在她确实把包带出门时才写进 carry：包留在家里就不顺手带，
+                    # 只在 TA 确实把包带出门时才写进 carry：包留在家里就不顺手带，
                     # 这一趟空手出门也完全合法（Ch.39 §六）。
                     carry=[home_bag_id] if home_bag_id else [],
                     basis="SHARED_SHELF_AWAITS_AT_STREET_CORNER",
@@ -2553,7 +2553,7 @@ def _collect_v04_neighborhood_candidates(
             extra={"v04_loan_kind": "bookstore", "via_return_box": not store_open},
         ))
 
-    # 6a''. 柜台预留：她在柜台把一册书留到约定时间、空手离店之后，只要书行上的
+    # 6a''. 柜台预留：TA 在柜台把一册书留到约定时间、空手离店之后，只要书行上的
     #       ``reservation_expires_at`` 还没到，日常候选里就有一条「回店取那册书」的
     #       机会；取不取都行，不回来也没有人追着要。判断只用记录里的书与时限，不按
     #       某个书名写剧情。店没开、人还在路上都不发借入：实物只在营业的柜台当面
@@ -2637,13 +2637,13 @@ def _collect_v04_neighborhood_candidates(
 
     # 6b. Ch.26 §七 / Ch.42 §五·§六：店主柜台上的真实动静，分两种日常选择。
     #
-    #     (a) 站在柜台（店在营业、journey 就是 ``at_place/arrived:bookstore``）时，她
+    #     (a) 站在柜台（店在营业、journey 就是 ``at_place/arrived:bookstore``）时，TA
     #         自己真实提过、还没在柜台问过的那条位置建议，各是一条「顺口问一句」的
     #         可选机会：问不问都行，不问什么都不写（采集本身零写），问了才走既有
     #         owner ``ask_card_spot`` 拿当下答复。候选绑定那条建议的真实
     #         ``suggestion_id``，店里另有一张卡也不会问错；未定与已定在标题、出现时机
     #         上一模一样，候选本身不泄露世界现在有没有结论；已经真的问过的那条不再
-    #         机械追问（想再问得她自己回到柜台发起，不设倒计时）。
+    #         机械追问（想再问得 TA 自己回到柜台发起，不设倒计时）。
     #     (b) 不在柜台：最多 1 条既有的「去店里看看」走动机会，只在有未核实的传闻或
     #         卡片建议时出现，同样不泄底；闭店时两种都不发。
     if store_open:
@@ -2758,9 +2758,9 @@ def _collect_v04_neighborhood_candidates(
                 extra={"shopkeeper_ref_id": shop_ref_id},
             ))
 
-    # 6b'. 居民提出的具体需求：店主把一件想做的东西说清楚了，接不接由她当场答。
+    # 6b'. 居民提出的具体需求：店主把一件想做的东西说清楚了，接不接由 TA 当场答。
     #      只把**明确接受**当作承诺；「只给个想法」和婉拒都不形成承诺、不进陈列。
-    #      应答与交付都只能在营业的柜台当面做，候选不替她答应，也不把请求正文
+    #      应答与交付都只能在营业的柜台当面做，候选不替 TA 答应，也不把请求正文
     #      当成已经到手的任务。已接受且在既有工作台里有一个可交付版本时，才给一条
     #      「把这一版交过去」的机会；版本引用取自工作台记录的 head，不复制正文。
     if store_open:
@@ -2902,7 +2902,7 @@ def _collect_v04_neighborhood_candidates(
                         ))
                         emitted += 1
         elif open_requests and not journey_in_transit:
-            # 不在柜台：只有一条「去店里当面听她说完」的走动机会，不替她答。
+            # 不在柜台：只有一条「去店里当面听店主说完」的走动机会，不替 TA 答。
             browse_id = sorted(books)[0] if books else "book_botanical_plates"
             src = "v04_resident_request:visit"
             rec = _make_personal_candidate(
@@ -2918,7 +2918,7 @@ def _collect_v04_neighborhood_candidates(
                 clue_domain="v04.neighborhood.resident_request",
                 action_family="visit_resident_request",
                 source_ref=src,
-                title="去旧书店柜台，听店主把她的请求说完",
+                title="去旧书店柜台，听店主把请求说完",
                 v04_action="bookstore_service",
                 v04_payload={"service": "browse_book", "book_id": browse_id},
                 v04_action_kind="VISIT_BOOKSTORE_FOR_RESIDENT_REQUEST",
@@ -3098,7 +3098,7 @@ def _collect_v04_neighborhood_candidates(
 
     # 8. 批次 E：公共告示阅读（未读且未过期；正文不提前泄露） --------------------------
     # Ch.39 §三 / §42：公告是钉在公告栏上的一张纸，不是广播。人在家读不到它，先要有
-    # 一次真实出行；走到公告栏所在的地点，才轮到她决定要不要看。公告栏是哪一处，
+    # 一次真实出行；走到公告栏所在的地点，才轮到 TA 决定要不要看。公告栏是哪一处，
     # 由世界自己的 places[*]["supports"] 声明，不硬编码街角、也不为某张纸开分支。
     notices = public.get("public_notices") if isinstance(public.get("public_notices"), list) else []
     board_places = sorted(
@@ -5386,11 +5386,11 @@ def _read_kitchen_pending_cleanup_zero_write(
 
 
 def _subject_is_home_zero_write(inst_root: Path) -> bool:
-    """她现在是不是在家（零写）。离家/在路上时家里水槽的事不该远程发生。"""
+    """TA 现在是不是在家（零写）。离家/在路上时家里水槽的事不该远程发生。"""
 
     state = _load_v04_neighborhood_state_zero_write(inst_root)
     if not isinstance(state, Mapping):
-        # 没有街区/行程纪录的纯 v03 实例：没有任何事实说她出去了。
+        # 没有街区/行程纪录的纯 v03 实例：没有任何事实说 TA 出去了。
         return True
     journey = state.get("journey") if isinstance(state.get("journey"), Mapping) else {}
     if not journey:
@@ -5438,7 +5438,7 @@ def _collect_v03_kitchen_cleanup_candidates_zero_write(
     约束（都是既有事实，不是新分数）：
 
     * 水槽为空 / 厨房文件不存在 -> ``[]``，什么都不初始化；
-    * 她不在家（在路上或在别处）-> ``[]``，不远程洗家里的碗；
+    * TA 不在家（在路上或在别处）-> ``[]``，不远程洗家里的碗；
     * 同一轮里别的 owner 已经点名同一件物件 -> 跳过，不重复提议、不混同身份；
     * 每个机会绑定**当轮那一件的 dish_id**，结算只洗这一件，剩下的照旧留在水槽；
     * 不做没有代价：``optional`` / ``zero_debt`` / 不扣饥饿不记失败。
@@ -6129,9 +6129,9 @@ def collect_v02_v03_loop_candidates(
                     },
                 ))
 
-    # 6b. 已付款、还在等她来拿的集市货物：只有她真的站在开着的街角集市、随身
+    # 6b. 已付款、还在等 TA 来拿的集市货物：只有 TA 真的站在开着的街角集市、随身
     #     容器又确实还有一个空位时，才作为一条普通可选动作出现。它不重记心愿、
-    #     不重新出价、不再扣款；领不领由她选择。执行那一刻会重新核对在场与收摊，
+    #     不重新出价、不再扣款；领不领由 TA 选择。执行那一刻会重新核对在场与收摊，
     #     所以这里只描述“现在做得到的事”，不承诺腾位置前一定拿得到。
     try:
         pickup_opportunities = market_handoff_view.read_market_pickup_opportunities(
@@ -18303,7 +18303,7 @@ def settle_v02_v03_round_consequences(
                 "slices_updated": [],
                 "llm_calls": 0,
             }
-        # 碗在家里，人得在家里：选完之后她出门了，这一件不该被远程洗掉。
+        # 碗在家里，人得在家里：选完之后 TA 出门了，这一件不该被远程洗掉。
         # 什么都不写，回家后同一个 Decision 还能照常结算。
         if not _subject_is_home_zero_write(inst_root):
             return {
@@ -18345,7 +18345,7 @@ def settle_v02_v03_round_consequences(
                 reason_code = str(
                     (err or {}).get("reason_code") or (err or {}).get("code") or reason_code
                 )
-            # 水槽里已经没有这几件了：她已经洗过/别人洗过/东西不在那儿——什么都不写。
+            # 水槽里已经没有这几件了：TA 已经洗过/别人洗过/东西不在那儿——什么都不写。
             return {
                 "ok": reason_code == "DISHES_NOT_IN_SINK",
                 "settled": False,

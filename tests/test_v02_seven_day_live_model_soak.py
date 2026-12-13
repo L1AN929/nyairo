@@ -1252,11 +1252,11 @@ class TestV02SevenDayLiveModelSoak(unittest.TestCase):
             # - 用 Python zlib 构造真实双色 PNG 字节落入相册，做真像素提取色板并应用到作品；
             # - 经真实 127.0.0.1 OpenAI /v1/chat/completions 往返获取决策与 tool_calls。
             # =================================================================
-            for idx, (ts, tea, options) in enumerate((
-                ("2026-10-31T08:30:00+08:00", "茉莉银针", ["茉莉银针", "冷泡煎茶"]),
-                ("2026-10-31T09:30:00+08:00", "炭焙乌龙", ["炭焙乌龙", "冷泡煎茶"]),
-                ("2026-11-01T09:30:00+08:00", "炭焙乌龙", ["炭焙乌龙", "茉莉银针"]),
-                ("2026-11-01T14:20:00+08:00", "炭焙乌龙", ["炭焙乌龙", "茉莉银针", "冷泡煎茶"]),
+            for idx, (ts, tea, options, sctx) in enumerate((
+                ("2026-10-31T08:30:00+08:00", "茉莉银针", ["茉莉银针", "冷泡煎茶"], "alone"),
+                ("2026-10-31T09:30:00+08:00", "炭焙乌龙", ["炭焙乌龙", "冷泡煎茶"], "alone"),
+                ("2026-11-01T09:30:00+08:00", "炭焙乌龙", ["炭焙乌龙", "茉莉银针"], "with_partner"),
+                ("2026-11-01T14:20:00+08:00", "炭焙乌龙", ["炭焙乌龙", "茉莉银针", "冷泡煎茶"], "alone"),
             ), start=1):
                 c_ep, b_ep = ad_view.mutate_v02_agency_depth_view(
                     self.day_root,
@@ -1266,6 +1266,7 @@ class TestV02SevenDayLiveModelSoak(unittest.TestCase):
                         "chosen": tea,
                         "options": options,
                         "choice_mode": "spontaneous",
+                        "social_context": sctx,
                         "forgone_cost": "放下今天试新绿茶的机会",
                         "shared": True,
                         "operation_key": f"d1_spont_tea_{idx}",
@@ -1274,6 +1275,24 @@ class TestV02SevenDayLiveModelSoak(unittest.TestCase):
                     now_iso=ts,
                 )
                 self.assertEqual(c_ep, 200)
+                if tea == "炭焙乌龙":
+                    ep_id = b_ep["choice_episodes"][0]["episode_id"]
+                    c_out, b_ep = ad_view.mutate_v02_agency_depth_view(
+                        self.day_root,
+                        {
+                            "action": "record_choice_outcome",
+                            "episode_id": ep_id,
+                            "expected_outcome_revision": 0,
+                            "assessment": "positive",
+                            "summary_cn": "喝下来茶香回甘很稳，正好合口味",
+                            "feedback_stage": "before_feedback",
+                            "shared": True,
+                            "operation_key": f"d1_spont_tea_outcome_{idx}",
+                        },
+                        actor_side="subject",
+                        now_iso=ts,
+                    )
+                    self.assertEqual(c_out, 200)
             self.assertEqual(b_ep["preferences"][0]["status"], "SUPPORTED")
 
             # 对照：被迫单选绝不升格 SUPPORTED

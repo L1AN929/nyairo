@@ -740,7 +740,7 @@ class TestW61LivedContextBridgeProjectionPrivacyAndBudgets(_W61TempTestCase):
                 {"step_note_cn": "进入第二幕"},
                 {"rivalry_stance": "craft_challenge"},
                 {"step_note_cn": "进入第三幕"},
-                {"recovery_action": "breakthrough"},
+                {"recovery_action": "breakthrough", "crumpled_sheets_added": 1},
                 {"territory_mode": "invited_peek"},
                 {"territory_mode": "shared_open"},
                 {"twist_resolution": "稳住书脊"},
@@ -899,7 +899,7 @@ class TestW61ChatTurnExtractorDesireInterventions(_W61TempTestCase):
                 {"step_note_cn": "进入第二幕"},
                 {"rivalry_stance": "craft_challenge"},
                 {"step_note_cn": "进入第三幕"},
-                {"recovery_action": "breakthrough"},
+                {"recovery_action": "breakthrough", "crumpled_sheets_added": 1},
                 {"territory_mode": "invited_peek"},
                 {"territory_mode": "shared_open"},
                 {"twist_resolution": "稳住书脊"},
@@ -1144,7 +1144,7 @@ class TestW61NyairoDayOptInTickAndWorldDirectorHandoff(_W61TempTestCase):
         v06_ml.advance_desire_arc_step(root, step_note_cn="进入第二幕", now_iso="2026-11-27T10:30:00+08:00")
         v06_ml.advance_desire_arc_step(root, rivalry_stance="craft_challenge", now_iso="2026-11-27T11:00:00+08:00")
         v06_ml.advance_desire_arc_step(root, step_note_cn="进入第三幕", now_iso="2026-11-27T11:30:00+08:00")
-        v06_ml.advance_desire_arc_step(root, recovery_action="breakthrough", now_iso="2026-11-27T12:00:00+08:00")
+        v06_ml.advance_desire_arc_step(root, recovery_action="breakthrough", crumpled_sheets_added=1, now_iso="2026-11-27T12:00:00+08:00")
 
         # Ensure weather is clear on world director sheet; private_nook suppresses secret_grove_glint until invited_peek
         wd_clear = json.loads((root / "world" / "v05_world_director.json").read_text(encoding="utf-8"))

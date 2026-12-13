@@ -1190,6 +1190,14 @@ def _align_shared_loan_metadata_zero_write(root: Path | str, state: dict[str, An
     Old snapshots without a negotiated request keep their historical metadata.
     """
 
+    has_shared_loan = any(
+        _is_active(obj)
+        and isinstance(obj.get("loan_meta"), dict)
+        and obj["loan_meta"].get("source_ring") == "shared_shelf"
+        for obj in (state.get("matter_objects") or {}).values()
+    )
+    if not has_shared_loan:
+        return
     module = _neighborhood()
     if not module or not module.state_file_path(root).is_file():
         return
@@ -1501,6 +1509,14 @@ def _object_obscured_by_container(
         return False
     if str(obj.get("placement_relation") or "") in _OPEN_SIDED_RELATIONS:
         return False
+    if (
+        str(obj.get("placement_relation") or "") == "tucked_in"
+        and str(obj.get("posture_tag") or "") == "half_showing"
+    ):
+        parent_id = str(obj.get("parent_id") or "")
+        parent = objects.get(parent_id) if parent_id else None
+        if isinstance(parent, Mapping) and not _is_sealed_from_subject(parent):
+            return _object_obscured_by_container(objects, parent_id, _depth=_depth + 1)
     parent_id = str(obj.get("parent_id") or "")
     parent = objects.get(parent_id) if parent_id else None
     if not isinstance(parent, Mapping):
@@ -5467,7 +5483,9 @@ def read_matter_space_view(
         "schema": VIEW_SCHEMA,
         "actor_side": actor_side,
         "generated_at": now_text,
-        "revision": int(live_state.get("revision") or 0),
+        "revision": int(
+            live_state.get("subject_view_revision" if subject_view else "revision") or 0
+        ),
         "subject_view_revision": int(live_state.get("subject_view_revision") or 0),
         "zones": zones_out,
         "objects": objects_out,
@@ -10947,6 +10965,13 @@ def _is_stowable_object(obj: Mapping[str, Any]) -> bool:
     if str(obj.get("item_kind") or "") == "vessel":
         return False
     if obj.get("held_by") not in (None, "", "subject"):
+        return False
+    capabilities = (obj.get("use_profile") or {}).get("capabilities") or []
+    if capabilities and not any(
+        "subject" in (cap.get("allowed_actors") or ["subject"])
+        for cap in capabilities
+        if isinstance(cap, Mapping)
+    ):
         return False
     return True
 

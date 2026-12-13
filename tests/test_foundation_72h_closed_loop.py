@@ -765,6 +765,33 @@ class TestFoundation72HourClosedLoop(unittest.TestCase):
         )
         self.assertEqual(st_jny, "applied")
 
+        # Complete return home along the real v0.4 journey before home coat-care ticks
+        v04_nb.advance_v04_neighborhood_processes(
+            inst_root, now_iso=f"{DAY1}T14:40:00+08:00"
+        )
+        st_ret, _, _ = v04_nb.apply_v04_neighborhood_command(
+            inst_root,
+            {
+                "action": "start_journey",
+                "target_place": "home",
+                "operation_key": "op_72h_d1_rain_ret_home",
+            },
+            actor_side="subject",
+            now_iso=f"{DAY1}T14:40:00+08:00",
+        )
+        self.assertEqual(st_ret, "applied")
+        v04_nb.advance_v04_neighborhood_processes(
+            inst_root, now_iso=f"{DAY1}T15:10:00+08:00"
+        )
+        proj_home = v04_nb.project_v04_neighborhood(
+            inst_root, now_iso=f"{DAY1}T15:10:00+08:00"
+        )
+        self.assertEqual(
+            proj_home["data"]["journey"]["current_place_id"],
+            "home",
+            proj_home["data"]["journey"],
+        )
+
         # Return home with damp outerwear unchanged + elevated fatigue; advance through neglect strain ticks
         ws_home = json.loads(paths.world_state_json.read_text(encoding="utf-8"))
         ws_home["location"] = {"place_id": "home", "area_id": "bedroom"}

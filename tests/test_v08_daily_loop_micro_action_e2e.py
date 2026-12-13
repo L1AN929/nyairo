@@ -308,6 +308,14 @@ class _FakePort:
         self.foreground = None
         return SimpleNamespace(idempotent_replay=False)
 
+    def block_activity(self, activity_id: str, **kwargs: Any) -> SimpleNamespace:
+        call = {"activity_id": activity_id, **dict(kwargs)}
+        self.calls.append(call)
+        self.record["status"] = "BLOCKED_BY_CONDITION"
+        self.record["revision"] = int(self.record["revision"]) + 1
+        self.foreground = None
+        return SimpleNamespace(idempotent_replay=False)
+
 
 class _FakeReader:
     def __init__(self, port: _FakePort) -> None:
@@ -321,6 +329,7 @@ class _FakeRuntime:
     def __init__(self, port: _FakePort) -> None:
         self.port = port
         self.ag2_activity_command_port = port
+        self.activity_outcome = port
         self.activity_read = _FakeReader(port)
 
     def canonical_state(self) -> dict[str, Any]:
@@ -427,15 +436,14 @@ class UnmappedClueRefusalTest(_RefusalBase):
         for phrase in FAKE_SUCCESS_PHRASES:
             self.assertNotIn(phrase, blob)
 
-        # LR-2 ABANDON was really asked for, with the existing vocabulary.
+        # LR-2 BLOCK (S09) was really asked for, retaining checkpoint without faking completion.
         self.assertEqual(len(port.calls), 1)
         call = port.calls[0]
         self.assertEqual(call["activity_id"], "act-v02v03-1")
         self.assertEqual(call["expected_revision"], 7)
-        self.assertEqual(call["reason_code"], "SPONTANEOUS_RECONSIDERATION")
-        self.assertTrue(call["source_refs"])
-        self.assertTrue(all(":" in str(ref) for ref in call["source_refs"]))
-        self.assertEqual(port.record["status"], "ABANDONED")
+        self.assertEqual(call["blocked_reason_code"], "UNMAPPED_BRIDGE_CLUE")
+        self.assertTrue(call["blocked_on_ref"])
+        self.assertEqual(port.record["status"], "BLOCKED_BY_CONDITION")
         self.assertIsNone(port.foreground)
         # ``status()["current_activity_ref"]`` is this same canonical pointer: it is free.
         self.assertIsNone(cycle._foreground_activity_ref())

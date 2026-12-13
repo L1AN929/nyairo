@@ -597,7 +597,8 @@ class EpisodeFixture(unittest.TestCase):
         # 4) Remove this run's exact root.  An explicitly emptied ``_temp_dirs`` is the
         #    existing "retain the evidence" hand-off; honour it and stop here.
         temp_dirs = getattr(base, "_temp_dirs", None) if base is not None else None
-        explicit_retain = bool(self._base_ready and isinstance(temp_dirs, list)
+        explicit_retain = bool(getattr(self, "_base_ready", False)
+                               and isinstance(temp_dirs, list)
                                and not temp_dirs)
         if not explicit_retain:
             for path in list(temp_dirs or []):

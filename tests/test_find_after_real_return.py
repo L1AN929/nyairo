@@ -333,6 +333,11 @@ class RealReturnFindTest(_RealReturnBase):
         home_collected = self.collect(now=T_REACH_A)
         self.assertTrue(self.look_refs(home_collected), self.descriptors(home_collected))
         for desc in self.descriptors(home_collected):
+            if desc.get("source_ref") == "v08_freeform:open_act":
+                # Generic room inventory lists visible areas (like home_staging_corner), never the missing pen itself.
+                self.assertNotIn(PEN_ID, json.dumps(desc, ensure_ascii=False, default=str))
+                self.assertNotIn(PEN_LABEL, json.dumps(desc, ensure_ascii=False, default=str))
+                continue
             self.assert_no_hint(desc)
 
         # 11. She really looks while home: now B is observed and belief updates.

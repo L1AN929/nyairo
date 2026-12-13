@@ -8054,7 +8054,7 @@ def _handle_bookstore_service(
         request["updated_at"] = now_str
         request_title = str(request.get("title_cn") or rid)
         note_by_response = {
-            "accept": f"在柜台答应了替她做《{request_title}》",
+            "accept": f"在柜台答应了替店主做《{request_title}》",
             "idea_only": f"跟店主说《{request_title}》先只是个想法，还没答应做",
             "decline": f"在柜台婉拒了《{request_title}》这个请求",
         }
@@ -8163,7 +8163,7 @@ def _handle_bookstore_service(
             life,
             kind="deliver_requested_work",
             ref_id=delivery_id,
-            note_cn=f"把《{title_cn}》的一份版本交到店主手上，等她看过再说",
+            note_cn=f"把《{title_cn}》的一份版本交到店主手上，等店主看过再说",
             at_iso=now_str,
         )
         return {

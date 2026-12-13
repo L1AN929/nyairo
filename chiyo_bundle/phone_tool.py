@@ -2261,7 +2261,7 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
             "save_personal_routine": ["title_cn", "steps"],
             "run_personal_routine": ["routine_id"],
             "retire_personal_routine": ["routine_id"],
-            "compose_open_act": ["intent_cn", "steps", "expected_revision", "stop_after_step", "keep_remaining", "share_progress"],
+            "compose_open_act": ["intent_cn", "steps"],
             "resume_open_act": ["continuation_id", "expected_continuation_revision", "stop_after_step"],
             "abandon_open_act": ["continuation_id", "expected_continuation_revision"],
             # 借来的东西到期前想多留几天：只顺延归还时间，不牵连好感或关系分。
@@ -2303,7 +2303,7 @@ _SURFACE_SUPPORTED_HINTS: dict[str, dict[str, Any]] = {
             "ARRANGE_OBJECTS", "NOTE_ASSOCIATION", "USE_OBJECT", "TRANSFER_RESOURCE",
         ],
         "notes_cn": (
-            "compose_open_act 可显式 keep_remaining=true 保存暂停后的剩余步骤，默认私人；share_progress=true 只分享进度摘要。"
+            "compose_open_act 可显式 keep_remaining=true 保存暂停后的剩余步骤，默认私人；share_progress=true 只分享进度摘要，可选 expected_revision / stop_after_step。"
             "断点仅用于本地物件原语；借还和公告投递另有账本，须单独执行，不混入保留计划。"
             "从 open_act_continuations 读取当前版本后，可 resume_open_act 仅续做剩余部分，或 abandon_open_act 放下；不会撤销实物，也不必强行完成。"
             "compose_open_act 的 steps[].op 除原有 7 个通用原语外，现在也支持 "

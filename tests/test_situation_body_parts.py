@@ -62,6 +62,10 @@ class _FakeCycle:
         self.private_material_situation = lambda *a, **k: None
         self.last_world_observation = {}
         self.last_world_opportunities = []
+        self.world_observation_facts = lambda: {}
+        self.resident_availability_facts = lambda: {}
+        self.local_surface_parts = lambda: []
+        self.last_v02_v03_collected = None
         self._round_future_items = []
         self._round_project_options = []
         self._round_reserved_options = []

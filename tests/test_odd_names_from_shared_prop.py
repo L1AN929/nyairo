@@ -101,9 +101,9 @@ class OddNamesFromSharedPropTest(unittest.TestCase):
             self.day_root, payload, actor_side=actor_side, now_iso=now_iso
         )
 
-    def _read(self, *, subject: bool = False):
+    def _read(self, *, subject: bool = False, now_iso: str = "2026-12-10T10:05:00+08:00"):
         code, body = ep_view.read_v04_elastic_play_view(
-            self.day_root, has_subject_capability=subject
+            self.day_root, has_subject_capability=subject, now_iso=now_iso
         )
         self.assertEqual(code, 200)
         return body["data"]
@@ -408,7 +408,7 @@ class OddNamesFromSharedPropTest(unittest.TestCase):
         self.assertEqual(tick["status"], "advanced")
         self.assertIn("expire_game", tick["steps"])
         self.assertEqual(tick["llm_calls"], 0)
-        data = self._read(subject=True)
+        data = self._read(subject=True, now_iso="2026-12-10T10:20:00+08:00")
         self.assertIs(data["temporary_game"]["active"], False)
         self.assertEqual(data["temporary_game"]["next_actor"], "")
         self.assertEqual(data["temporary_game"]["nicknames"], ["白胖船长"])
