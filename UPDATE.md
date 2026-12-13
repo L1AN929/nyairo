@@ -4,21 +4,21 @@ Windows 原生桌面端用户可在应用内「设置 → 更新」检查并一�
 
 Windows 桌面端从官网读取 `latest.json` 和 `latest.json.sig`，使用内置 Ed25519 公钥验证清单，并在私有暂存目录核对大小与 SHA-256；Linux / WSL 端 `nyairo update` 与 `install.sh` 同样先核对 `.sha256.sig` Ed25519 发布签名再下载压缩包。
 
-## 本次预发布版本 v1.1.1
+## 当前稳定版本 v1.1.2
 
-`v1.1.1` 延续虚拟世界与日常生活方向。Windows 桌面安装器为 `nyairo-1.1.1-setup.exe`，Linux / WSL 后端发行包为 `nyairo-v1.1.1.zip`（附 `.sha256` 与 `.sha256.sig`）。详细更新内容以本版 GitHub Release 说明为准。
+`v1.1.2` 正式收拢「街区日常与活动接续」体验，并修复了 `v1.1.1` 预发布测试中暴露的 72 小时日常连续性、街区店主卡片交付、旅行箱迁移后读取和物件遮挡一致性等问题。Windows 桌面安装器为 `nyairo-1.1.2-setup.exe`，Linux / WSL 后端发行包为 `nyairo-v1.1.2.zip`（附 `.sha256` 与 `.sha256.sig`）。详细更新内容以官网更新说明及本版 GitHub Release 为准。
 
-升级前先退出聊天、消息网关和附加服务：Windows 桌面端用户请使用「本地完整快照备份（`.tar.gz`）」或备份 WSL 内的实际 `chat_profile`（默认 `~/.nyairo-rc1`）与 `day_root`（默认 `~/.nyairo-day`）目录；命令行用户备份原有 `~/.nyairo` 个人目录。注意 `.nyairo-suitcase.zip` 旅行箱仅含脱敏选择性切片与 `SOUL.md`，不包含完整聊天数据库与 Native M0 原始记忆库，不能替代完整快照备份。已登记的 Linux / WSL 用户可运行下面的命令。
+升级前先退出聊天、消息网关和附加服务：Windows 桌面端用户请使用「本地完整快照备份（`.tar.gz`）」或备份 WSL 内的实际 `chat_profile`（默认 `~/.nyairo-rc1`）与 `day_root`（默认 `~/.nyairo-day`）目录；命令行用户备份原有 `~/.nyairo` 个人目录。注意 `.nyairo-suitcase.zip` 旅行箱仅含脱敏选择性切片与 `SOUL.md`，不包含完整聊天数据库与 Native M0 原始记忆库，不能替代完整快照备份。已登记的 Linux / WSL 用户可运行下面的命令：
 
 ```bash
-~/.local/bin/nyairo update --version v1.1.1
+~/.local/bin/nyairo update
 ```
 
-Windows 用户请通过 GitHub 手动下载并安装 [v1.1.1 桌面客户端](https://github.com/L1AN929/nyairo/releases/download/v1.1.1/nyairo-1.1.1-setup.exe)，核对同一 Release 中的 `.sha256` 校验文件，再确认设置中的运行程序目录指向已升级后端、个人存档目录仍指向原存档。后端需要手动迁移时，沿用下方迁移流程并将 `NEW` 和 ZIP 文件名设为 `v1.1.1`。
+Windows 用户可在应用内「设置 → 更新」直接检查并升级，也可从 [nyairo.com](https://nyairo.com/) 或 [GitHub Releases v1.1.2](https://github.com/L1AN929/nyairo/releases/download/v1.1.2/nyairo-1.1.2-setup.exe) 下载 `nyairo-1.1.2-setup.exe` 覆盖安装，核对公布的 `.sha256` 校验文件，确认运行程序目录指向已升级后端、个人存档目录仍指向原存档。后端需要手动迁移时，沿用下方迁移流程并将 `NEW` 和 ZIP 文件名设为 `v1.1.2`。
 
-### 历史发行说明 · v1.1.0
+### 历史发行说明 · v1.1.0 与 v1.1.1（预发布）
 
-`v1.1.0` 的可信度修复与日常互动更新记录保留在本次之前的发行说明中；该版本的标签与附件不变。
+`v1.1.1` 预发布与 `v1.1.0` 的可信度修复与日常互动记录均保留在各自发行说明中；历史版本的标签与附件保持原样。
 
 默认 `candidate` 频道包含公开候选版与稳定版。希望只跟随稳定发行时，运行 `nyairo update --channel stable`。`v1.0.2`、`v1.0.1`、`v1.0.0`、`v0.9.2` 及更早版本的标签、ZIP、安装器和历史说明继续保留。
 

@@ -116,18 +116,18 @@ class TestV08InstallAndUpgradeRehearsal(unittest.TestCase):
     def test_01_v080_release_metadata_and_bootstrap_parity(self) -> None:
         release = json.loads((REPO_ROOT / "scripts" / "release.json").read_text(encoding="utf-8"))
         manifest = json.loads((REPO_ROOT / "MANIFEST.json").read_text(encoding="utf-8"))
-        self.assertEqual(release["version"], "v1.1.1")
-        self.assertEqual(manifest["version"], "1.1.1")
+        self.assertEqual(release["version"], "v1.1.2")
+        self.assertEqual(manifest["version"], "1.1.2")
 
         boot_bytes = (REPO_ROOT / "scripts" / "bootstrap.sh").read_bytes()
         web_bytes = (REPO_ROOT / "website" / "install.sh").read_bytes()
         self.assertEqual(boot_bytes, web_bytes, "scripts/bootstrap.sh and website/install.sh must stay byte-identical")
-        self.assertIn(b"local version=v1.1.1", boot_bytes)
+        self.assertIn(b"local version=v1.1.2", boot_bytes)
 
         latest = json.loads((REPO_ROOT / "website" / "downloads" / "latest.json").read_text(encoding="utf-8"))
-        # The GitHub prerelease must not change the signed stable update feed.
-        self.assertEqual(latest["version"], "1.1.0")
-        self.assertEqual(latest["tag"], "v1.1.0")
+        # Official stable release updates the signed stable update feed to v1.1.2.
+        self.assertEqual(latest["version"], "1.1.2")
+        self.assertEqual(latest["tag"], "v1.1.2")
         self.assertEqual(latest["channel"], "stable")
         installer = f'nyairo-{latest["version"]}-setup.exe'
         self.assertEqual(latest["windows"]["filename"], installer)

@@ -2,7 +2,7 @@ name: nyairo core CI
 
 on:
   push:
-    branches: [main, master, 'release/1.1.1']
+    branches: [main, master]
   pull_request:
   workflow_dispatch:
 

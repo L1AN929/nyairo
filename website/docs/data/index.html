@@ -34,7 +34,7 @@
       "description": "搞清楚每个文件夹里装的是什么、怎么停机打一份完整备份、换新电脑怎么迁数据，以及怎样按需干净卸载。",
       "url": "https://nyairo.com/docs/data/",
       "inLanguage": "zh-CN",
-      "dateModified": "2026-12-06",
+      "dateModified": "2026-12-13",
       "isPartOf": {
         "@type": "WebSite",
         "name": "nyairo",
@@ -94,7 +94,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../../style.css?v=20261206-v110-1">
+  <link rel="stylesheet" href="../../style.css?v=20261213-v112-1">
   <link rel="icon" href="../../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../../assets/favicon-16.png">
@@ -120,7 +120,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v1.1.0</span>
+            <span class="brand-tag font-mono">v1.1.2</span>
           </span>
         </a>
 
@@ -508,7 +508,7 @@ tar -czf "$bkp" -C "$HOME" .nyairo-rc1 .nyairo-day
 chmod 600 "$bkp" &amp;&amp; tar -tzf "$bkp" &gt;/dev/null &amp;&amp; echo "桌面端备份包完整性检查通过：$bkp"</code></pre></div>
 
 <h2 id="data-section-2">现阶段换新电脑怎么迁数据</h2>
-<p>当前 <code>v1.1.0</code> 区分两种迁移/备份入口：<strong>便携旅行箱（<code>.nyairo-suitcase.zip</code>）</strong>在桌面端「<strong>设置 → 环境与诊断</strong>」导出，自动剥离 API 密钥与本机路径，带走 <code>SOUL.md</code> 与选择性生活/世界切片及迁移损失清单，但<strong>不包含</strong>完整聊天数据库与 Native M0 原始记忆库；若需要完整迁移全部聊天记录与原始记忆，请使用桌面端「本地完整快照备份（<code>.tar.gz</code>）」（排除凭据，新机需重填 API Key 与通道配置）或下方手动整目录拷贝。</p>
+<p>当前 <code>v1.1.2</code> 区分两种迁移/备份入口：<strong>便携旅行箱（<code>.nyairo-suitcase.zip</code>）</strong>在桌面端「<strong>设置 → 环境与诊断</strong>」导出，自动剥离 API 密钥与本机路径，带走 <code>SOUL.md</code> 与选择性生活/世界切片及迁移损失清单，但<strong>不包含</strong>完整聊天数据库与 Native M0 原始记忆库；若需要完整迁移全部聊天记录与原始记忆，请使用桌面端「本地完整快照备份（<code>.tar.gz</code>）」（排除凭据，新机需重填 API Key 与通道配置）或下方手动整目录拷贝。</p>
 <p>如果你想连同本机密钥文件与网关白名单做底层整目录拷贝迁移，也可以按下面四步手动迁过去：</p>
 <ol>
 <li>在<strong>旧电脑</strong>上彻底退出 nyairo 和网关进程，按上面的命令把实际个人目录（CLI 为 <code>~/.nyairo</code>；桌面端默认为 <code>~/.nyairo-rc1</code> 与 <code>~/.nyairo-day</code>，自定义目录请以界面显示为准）打包成 <code>.tar.gz</code>；</li>

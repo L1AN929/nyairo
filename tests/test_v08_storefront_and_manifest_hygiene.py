@@ -77,7 +77,7 @@ class Storefront(unittest.TestCase):
     def test_readme_highlights_byok_deterministic_continuity(self):
         text = read("README.md")
         self.assertIn("BYOK", text)
-        self.assertIn("1.1.1", text)
+        self.assertIn("1.1.2", text)
         self.assertIn("确定性", text)
         self.assertIn("Token", text)
         for model in ("DeepSeek", "Ollama"):
@@ -93,9 +93,9 @@ class Storefront(unittest.TestCase):
 
     def test_install_advertises_v080(self):
         text = read("INSTALL.md")
-        self.assertIn("v1.1.1", text)
-        self.assertIn("nyairo-v1.1.1.zip", text)
-        self.assertIn("nyairo-1.1.1-setup.exe", text)
+        self.assertIn("v1.1.2", text)
+        self.assertIn("nyairo-v1.1.2.zip", text)
+        self.assertIn("nyairo-1.1.2-setup.exe", text)
         self.assertNotIn("nyairo-0.8.0-setup.exe", text)
         self.assertNotIn("nyairo-0.7.0-setup.exe", text)
 
@@ -125,7 +125,7 @@ class ManifestHygiene(unittest.TestCase):
     def test_manifest_describes_080_tree(self):
         manifest = json.loads(read("MANIFEST.json"))
         files = manifest["files"]
-        self.assertEqual(manifest["version"], "1.1.1")
+        self.assertEqual(manifest["version"], "1.1.2")
         self.assertEqual(manifest["file_count"], len(files))
 
         for name in ARCHIVED_AUDITS:

@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/L1AN929/nyairo/releases/tag/v1.1.1"><img src="https://img.shields.io/badge/release-v1.1.1-334155.svg" alt="v1.1.1"></a>
+  <a href="https://github.com/L1AN929/nyairo/releases/tag/v1.1.2"><img src="https://img.shields.io/badge/release-v1.1.2-334155.svg" alt="v1.1.2"></a>
   <a href="https://github.com/L1AN929/nyairo-desktop"><img src="https://img.shields.io/badge/desktop_source-Go_%2B_WebView2-334155.svg" alt="Desktop Source" /></a>
   <a href="https://nyairo.com/"><img src="https://img.shields.io/badge/website-nyairo.com-0284c7.svg" alt="Website" /></a>
   <a href="https://linux.do/"><img src="https://img.shields.io/badge/community-LINUX%20DO-f59e0b.svg" alt="LINUX DO" /></a>
@@ -19,10 +19,10 @@
 >
 > nyairo 是一个开源的数字个体框架，让 AI 拥有本地长期记忆、可自由生成与编辑的虚拟街区与房间，以及按真实时间流动的日常。你们的每一次对话，不再是一次性客套的问答，而是发生在一个看得见房间、走得出门的日常场景里（名字、人称与性格完全由你定）。
 >
-> **本次预发布版 v1.1.1** 同步提供 Windows 与 Linux / WSL。已有实例请按[升级说明](https://github.com/L1AN929/nyairo/blob/v1.1.1/UPDATE.md)迁移。
+> **当前稳定版 v1.1.2** 同步提供 Windows 与 Linux / WSL。已有实例请按[升级说明](https://github.com/L1AN929/nyairo/blob/v1.1.2/UPDATE.md)迁移。
 >
 > 在 Linux 或 Windows 的 WSL 终端里，输入这一行就能装好：
-> `curl -fsSL https://raw.githubusercontent.com/L1AN929/nyairo/v1.1.1/scripts/bootstrap.sh | bash`
+> `curl -fsSL https://nyairo.com/install.sh | bash`
 ---
 
 ## About (English)
@@ -33,14 +33,14 @@ nyairo is an open-source (Apache-2.0) digital life framework that provides an AI
 - Virtual environment & living agency (v0.9.0): Procedural zero-preset world generation, 7 built-in towns, evolving `blank_grove` sites, a dark/light offline visual world editor, 12 shop categories with open-counter ordering, 24h/cross-midnight daily-living timetables, 5-act open-drawer desire mainline with ambition seasons, and pre-flight 50k daily token budget enforcement.
 
 The recommended Windows install is the native Desktop app (~6.5 MiB, desktop client installs to user directory without admin rights; if WSL 2 / Ubuntu is not yet enabled on the PC, first-time WSL 2 setup requires Windows admin confirmation and reboot):
-`https://github.com/L1AN929/nyairo/releases/download/v1.1.1/nyairo-1.1.1-setup.exe`
+`https://nyairo.com/downloads/nyairo-1.1.2-setup.exe` (mirror: `https://github.com/L1AN929/nyairo/releases/download/v1.1.2/nyairo-1.1.2-setup.exe`)
 
 Install via Linux or WSL:
-`curl -fsSL https://raw.githubusercontent.com/L1AN929/nyairo/v1.1.1/scripts/bootstrap.sh | bash`
+`curl -fsSL https://nyairo.com/install.sh | bash`
 
 nyairo is BYOK-first: the deterministic spatial / walking / matter / permission backbone keeps daily life continuous without spending extra tokens on a judge model, so ordinary models such as DeepSeek, Qwen or a local Ollama work too.
 
-*Note: v1.1.1 is a prerelease. See the release notes for known test failures.*
+*The current stable release is v1.1.2.*
 
 If you find this journey of giving AI a continuous life interesting, starring the repo is the best support for us.
 
@@ -93,10 +93,11 @@ If you find this journey of giving AI a continuous life interesting, starring th
 Windows 10 / 11 用户可直接下载约 **6.5 MiB** 的原生桌面安装包（仅桌面客户端安装到 `%LOCALAPPDATA%\Programs\nyairo` 免管理员权限；若本机尚未安装系统级 WSL 2 / Ubuntu，首次启用 WSL 2 功能需按界面引导确认 Windows 管理员授权并在必要时重启电脑，再继续 6 步后端装配）：
 
 ```text
-https://github.com/L1AN929/nyairo/releases/download/v1.1.1/nyairo-1.1.1-setup.exe
+https://nyairo.com/downloads/nyairo-1.1.2-setup.exe
+https://github.com/L1AN929/nyairo/releases/download/v1.1.2/nyairo-1.1.2-setup.exe
 ```
 
-- 安装包 SHA256：`889fb74dca765a1a8cbebe7db6f03303e0bb1105ebfc0a110fc0db7f697af040`（首次打开若弹出 Windows SmartScreen「Windows 已保护你的电脑」提示，点击「更多信息」核对 SHA256 后点击「仍要运行」即可，官网文档附有两步矢量图解）；
+- 安装包 SHA256：`bdbaaec90c482f54ab942e77cb927880edb3477a6d71d71a9a06b6648b94ddef`（首次打开若弹出 Windows SmartScreen「Windows 已保护你的电脑」提示，点击「更多信息」核对 SHA256 后点击「仍要运行」即可，官网文档附有两步矢量图解）；
 - 桌面客户端完整开源仓库：[https://github.com/L1AN929/nyairo-desktop](https://github.com/L1AN929/nyairo-desktop)（Go + WebView2 + Inno Setup，Apache-2.0）；
 - 零门槛接入模型：新手可在 DeepSeek 开放平台（`platform.deepseek.com`）充值 5–10 元创建 `sk-...` 密钥填入桌面端「设置 -> 模型」，或直连本机免费的 Ollama（`http://127.0.0.1:11434`）实现零云端流量对话；
 - 支持个人微信扫码直连，手机与桌面共用同一份本地数据与手机异步待回匣；
@@ -109,19 +110,23 @@ https://github.com/L1AN929/nyairo/releases/download/v1.1.1/nyairo-1.1.1-setup.ex
 Windows 用户可以打开 WSL 2 Ubuntu；Linux 用户直接打开终端，贴入这一行回车：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/L1AN929/nyairo/v1.1.1/scripts/bootstrap.sh | bash
+curl -fsSL https://nyairo.com/install.sh | bash
 ```
 
-官网脚本 `https://nyairo.com/install.sh` 仍提供稳定版。试用本版前请做完整备份，并查看[已知测试失败](https://github.com/L1AN929/nyairo/releases/tag/v1.1.1)。
+也可以直接从 GitHub 仓库拉取同源脚本：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/L1AN929/nyairo/v1.1.2/scripts/bootstrap.sh | bash
+```
 
 想先校验再运行：
 
 ```bash
-curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.1.1/nyairo-v1.1.1.zip
-curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.1.1/nyairo-v1.1.1.zip.sha256
-sha256sum -c nyairo-v1.1.1.zip.sha256
-python3 -m zipfile -e nyairo-v1.1.1.zip "$HOME/apps/nyairo-v1.1.1"
-cd "$HOME/apps/nyairo-v1.1.1" && bash scripts/bootstrap.sh
+curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.1.2/nyairo-v1.1.2.zip
+curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.1.2/nyairo-v1.1.2.zip.sha256
+sha256sum -c nyairo-v1.1.2.zip.sha256
+python3 -m zipfile -e nyairo-v1.1.2.zip "$HOME/apps/nyairo-v1.1.2"
+cd "$HOME/apps/nyairo-v1.1.2" && bash scripts/bootstrap.sh
 ```
 
 - 安装过程会自动准备好 Python 3.13 与运行环境，下载好校验过的版本，并为你建好独立的数据目录；
@@ -160,7 +165,7 @@ cd "$HOME/apps/nyairo-v1.1.1" && bash scripts/bootstrap.sh
 
 nyairo 把软件本身和属于你的生活数据分得很清楚：
 
-- **程序文件**：`~/.local/share/nyairo/releases/v1.1.1`（桌面端默认程序目录为 WSL 内的 `~/nyairo-v051`，更新时会整体替换）
+- **程序文件**：`~/.local/share/nyairo/releases/v1.1.2`（桌面端默认程序目录为 WSL 内的 `~/nyairo-v051`，更新时会整体替换）
 - **你的数据**：Linux / WSL 命令行默认 `~/.nyairo`；Windows 桌面端默认分为 `~/.nyairo-rc1`（人设、聊天数据库与 Native M0 记忆库）与 `~/.nyairo-day`（日常与小镇世界状态），可在桌面端「设置 → 环境与诊断」直接查看当前实际目录
 - **启动入口**：`~/.local/bin/nyairo`（在终端里随时唤起对话的快捷入口）
 
@@ -170,7 +175,7 @@ nyairo 把软件本身和属于你的生活数据分得很清楚：
 
 ## 当前边界与后续方向
 
-因为这还是公开测试版，有几条有意保持的边界与演进方向我们想先坦诚告诉你：
+因为我们还保留了很多贴近现实相处的谨慎机制，有几条有意保持的边界与演进方向我们想先坦诚告诉你：
 
 - **原稿保护与经历边界**：对话记忆可通过指令纠正，双层回忆灯保护原稿零篡改；后台自主生活沉淀的经历出于真实性边界不支持直接改写正文，可通过指令停止后续召回；
 - **防打扰边界**：支持按真实日程隔几小时异步回信（非急事入手机待回匣，真急事可敲门找 TA），但后台自主生活不会在无交互前提下主动往微信、Telegram 或 QQ 弹窗推消息打扰你；
@@ -187,7 +192,7 @@ nyairo 把软件本身和属于你的生活数据分得很清楚：
 - **Telegram 官方频道**：[https://t.me/nyairoai](https://t.me/nyairoai)
 - **快速起步上手指南**：[https://nyairo.com/#quickstart](https://nyairo.com/#quickstart)
 - **版本更新动态与说明**：[https://nyairo.com/#changelog](https://nyairo.com/#changelog)
-- **最新 Release 下载与校验包**：[GitHub Releases v1.1.1](https://github.com/L1AN929/nyairo/releases/tag/v1.1.1)（旧 `v1.1.0`、`v1.0.1`、`v1.0.0`、`v0.9.2`、`v0.9.1`、`v0.9.0`、`v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3` 仍在 Releases 页面）
+- **最新 Release 下载与校验包**：[GitHub Releases v1.1.2](https://github.com/L1AN929/nyairo/releases/tag/v1.1.2)（`v1.1.1` 预发布版、`v1.1.0`、`v1.0.2`、`v1.0.1`、`v1.0.0`、`v0.9.2`、`v0.9.1`、`v0.9.0`、`v0.8.0`、`v0.7.0`、`v0.6.0`、`v0.5.1`、`v0.4.0`、`v0.3.0`、`v0.2.0-rc3` 仍在 Releases 页面）
 
 ---
 

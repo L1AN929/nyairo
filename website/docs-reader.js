@@ -90,16 +90,16 @@ const I18N = {
       {
         group: 'Quick Actions',
         icon: 'download',
-        title: 'Download Windows Desktop Installer (v1.1.0 · 6.3 MB)',
-        summary: 'Direct download for nyairo-1.1.0-setup.exe (no admin rights required)',
+        title: 'Download Windows Desktop Installer (v1.1.2 · 6.5 MB)',
+        summary: 'Direct download for nyairo-1.1.2-setup.exe (no admin rights required)',
         detail: 'Native Windows desktop companion app with guided onboarding, SmartScreen walkthrough notes, daily chat and live town state panels.',
-        metaPills: ['v1.1.0', '~6.3 MB', 'No Admin Required', 'Windows 10 / 11'],
+        metaPills: ['v1.1.2', '~6.5 MB', 'No Admin Required', 'Windows 10 / 11'],
         ctaLabel: 'Download Installer →',
         badge: 'Download',
         run: () => {
           const a = document.createElement('a');
-          a.href = '../../downloads/nyairo-1.1.0-setup.exe';
-          a.download = 'nyairo-1.1.0-setup.exe';
+          a.href = '../../downloads/nyairo-1.1.2-setup.exe';
+          a.download = 'nyairo-1.1.2-setup.exe';
           document.body.appendChild(a);
           a.click();
           a.remove();
@@ -201,11 +201,11 @@ const I18N = {
         group: 'Popular Docs',
         icon: 'section',
         docKey: 'changelog',
-        title: 'v1.1.0 Changelog & Release Notes',
-        summary: 'Craftsmanship Notebook, model diff lab, autonomy rails, and test scope',
+        title: 'v1.1.2 Changelog & Release Notes',
+        summary: 'Neighborhood daily life, activity recovery, audio notes & stability fixes',
         ctaLabel: 'Jump to release notes →',
         badge: 'NEW',
-        href: '#changelog-v0-9-2'
+        href: '#changelog-v1-1-2'
       },
       {
         group: 'Popular Docs',
@@ -313,16 +313,16 @@ const I18N = {
       {
         group: 'クイック操作',
         icon: 'download',
-        title: 'Windows デスクトップ版インストーラを取得 (v1.1.0 · 6.3 MB)',
-        summary: 'nyairo-1.1.0-setup.exe を直接ダウンロード（管理者権限不要）',
+        title: 'Windows デスクトップ版インストーラを取得 (v1.1.2 · 6.5 MB)',
+        summary: 'nyairo-1.1.2-setup.exe を直接ダウンロード（管理者権限不要）',
         detail: '初期設定ウィザードや SmartScreen 案内、日常の会話・外出ステータスパネルを備えた Windows ネイティブクライアントです。',
-        metaPills: ['v1.1.0', '約 6.3 MB', '管理者権限不要', 'Windows 10 / 11'],
+        metaPills: ['v1.1.2', '約 6.5 MB', '管理者権限不要', 'Windows 10 / 11'],
         ctaLabel: 'インストーラを取得 →',
         badge: '取得',
         run: () => {
           const a = document.createElement('a');
-          a.href = '../../downloads/nyairo-1.1.0-setup.exe';
-          a.download = 'nyairo-1.1.0-setup.exe';
+          a.href = '../../downloads/nyairo-1.1.2-setup.exe';
+          a.download = 'nyairo-1.1.2-setup.exe';
           document.body.appendChild(a);
           a.click();
           a.remove();
@@ -424,11 +424,11 @@ const I18N = {
         group: 'よく読まれるガイド',
         icon: 'section',
         docKey: 'changelog',
-        title: 'v1.1.0 リリースノートと更新内容',
-        summary: '24時間生活リズム、5幕の願望、進化する空き地、50k事前上限の更新内容',
+        title: 'v1.1.2 リリースノートと更新内容',
+        summary: '街の日常・活動再開・音声メモ再生とプレリリース修正内容',
         ctaLabel: '更新内容へ移動 →',
         badge: 'NEW',
-        href: '#changelog-v0-9-2'
+        href: '#changelog-v1-1-2'
       },
       {
         group: 'よく読まれるガイド',
