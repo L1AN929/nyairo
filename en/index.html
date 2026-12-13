@@ -42,7 +42,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="../style.css?v=20261206-v110-1">
+  <link rel="stylesheet" href="../style.css?v=20261213-v112-1">
   <link rel="icon" href="../assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="../assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="../assets/favicon-16.png">
@@ -66,7 +66,7 @@
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="nyairo · Give AI a world, and let them have a daily life of their own.">
-  <meta name="twitter:description" content="Open-source AI individual framework with local SQLite memory, walkable neighborhoods, BYOK/Ollama support, and a 6.3 MB Windows desktop app.">
+  <meta name="twitter:description" content="Open-source AI individual framework with local SQLite memory, walkable neighborhoods, BYOK/Ollama support, and a 6.5 MB Windows desktop app.">
   <meta name="twitter:image" content="https://nyairo.com/assets/og-cover.png?v=20261118-v070-34">
   <meta name="twitter:image:alt" content="nyairo · Give AI a world, and let them have a daily life of their own.">
 
@@ -87,13 +87,13 @@
         "@type": "SoftwareApplication",
         "@id": "https://nyairo.com/en/#software",
         "name": "nyairo",
-        "softwareVersion": "1.1.0",
+        "softwareVersion": "1.1.2",
         "url": "https://nyairo.com/en/",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Windows 10/11 (WSL2), Linux",
         "description": "An open-source AI individual framework built around a persistent virtual world, local SQLite memory, deterministic spatial continuity, and multi-channel daily life.",
         "license": "https://www.apache.org/licenses/LICENSE-2.0",
-        "downloadUrl": "https://nyairo.com/downloads/nyairo-1.1.0-setup.exe",
+        "downloadUrl": "https://nyairo.com/downloads/nyairo-1.1.2-setup.exe",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -114,7 +114,7 @@
             "name": "Do I need a dedicated GPU to run nyairo smoothly?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "No. When connected to cloud APIs such as DeepSeek, OpenAI, Claude, or Qwen, model inference runs remotely while your computer only runs the ~6.3 MB desktop client and local SQLite memory ledger. Any everyday laptop with integrated graphics runs it quietly in the system tray."
+              "text": "No. When connected to cloud APIs such as DeepSeek, OpenAI, Claude, or Qwen, model inference runs remotely while your computer only runs the ~6.5 MB desktop client and local SQLite memory ledger. Any everyday laptop with integrated graphics runs it quietly in the system tray."
             }
           },
           {
@@ -154,7 +154,7 @@
             "name": "Will updating or uninstalling the desktop app erase my companion's memories?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "No. Read-only application binaries and personal ~/.nyairo data are strictly separated. Uninstalling the Windows client leaves your memory database untouched, CLI updates support nyairo update --rollback, and .nyairo-suitcase.zip lets you migrate everything losslessly with API keys stripped."
+              "text": "No. Read-only application binaries and personal data directories (~/.nyairo for CLI or ~/.nyairo-rc1 + ~/.nyairo-day defaults in WSL 2 for Desktop) are strictly separated. Uninstalling the Windows client leaves your memory database untouched, CLI updates support nyairo update --rollback, desktop full-snapshot .tar.gz archives back up full profile and world directories (excluding credentials such as .env/config.yaml), and .nyairo-suitcase.zip exports selective desensitized slices plus SOUL.md and a migration loss manifest."
             }
           }
         ]
@@ -1671,7 +1671,7 @@
       }
     }
   </style>
-  <link rel="stylesheet" href="../collage.css?v=20261206-v110-1">
+  <link rel="stylesheet" href="../collage.css?v=20261213-v112-1">
 </head>
 <body class="ny-clean-home ny-lang-en">
   <a href="#main-focus" id="skip-to-main" class="skip-link">Skip to main content</a>
@@ -1698,7 +1698,7 @@
           </span>
           <span class="brand-text">
             <span class="brand-name">nyairo</span>
-            <span class="brand-tag font-mono">v1.1.0</span>
+            <span class="brand-tag font-mono">v1.1.2</span>
           </span>
         </a>
 
@@ -1910,7 +1910,7 @@
           <div class="hero-emblem-row hero-stagger" style="--stagger: 0">
             <a href="docs/?doc=changelog" class="release-pill" id="hero-release-pill" title="View release notes">
               <span class="status-dot" aria-hidden="true"></span>
-              <span class="release-ver font-mono">v1.1.0</span>
+              <span class="release-ver font-mono">v1.1.2</span>
               <span class="release-sep" aria-hidden="true">·</span>
               <span id="hero-release-label">Weekly Sunday release</span>
               <span class="hero-kicker-countdown font-mono" id="hero-release-timer" aria-live="off">Sun 14:00</span>
@@ -1931,19 +1931,22 @@
 
           <div class="hero-cta-wrap hero-stagger" style="--stagger: 2">
             <div class="hero-cta-row">
-              <a href="../downloads/nyairo-1.1.0-setup.exe" download="nyairo-1.1.0-setup.exe" class="hero-primary-btn" id="win-download-btn">
+              <a href="../downloads/nyairo-1.1.2-setup.exe" download="nyairo-1.1.2-setup.exe" class="hero-primary-btn" id="win-download-btn">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                   <path d="M3 5.5L10.5 4.4V11.3H3V5.5ZM11.5 4.25L21 2.8V11.3H11.5V4.25ZM3 12.4H10.5V19.3L3 18.2V12.4ZM11.5 12.4H21V20.9L11.5 19.5V12.4Z"/>
                 </svg>
-                <span>Download for Windows v1.1.0</span>
-                <span class="hero-btn-meta font-mono">6.3 MB</span>
+                <span>Download for Windows v1.1.2</span>
+                <span class="hero-btn-meta font-mono">6.5 MB</span>
+              </a>
+              <a href="#en-tryout" class="hero-secondary-btn hero-tryout-btn">
+                <span>30s Live Tryout</span>
               </a>
               <a href="#en-downloads" class="hero-secondary-btn">
                 <span>All Install Options</span>
               </a>
             </div>
 
-            <p class="hero-meta-line">Version 1.1.0 · 6.3 MB No-Admin · Apache-2.0 Open Source · Windows 10/11 (WSL2, guided setup) &amp; Linux</p>
+            <p class="hero-meta-line">v1.1.2 · 6.5 MB · Apache-2.0 Open Source · Windows 10/11 (WSL2) &amp; Linux</p>
 
             <div class="hero-spec-rail" aria-label="Core architecture pillars">
               <div class="hero-spec-item">
@@ -2008,35 +2011,35 @@
             <div class="stage-screen-wrap" id="stage-screen-wrap" role="button" tabindex="0" aria-label="Click to inspect full-resolution 2x Retina capture">
               <!-- Scene 0: Desktop Walkthrough Video -->
               <div class="stage-scene is-active" data-scene-panel="0">
-                <video id="stage-video-dark" class="stage-video on-dark" muted loop playsinline preload="none" src="../assets/screenshots/desktop-demo-dark.mp4?v=20261206-v110-1" poster="../assets/screenshots/desktop-overview-dark.webp?v=20261206-v110-1" width="2560" height="1600" aria-label="nyairo desktop walkthrough: living 2D room canvas, 24h daily rhythm, pocket phone drawer, dusk towns, streaming talk, draft line diffs, and world editor"></video>
-                <video id="stage-video-light" class="stage-video on-light" muted loop playsinline preload="none" src="../assets/screenshots/desktop-demo-light.mp4?v=20261206-v110-1" poster="../assets/screenshots/desktop-overview-light.webp?v=20261206-v110-1" width="2560" height="1600" aria-label="nyairo desktop walkthrough: living 2D room canvas, 24h daily rhythm, pocket phone drawer, dusk towns, streaming talk, draft line diffs, and world editor"></video>
-                <img class="stage-reduced-still on-dark" src="../assets/screenshots/desktop-overview-dark.webp?v=20261206-v110-1" alt="nyairo desktop overview: living room canvas, 3-mode co-presence talk, and pocket phone" width="2560" height="1600" loading="lazy">
-                <img class="stage-reduced-still on-light" src="../assets/screenshots/desktop-overview-light.webp?v=20261206-v110-1" alt="nyairo desktop overview: living room canvas, 3-mode co-presence talk, and pocket phone" width="2560" height="1600" loading="lazy">
+                <video id="stage-video-dark" class="stage-video on-dark" muted loop playsinline preload="none" src="../assets/screenshots/desktop-demo-dark.mp4?v=20261213-v112-1" poster="../assets/screenshots/desktop-overview-dark.webp?v=20261213-v112-1" width="2560" height="1600" aria-label="nyairo desktop walkthrough: living 2D room canvas, 24h daily rhythm, pocket phone drawer, dusk towns, streaming talk, draft line diffs, and world editor"></video>
+                <video id="stage-video-light" class="stage-video on-light" muted loop playsinline preload="none" src="../assets/screenshots/desktop-demo-light.mp4?v=20261213-v112-1" poster="../assets/screenshots/desktop-overview-light.webp?v=20261213-v112-1" width="2560" height="1600" aria-label="nyairo desktop walkthrough: living 2D room canvas, 24h daily rhythm, pocket phone drawer, dusk towns, streaming talk, draft line diffs, and world editor"></video>
+                <img class="stage-reduced-still on-dark" src="../assets/screenshots/desktop-overview-dark.webp?v=20261213-v112-1" alt="nyairo desktop overview: living room canvas, 3-mode co-presence talk, and pocket phone" width="2560" height="1600" loading="lazy">
+                <img class="stage-reduced-still on-light" src="../assets/screenshots/desktop-overview-light.webp?v=20261213-v112-1" alt="nyairo desktop overview: living room canvas, 3-mode co-presence talk, and pocket phone" width="2560" height="1600" loading="lazy">
               </div>
               <!-- Scene 1: Overview -->
               <div class="stage-scene" data-scene-panel="1">
-                <img class="on-dark" src="../assets/screenshots/desktop-overview-dark.webp?v=20261206-v110-1" alt="nyairo desktop overview: 2D room hotspots, solar-term daylight, and 3-mode talk workbench" width="2560" height="1600" loading="lazy">
-                <img class="on-light" src="../assets/screenshots/desktop-overview-light.webp?v=20261206-v110-1" alt="nyairo desktop overview: 2D room hotspots, solar-term daylight, and 3-mode talk workbench" width="2560" height="1600" loading="lazy">
+                <img class="on-dark" src="../assets/screenshots/desktop-overview-dark.webp?v=20261213-v112-1" alt="nyairo desktop overview: 2D room hotspots, solar-term daylight, and 3-mode talk workbench" width="2560" height="1600" loading="lazy">
+                <img class="on-light" src="../assets/screenshots/desktop-overview-light.webp?v=20261213-v112-1" alt="nyairo desktop overview: 2D room hotspots, solar-term daylight, and 3-mode talk workbench" width="2560" height="1600" loading="lazy">
               </div>
               <!-- Scene 2: Town & Rooms + 4-Town Switcher -->
               <div class="stage-scene" data-scene-panel="2">
-                <img id="stage-world-img-dark" class="on-dark" src="../assets/screenshots/desktop-world-dark.webp?v=20261206-v110-1" alt="nyairo desktop world map: Nagiura dusk streetlamps, solar-term bar, and layer filters" width="2560" height="1600" loading="lazy">
-                <img id="stage-world-img-light" class="on-light" src="../assets/screenshots/desktop-world-light.webp?v=20261206-v110-1" alt="nyairo desktop world map: Nagiura dusk streetlamps, solar-term bar, and layer filters" width="2560" height="1600" loading="lazy">
+                <img id="stage-world-img-dark" class="on-dark" src="../assets/screenshots/desktop-world-dark.webp?v=20261213-v112-1" alt="nyairo desktop world map: Nagiura dusk streetlamps, solar-term bar, and layer filters" width="2560" height="1600" loading="lazy">
+                <img id="stage-world-img-light" class="on-light" src="../assets/screenshots/desktop-world-light.webp?v=20261213-v112-1" alt="nyairo desktop world map: Nagiura dusk streetlamps, solar-term bar, and layer filters" width="2560" height="1600" loading="lazy">
               </div>
               <!-- Scene 3: Streaming Talk -->
               <div class="stage-scene" data-scene-panel="3">
-                <img class="on-dark" src="../assets/screenshots/desktop-talk-dark.webp?v=20261206-v110-1" alt="nyairo desktop streaming talk, presence strip, quote replies, and action receipts" width="2560" height="1600" loading="lazy">
-                <img class="on-light" src="../assets/screenshots/desktop-talk-light.webp?v=20261206-v110-1" alt="nyairo desktop streaming talk, presence strip, quote replies, and action receipts" width="2560" height="1600" loading="lazy">
+                <img class="on-dark" src="../assets/screenshots/desktop-talk-dark.webp?v=20261213-v112-1" alt="nyairo desktop streaming talk, presence strip, quote replies, and action receipts" width="2560" height="1600" loading="lazy">
+                <img class="on-light" src="../assets/screenshots/desktop-talk-light.webp?v=20261213-v112-1" alt="nyairo desktop streaming talk, presence strip, quote replies, and action receipts" width="2560" height="1600" loading="lazy">
               </div>
               <!-- Scene 4: Drafts & Diff -->
               <div class="stage-scene" data-scene-panel="4">
-                <img class="on-dark" src="../assets/screenshots/desktop-notes-dark.webp?v=20261206-v110-1" alt="nyairo desktop essays, future-self questions, and line-by-line version diffs" width="2560" height="1600" loading="lazy">
-                <img class="on-light" src="../assets/screenshots/desktop-notes-light.webp?v=20261206-v110-1" alt="nyairo desktop essays, future-self questions, and line-by-line version diffs" width="2560" height="1600" loading="lazy">
+                <img class="on-dark" src="../assets/screenshots/desktop-notes-dark.webp?v=20261213-v112-1" alt="nyairo desktop essays, future-self questions, and line-by-line version diffs" width="2560" height="1600" loading="lazy">
+                <img class="on-light" src="../assets/screenshots/desktop-notes-light.webp?v=20261213-v112-1" alt="nyairo desktop essays, future-self questions, and line-by-line version diffs" width="2560" height="1600" loading="lazy">
               </div>
               <!-- Scene 5: World Editor -->
               <div class="stage-scene" data-scene-panel="5">
-                <img class="on-dark stage-editor-still" src="../assets/screenshots/desktop-editor-dark.webp?v=20261206-v110-1" alt="nyairo World Editor 0.4: 2D cafe canvas, spatial fixtures, and generic physics/affordance inspector" width="2880" height="1800" loading="lazy">
-                <img class="on-light stage-editor-still" src="../assets/screenshots/desktop-editor-light.webp?v=20261206-v110-1" alt="nyairo World Editor 0.4: 2D cafe canvas, spatial fixtures, and generic physics/affordance inspector" width="2880" height="1800" loading="lazy">
+                <img class="on-dark stage-editor-still" src="../assets/screenshots/desktop-editor-dark.webp?v=20261213-v112-1" alt="nyairo World Editor 0.4: 2D cafe canvas, spatial fixtures, and generic physics/affordance inspector" width="2880" height="1800" loading="lazy">
+                <img class="on-light stage-editor-still" src="../assets/screenshots/desktop-editor-light.webp?v=20261213-v112-1" alt="nyairo World Editor 0.4: 2D cafe canvas, spatial fixtures, and generic physics/affordance inspector" width="2880" height="1800" loading="lazy">
               </div>
             </div>
 
@@ -2303,7 +2306,7 @@
       <section class="section-block" id="en-capabilities" aria-labelledby="cap-heading">
         <div class="section-head" data-reveal>
           <div>
-            <div class="section-eyebrow">Deterministic Backbone · v1.1.0</div>
+            <div class="section-eyebrow">Deterministic Backbone · v1.1.2</div>
             <h2 class="section-title" id="cap-heading">How nyairo sustains a real daily life without burning tokens</h2>
             <p class="section-desc">Spatial coordinates, shop hours, container visibility, and thermal/moisture states run on a deterministic local engine — leaving your chosen LLM free to speak naturally as an individual.</p>
           </div>
@@ -2329,7 +2332,7 @@
           <div class="eco-card spotlight-surface" data-reveal style="--reveal-delay: 80ms">
             <div class="eco-head">
               <span class="eco-kicker">Featherweight · No GPU Needed</span>
-              <h3 class="eco-title">~6.3 MB desktop client, quiet in the system tray</h3>
+              <h3 class="eco-title">~6.5 MB desktop client, quiet in the system tray</h3>
             </div>
             <p class="eco-desc">With online APIs, inference happens remotely while your PC runs a crisp native UI and local SQLite ledger. Integrated-graphics laptops run it effortlessly without admin privileges.</p>
             <div class="eco-chips" aria-label="Supported platforms">
@@ -2491,11 +2494,11 @@
                 <h3>Procedural Worlds &amp; Portable Suitcase</h3>
                 <a href="docs/?doc=world-editor" class="cap-where-link">Editor Docs →</a>
               </div>
-              <p class="cap-card-desc">Synthesize a one-click template-free procedural exclusive world or sculpt custom rooms offline, and pack memories, world state, and <code>SOUL.md</code> into a key-stripped <code>.nyairo-suitcase.zip</code> archive.</p>
+              <p class="cap-card-desc">Synthesize a one-click template-free procedural exclusive world or sculpt custom rooms offline, and export selective desensitized life/world slices, <code>SOUL.md</code>, and a migration loss manifest into a key-stripped <code>.nyairo-suitcase.zip</code> archive (for full chat DB and raw M0 memory backup, use a local full-snapshot archive).</p>
               <div class="cap-chips">
                 <span class="cap-chip">Template-free procedural world</span>
                 <span class="cap-chip">Offline visual room editor</span>
-                <span class="cap-chip">Lossless .nyairo-suitcase.zip</span>
+                <span class="cap-chip">Selective .nyairo-suitcase.zip</span>
               </div>
             </div>
           </article>
@@ -2625,14 +2628,14 @@
       <section class="section-block" id="en-downloads" aria-labelledby="downloads-heading">
         <div class="section-head" data-reveal>
           <div>
-            <div class="section-eyebrow">Get nyairo v1.1.0</div>
+            <div class="section-eyebrow">Get nyairo v1.1.2</div>
             <h2 class="section-title" id="downloads-heading">Choose your installation path</h2>
-            <p class="section-desc">Windows 10/11 users can start directly with the ~6.3 MB no-admin desktop installer; Linux / WSL 2 users and developers can install via one-line CLI or delegate to an AI coding agent.</p>
+            <p class="section-desc">Windows 10/11 users can start directly with the ~6.5 MB no-admin desktop installer; Linux / WSL 2 users and developers can install via one-line CLI or delegate to an AI coding agent.</p>
           </div>
-          <a href="https://github.com/L1AN929/nyairo/releases/tag/v1.1.0" target="_blank" rel="noopener noreferrer" class="btn-outline">GitHub Release v1.1.0 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline-block;vertical-align:-1px;margin-left:2px;"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg></a>
+          <a href="https://github.com/L1AN929/nyairo/releases/tag/v1.1.2" target="_blank" rel="noopener noreferrer" class="btn-outline">GitHub Release v1.1.2 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline-block;vertical-align:-1px;margin-left:2px;"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg></a>
         </div>
 
-        <div class="release-cadence-bar spotlight-surface" id="weekly-release-bar" data-latest-version="1.1.0" data-released-date="2026-12-06" data-reveal>
+        <div class="release-cadence-bar spotlight-surface" id="weekly-release-bar" data-latest-version="1.1.2" data-released-date="2026-12-13" data-reveal>
           <div class="rcb-top">
             <div class="rcb-lead">
               <div class="rcb-title-row">
@@ -2651,7 +2654,7 @@
               <span class="rcb-colon" aria-hidden="true">:</span>
               <span class="rcb-unit"><span class="rcb-num" id="rcb-secs">--</span><span class="rcb-lbl">s</span></span>
             </div>
-            <div class="rcb-live-badge" id="rcb-live-badge" role="status">v1.1.0 Version Information</div>
+            <div class="rcb-live-badge" id="rcb-live-badge" role="status">v1.1.2 Version Information</div>
           </div>
           <div class="rcb-progress-wrap" aria-hidden="true">
             <div class="rcb-track"><div class="rcb-fill" id="rcb-fill"></div></div>
@@ -2678,19 +2681,19 @@
             <p class="dl-card-desc">Installs in user space and guides WSL 2 Ubuntu setup graphically. An official WSL-free pure Windows candidate branch (<code>windows-native-v092</code>) is also available in parallel isolation.</p>
             <div class="dl-meta-bar">
               <span class="dl-meta-lbl">Installer</span>
-              <code class="dl-meta-code">nyairo-1.1.0-setup.exe</code>
+              <code class="dl-meta-code">nyairo-1.1.2-setup.exe</code>
             </div>
             <div class="dl-card-actions">
-              <a href="../downloads/nyairo-1.1.0-setup.exe" download="nyairo-1.1.0-setup.exe" class="btn-accent dl-card-btn" id="dl-win-card-btn">Download Installer (.exe)</a>
-              <a href="../downloads/nyairo-1.1.0-setup.exe.sha256" target="_blank" rel="noopener noreferrer" class="btn-outline">SHA256 File <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline-block;vertical-align:-1px;margin-left:2px;"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg></a>
+              <a href="../downloads/nyairo-1.1.2-setup.exe" download="nyairo-1.1.2-setup.exe" class="btn-accent dl-card-btn" id="dl-win-card-btn">Download Installer (.exe)</a>
+              <a href="../downloads/nyairo-1.1.2-setup.exe.sha256" target="_blank" rel="noopener noreferrer" class="btn-outline">SHA256 File <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline-block;vertical-align:-1px;margin-left:2px;"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg></a>
             </div>
             <div class="win-dl-feedback" id="dl-win-card-feedback" hidden>
               <span class="win-dl-dot" aria-hidden="true"></span>
               <span>Download started · If SmartScreen appears, click "More info -&gt; Run anyway" (diagram below).</span>
             </div>
             <div class="dl-card-foot">
-              <span>Windows 10 / 11 (64-bit) · ~6.3 MB</span>
-              <button type="button" class="sha-copy-btn" id="copy-setup-sha" data-sha="2367b513693eba86331e99684cfb7d5e09489c1e1eee0d582937fdfe90f2ddc6" title="Copy full SHA256 checksum for nyairo-1.1.0-setup.exe">
+              <span>Windows 10 / 11 (64-bit) · ~6.5 MB</span>
+              <button type="button" class="sha-copy-btn" id="copy-setup-sha" data-sha="bdbaaec90c482f54ab942e77cb927880edb3477a6d71d71a9a06b6648b94ddef" title="Copy full SHA256 checksum for nyairo-1.1.2-setup.exe">
                 <span>SHA256 · dbb8a5c3...1633ee8</span>
                 <span id="sha-copy-label">Copy</span>
               </button>
@@ -2762,11 +2765,11 @@
           </div>
         </div>
 
-        <pre class="agent-drawer-pre downloads-drawer-pre" id="agent-code-drawer" hidden><code id="agent-prompt-code">Please help me install nyairo v1.1.0 (an open-source world-first AI individual framework) on this machine. Follow every step strictly, explain each step clearly before running commands, and never skip verification.
+        <pre class="agent-drawer-pre downloads-drawer-pre" id="agent-code-drawer" hidden><code id="agent-prompt-code">Please help me install nyairo v1.1.2 (an open-source world-first AI individual framework) on this machine. Follow every step strictly, explain each step clearly before running commands, and never skip verification.
 
 [Reference]
 - Official repository: https://github.com/L1AN929/nyairo
-- Target release: v1.1.0 ONLY (stable release; do not pull unverified branches or older tags)
+- Target release: v1.1.2 ONLY (stable release; do not pull unverified branches or older tags)
 
 [Step 1: Pre-flight Environment Check — Do NOT install yet]
 Check and report:
@@ -2776,23 +2779,23 @@ Check and report:
 4. Network reachability to github.com and astral.sh;
 5. Existing instances in $HOME: check ~/.nyairo, ~/.local/share/nyairo, ~/.chiyo-v1, ~/apps/nyairo-*, ~/.local/bin/nyairo;
 6. Running processes: pgrep -af m0_writer_worker, pgrep -af "gateway run", pgrep -af nyairo.
-If native Windows without WSL is detected, recommend the native desktop installer (https://nyairo.com/downloads/nyairo-1.1.0-setup.exe) and stop for my decision. If ANY existing instance is found in step 5, STOP immediately to preserve isolation — never kill existing processes or use sudo without explicit approval.
+If native Windows without WSL is detected, recommend the native desktop installer (https://nyairo.com/downloads/nyairo-1.1.2-setup.exe) and stop for my decision. If ANY existing instance is found in step 5, STOP immediately to preserve isolation — never kill existing processes or use sudo without explicit approval.
 
 [Step 2: Confirm Planned Paths]
-Explain that binaries go to ~/.local/share/nyairo/releases/v1.1.0, personal data to ~/.nyairo, and launcher to ~/.local/bin/nyairo, then wait for my confirmation.
+Explain that binaries go to ~/.local/share/nyairo/releases/v1.1.2, personal data to ~/.nyairo, and launcher to ~/.local/bin/nyairo, then wait for my confirmation.
 
 [Step 3: Verified Installation]
 1) Download and verify SHA256 checksum:
-   curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.1.0/nyairo-v1.1.0.zip
-   curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.1.0/nyairo-v1.1.0.zip.sha256
-   sha256sum -c nyairo-v1.1.0.zip.sha256
+   curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.1.2/nyairo-v1.1.2.zip
+   curl -fsSL -O https://github.com/L1AN929/nyairo/releases/download/v1.1.2/nyairo-v1.1.2.zip.sha256
+   sha256sum -c nyairo-v1.1.2.zip.sha256
    Abort immediately if checksum fails.
 2) Extract and run official bootstrap:
-   python3 -m zipfile -e nyairo-v1.1.0.zip "$HOME/apps/nyairo-v1.1.0"
-   cd "$HOME/apps/nyairo-v1.1.0" &amp;&amp; bash scripts/bootstrap.sh --no-setup --no-launch
+   python3 -m zipfile -e nyairo-v1.1.2.zip "$HOME/apps/nyairo-v1.1.2"
+   cd "$HOME/apps/nyairo-v1.1.2" &amp;&amp; bash scripts/bootstrap.sh --no-setup --no-launch
 
 [Step 4: Post-Install Self-Check &amp; Handoff]
-Verify ~/.local/state/nyairo/install.json shows v1.1.0, run scripts/verify_manifest.py ("valid": true), and run ~/.local/bin/nyairo -z "install self-check". Summarize how I can run `nyairo` and `nyairo setup model` myself. NEVER ask me to paste any API key, token, or password into chat.</code></pre>
+Verify ~/.local/state/nyairo/install.json shows v1.1.2, run scripts/verify_manifest.py ("valid": true), and run ~/.local/bin/nyairo -z "install self-check". Summarize how I can run `nyairo` and `nyairo setup model` myself. NEVER ask me to paste any API key, token, or password into chat.</code></pre>
 
         <!-- 2-Column Visual Onboarding: SmartScreen Flat Vector Diagram + Beginner BYOK / Ollama -->
         <div class="setup-guides-grid" data-reveal>
@@ -2827,7 +2830,7 @@ Verify ~/.local/state/nyairo/install.json shows v1.1.0, run scripts/verify_manif
                 <!-- Dialog 2: Run anyway -->
                 <rect x="296" y="8" width="238" height="166" rx="10" fill="var(--card)" stroke="var(--line-2)" stroke-width="1.2"/>
                 <text x="310" y="29" font-family="var(--font-mono)" font-size="9.5" font-weight="600" fill="var(--accent)">STEP 02</text>
-                <text x="310" y="50" font-family="var(--font-sans)" font-size="12" font-weight="650" fill="var(--fg)">App: nyairo-1.1.0-setup.exe</text>
+                <text x="310" y="50" font-family="var(--font-sans)" font-size="12" font-weight="650" fill="var(--fg)">App: nyairo-1.1.2-setup.exe</text>
                 <text x="310" y="69" font-family="var(--font-sans)" font-size="10.5" fill="var(--muted)">Publisher: Open-source unsigned</text>
                 <text x="310" y="86" font-family="var(--font-mono)" font-size="9.5" fill="var(--muted)">SHA256: dbb8a5c3...1633ee8</text>
 
@@ -2841,7 +2844,7 @@ Verify ~/.local/state/nyairo/install.json shows v1.1.0, run scripts/verify_manif
             </div>
 
             <p class="guide-desc" style="font-size:0.77rem;color:var(--muted);">
-              Verify integrity anytime in PowerShell: <code>Get-FileHash .\nyairo-1.1.0-setup.exe -Algorithm SHA256</code>. macOS note: no native <code>.dmg</code> is bundled in v0.9.0 yet; Windows 10/11 or Ubuntu / WSL 2 is recommended.
+              Verify integrity anytime in PowerShell: <code>Get-FileHash .\nyairo-1.1.2-setup.exe -Algorithm SHA256</code>. macOS note: no native <code>.dmg</code> is bundled in v0.9.0 yet; Windows 10/11 or Ubuntu / WSL 2 is recommended.
             </p>
           </div>
 
@@ -2900,7 +2903,7 @@ Verify ~/.local/state/nyairo/install.json shows v1.1.0, run scripts/verify_manif
                 <span class="faq-icon" aria-hidden="true"></span>
               </summary>
               <div class="faq-a">
-                No. When connected to cloud APIs such as DeepSeek, OpenAI, Claude, or Qwen, model inference runs remotely while your computer only runs the ~6.3 MB desktop client and local SQLite memory ledger. Any everyday laptop with integrated graphics runs it quietly in the system tray. (A local GPU is only helpful if you choose to run local Ollama models or optional local image generation.)
+                No. When connected to cloud APIs such as DeepSeek, OpenAI, Claude, or Qwen, model inference runs remotely while your computer only runs the ~6.5 MB desktop client and local SQLite memory ledger. Any everyday laptop with integrated graphics runs it quietly in the system tray. (A local GPU is only helpful if you choose to run local Ollama models or optional local image generation.)
               </div>
             </details>
 
@@ -2952,7 +2955,7 @@ Verify ~/.local/state/nyairo/install.json shows v1.1.0, run scripts/verify_manif
                 <span class="faq-icon" aria-hidden="true"></span>
               </summary>
               <div class="faq-a">
-                No. Read-only application binaries and personal <code>~/.nyairo</code> data are strictly separated. Uninstalling the Windows desktop client never touches your memory database in WSL 2, CLI upgrades support <code>nyairo update --rollback</code>, and <code>.nyairo-suitcase.zip</code> lets you pack and migrate your entire world and memories losslessly with API keys stripped.
+                No. Read-only application binaries and personal data directories (<code>~/.nyairo</code> for CLI, or <code>~/.nyairo-rc1</code> + <code>~/.nyairo-day</code> defaults in WSL 2 for the desktop app) are strictly separated. Uninstalling the Windows desktop client never touches your memory database in WSL 2, CLI upgrades support <code>nyairo update --rollback</code>, desktop full-snapshot <code>.tar.gz</code> archives cover full profile and day state (excluding credentials), and <code>.nyairo-suitcase.zip</code> exports selective desensitized life/world slices plus <code>SOUL.md</code> with a migration loss manifest.
               </div>
             </details>
           </div>
@@ -2970,7 +2973,7 @@ Verify ~/.local/state/nyairo/install.json shows v1.1.0, run scripts/verify_manif
           <p>Choose a name, pronouns, and starting neighborhood on first launch — every walk, bookmark, and memory stays quietly on your own machine.</p>
         </div>
         <div class="cta-actions">
-          <a href="../downloads/nyairo-1.1.0-setup.exe" download="nyairo-1.1.0-setup.exe" class="hero-primary-btn">
+          <a href="../downloads/nyairo-1.1.2-setup.exe" download="nyairo-1.1.2-setup.exe" class="hero-primary-btn">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M3 5.5L10.5 4.4V11.3H3V5.5ZM11.5 4.25L21 2.8V11.3H11.5V4.25ZM3 12.4H10.5V19.3L3 18.2V12.4ZM11.5 12.4H21V20.9L11.5 19.5V12.4Z"/>
             </svg>
@@ -3012,8 +3015,8 @@ Verify ~/.local/state/nyairo/install.json shows v1.1.0, run scripts/verify_manif
           <div class="footer-col">
             <h3 class="footer-col-title">Download &amp; Setup</h3>
             <ul class="footer-col-list">
-              <li><a href="../downloads/nyairo-1.1.0-setup.exe" download="nyairo-1.1.0-setup.exe">Windows Desktop (.exe)</a></li>
-              <li><a href="../downloads/nyairo-1.1.0-setup.exe.sha256" target="_blank" rel="noopener noreferrer">Installer SHA256 Checksum</a></li>
+              <li><a href="../downloads/nyairo-1.1.2-setup.exe" download="nyairo-1.1.2-setup.exe">Windows Desktop (.exe)</a></li>
+              <li><a href="../downloads/nyairo-1.1.2-setup.exe.sha256" target="_blank" rel="noopener noreferrer">Installer SHA256 Checksum</a></li>
               <li><a href="#en-downloads">Linux / WSL 2 CLI Install</a></li>
               <li><a href="#en-downloads">SmartScreen &amp; Ollama Guide</a></li>
             </ul>
@@ -3033,7 +3036,7 @@ Verify ~/.local/state/nyairo/install.json shows v1.1.0, run scripts/verify_manif
             <h3 class="footer-col-title">Transparency &amp; Source</h3>
             <ul class="footer-col-list">
               <li><a href="https://github.com/L1AN929/nyairo-desktop" target="_blank" rel="noopener noreferrer">Windows Desktop Source <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline-block;vertical-align:-1px;margin-left:2px;"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg></a></li>
-              <li><a href="docs/?doc=changelog">v1.1.0 Release Notes</a></li>
+              <li><a href="docs/?doc=changelog">v1.1.2 Release Notes</a></li>
               <li><a href="docs/?doc=status-matrix">Shipped vs. Planned</a></li>
               <li><a href="docs/?doc=privacy">Privacy &amp; Local Storage</a></li>
               <li><a href="https://github.com/L1AN929/nyairo/releases" target="_blank" rel="noopener noreferrer">All Releases <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline-block;vertical-align:-1px;margin-left:2px;"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg></a></li>
@@ -3069,7 +3072,7 @@ Verify ~/.local/state/nyairo/install.json shows v1.1.0, run scripts/verify_manif
         </div>
 
         <div class="footer-bottom">
-          <span class="footer-copy">Apache-2.0 Open Source · Stable Release v1.1.0 (companion host retains MIT license)</span>
+          <span class="footer-copy">Apache-2.0 Open Source · Stable Release v1.1.2 (companion host retains MIT license)</span>
           <div class="footer-bottom-links">
             <a href="../" lang="zh-CN">中文</a>
             <a href="./" lang="en" aria-current="page">English</a>
@@ -3108,10 +3111,10 @@ Verify ~/.local/state/nyairo/install.json shows v1.1.0, run scripts/verify_manif
       </div>
       <div class="lightbox-canvas" id="lightbox-canvas">
         <button type="button" class="lightbox-nav prev" id="lightbox-prev" aria-label="Previous scene">‹</button>
-        <video id="lightbox-video-dark" class="lightbox-video on-dark" muted loop playsinline controls preload="none" src="../assets/screenshots/desktop-demo-dark.mp4?v=20261206-v110-1" poster="../assets/screenshots/desktop-overview-dark.webp?v=20261206-v110-1" width="2560" height="1600" aria-label="nyairo 60fps desktop walkthrough"></video>
-        <video id="lightbox-video-light" class="lightbox-video on-light" muted loop playsinline controls preload="none" src="../assets/screenshots/desktop-demo-light.mp4?v=20261206-v110-1" poster="../assets/screenshots/desktop-overview-light.webp?v=20261206-v110-1" width="2560" height="1600" aria-label="nyairo 60fps desktop walkthrough"></video>
-        <img id="lightbox-img-dark" class="on-dark" src="../assets/screenshots/desktop-overview-dark.webp?v=20261206-v110-1" alt="nyairo high-resolution desktop preview" hidden>
-        <img id="lightbox-img-light" class="on-light" src="../assets/screenshots/desktop-overview-light.webp?v=20261206-v110-1" alt="nyairo high-resolution desktop preview" hidden>
+        <video id="lightbox-video-dark" class="lightbox-video on-dark" muted loop playsinline controls preload="none" src="../assets/screenshots/desktop-demo-dark.mp4?v=20261213-v112-1" poster="../assets/screenshots/desktop-overview-dark.webp?v=20261213-v112-1" width="2560" height="1600" aria-label="nyairo 60fps desktop walkthrough"></video>
+        <video id="lightbox-video-light" class="lightbox-video on-light" muted loop playsinline controls preload="none" src="../assets/screenshots/desktop-demo-light.mp4?v=20261213-v112-1" poster="../assets/screenshots/desktop-overview-light.webp?v=20261213-v112-1" width="2560" height="1600" aria-label="nyairo 60fps desktop walkthrough"></video>
+        <img id="lightbox-img-dark" class="on-dark" src="../assets/screenshots/desktop-overview-dark.webp?v=20261213-v112-1" alt="nyairo high-resolution desktop preview" hidden>
+        <img id="lightbox-img-light" class="on-light" src="../assets/screenshots/desktop-overview-light.webp?v=20261213-v112-1" alt="nyairo high-resolution desktop preview" hidden>
         <button type="button" class="lightbox-nav next" id="lightbox-next" aria-label="Next scene">›</button>
       </div>
     </div>
@@ -3128,7 +3131,7 @@ Verify ~/.local/state/nyairo/install.json shows v1.1.0, run scripts/verify_manif
   <noscript>
     <div style="max-width: 880px; margin: 32px auto; padding: 20px 24px; border: 1px solid rgba(128,128,140,0.28); border-radius: 12px; line-height: 1.7;">
       <h2>nyairo Downloads &amp; Links (JavaScript Disabled)</h2>
-      <p>Download the <a href="../downloads/nyairo-1.1.0-setup.exe">Windows Desktop Installer (v1.1.0)</a>, inspect the <a href="https://github.com/L1AN929/nyairo">GitHub Repository</a>, or switch to the <a href="../" lang="zh-CN">Chinese Homepage</a> / <a href="../ja/" lang="ja">Japanese Homepage</a>.</p>
+      <p>Download the <a href="../downloads/nyairo-1.1.2-setup.exe">Windows Desktop Installer (v1.1.2)</a>, inspect the <a href="https://github.com/L1AN929/nyairo">GitHub Repository</a>, or switch to the <a href="../" lang="zh-CN">Chinese Homepage</a> / <a href="../ja/" lang="ja">Japanese Homepage</a>.</p>
       <p>Linux / WSL 2 CLI install: <code>curl -fsSL https://nyairo.com/install.sh | bash</code></p>
     </div>
   </noscript>
@@ -3173,29 +3176,29 @@ Verify ~/.local/state/nyairo/install.json shows v1.1.0, run scripts/verify_manif
       var STAGE_WORLD_PRESETS = {
         nagiura: {
           title: 'Town & Rooms · Nagiura',
-          dark: '../assets/screenshots/desktop-world-dark.webp?v=20261206-v110-1',
-          light: '../assets/screenshots/desktop-world-light.webp?v=20261206-v110-1',
+          dark: '../assets/screenshots/desktop-world-dark.webp?v=20261213-v112-1',
+          light: '../assets/screenshots/desktop-world-light.webp?v=20261213-v112-1',
           alt: 'nyairo desktop world map: Nagiura coastal town and seawall road graph',
           desc: 'Default coastal town Nagiura features 17 bayfront and slope nodes, Bunpodo Bookstore, and Gull Cafe with real road-distance walking timers.'
         },
         onsawa: {
           title: 'Town & Rooms · Onsawa',
-          dark: '../assets/screenshots/desktop-world-onsawa-dark.webp?v=20261206-v110-1',
-          light: '../assets/screenshots/desktop-world-onsawa-light.webp?v=20261206-v110-1',
+          dark: '../assets/screenshots/desktop-world-onsawa-dark.webp?v=20261213-v112-1',
+          light: '../assets/screenshots/desktop-world-onsawa-light.webp?v=20261213-v112-1',
           alt: 'nyairo desktop world map: Onsawa mountain hot-spring town and Suisawa Bathhouse',
           desc: 'Mountain hot-spring town Onsawa includes 15 cedar-slope nodes and Suisawa Open-Air Bathhouse — hot-switchable in one click.'
         },
         inobe: {
           title: 'Town & Rooms · Inobe',
-          dark: '../assets/screenshots/desktop-world-inobe-dark.webp?v=20261206-v110-1',
-          light: '../assets/screenshots/desktop-world-inobe-light.webp?v=20261206-v110-1',
+          dark: '../assets/screenshots/desktop-world-inobe-dark.webp?v=20261213-v112-1',
+          light: '../assets/screenshots/desktop-world-inobe-light.webp?v=20261213-v112-1',
           alt: 'nyairo desktop world map: Inobe rural countryside canals and Waterwheel Park',
           desc: 'Rural countryside village Inobe spans 14 canal, rice-path, and Waterwheel Park nodes where every footpath leg runs on real timers.'
         },
         wakaba: {
           title: 'Town & Rooms · Wakaba',
-          dark: '../assets/screenshots/desktop-world-wakaba-dark.webp?v=20261206-v110-1',
-          light: '../assets/screenshots/desktop-world-wakaba-light.webp?v=20261206-v110-1',
+          dark: '../assets/screenshots/desktop-world-wakaba-dark.webp?v=20261213-v112-1',
+          light: '../assets/screenshots/desktop-world-wakaba-light.webp?v=20261213-v112-1',
           alt: 'nyairo desktop world map: Wakaba everyday residential suburb and shopping arcade',
           desc: 'Everyday residential suburb Wakaba connects 16 shopping-street nodes, Hinata Kissaten, and Wakaba Books.'
         }
@@ -3205,16 +3208,16 @@ Verify ~/.local/state/nyairo/install.json shows v1.1.0, run scripts/verify_manif
         {
           title: 'Live Walkthrough',
           kind: 'video',
-          dark: '../assets/screenshots/desktop-demo-dark.mp4?v=20261206-v110-1',
-          light: '../assets/screenshots/desktop-demo-light.mp4?v=20261206-v110-1',
-          stillDark: '../assets/screenshots/desktop-overview-dark.webp?v=20261206-v110-1',
-          stillLight: '../assets/screenshots/desktop-overview-light.webp?v=20261206-v110-1'
+          dark: '../assets/screenshots/desktop-demo-dark.mp4?v=20261213-v112-1',
+          light: '../assets/screenshots/desktop-demo-light.mp4?v=20261213-v112-1',
+          stillDark: '../assets/screenshots/desktop-overview-dark.webp?v=20261213-v112-1',
+          stillLight: '../assets/screenshots/desktop-overview-light.webp?v=20261213-v112-1'
         },
-        { title: 'Overview', dark: '../assets/screenshots/desktop-overview-dark.webp?v=20261206-v110-1', light: '../assets/screenshots/desktop-overview-light.webp?v=20261206-v110-1' },
-        { title: 'Town & Rooms', dark: '../assets/screenshots/desktop-world-dark.webp?v=20261206-v110-1', light: '../assets/screenshots/desktop-world-light.webp?v=20261206-v110-1' },
-        { title: 'Streaming Talk', dark: '../assets/screenshots/desktop-talk-dark.webp?v=20261206-v110-1', light: '../assets/screenshots/desktop-talk-light.webp?v=20261206-v110-1' },
-        { title: 'Drafts & Diff', dark: '../assets/screenshots/desktop-notes-dark.webp?v=20261206-v110-1', light: '../assets/screenshots/desktop-notes-light.webp?v=20261206-v110-1' },
-        { title: 'World Editor', dark: '../assets/screenshots/desktop-editor-dark.webp?v=20261206-v110-1', light: '../assets/screenshots/desktop-editor-light.webp?v=20261206-v110-1' }
+        { title: 'Overview', dark: '../assets/screenshots/desktop-overview-dark.webp?v=20261213-v112-1', light: '../assets/screenshots/desktop-overview-light.webp?v=20261213-v112-1' },
+        { title: 'Town & Rooms', dark: '../assets/screenshots/desktop-world-dark.webp?v=20261213-v112-1', light: '../assets/screenshots/desktop-world-light.webp?v=20261213-v112-1' },
+        { title: 'Streaming Talk', dark: '../assets/screenshots/desktop-talk-dark.webp?v=20261213-v112-1', light: '../assets/screenshots/desktop-talk-light.webp?v=20261213-v112-1' },
+        { title: 'Drafts & Diff', dark: '../assets/screenshots/desktop-notes-dark.webp?v=20261213-v112-1', light: '../assets/screenshots/desktop-notes-light.webp?v=20261213-v112-1' },
+        { title: 'World Editor', dark: '../assets/screenshots/desktop-editor-dark.webp?v=20261213-v112-1', light: '../assets/screenshots/desktop-editor-light.webp?v=20261213-v112-1' }
       ];
 
       var CONTRAST_SCENARIOS = [
@@ -5194,8 +5197,8 @@ Verify ~/.local/state/nyairo/install.json shows v1.1.0, run scripts/verify_manif
         var progLabel = document.getElementById('rcb-progress-label');
         if (!pill && !bar) return;
 
-        var latestVersion = (bar && bar.getAttribute('data-latest-version')) || '1.1.0';
-        var releasedDate = (bar && bar.getAttribute('data-released-date')) || '2026-12-06';
+        var latestVersion = (bar && bar.getAttribute('data-latest-version')) || '1.1.2';
+        var releasedDate = (bar && bar.getAttribute('data-released-date')) || '2026-12-13';
 
         var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
         var pad2 = function (n) { return String(n).padStart(2, '0'); };
@@ -5203,7 +5206,7 @@ Verify ~/.local/state/nyairo/install.json shows v1.1.0, run scripts/verify_manif
 
         function render() {
           var s = computeWeeklyReleaseState(Date.now(), releasedDate);
-          var verTag = 'v' + String(latestVersion || '1.1.0').replace(/^v+/i, '');
+          var verTag = 'v' + String(latestVersion || '1.1.2').replace(/^v+/i, '');
           var hh = pad2(s.hours);
           var mm = pad2(s.mins);
           var ss = pad2(s.secs);
@@ -5309,6 +5312,6 @@ Verify ~/.local/state/nyairo/install.json shows v1.1.0, run scripts/verify_manif
       }
     })();
   </script>
-  <script src="../collage.js?v=20261206-v110-1" defer></script>
+  <script src="../collage.js?v=20261213-v112-1" defer></script>
 </body>
 </html>
